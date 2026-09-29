@@ -1,0 +1,23 @@
+# Source-tree build and local-development artifacts.
+node_modules/
+dist/
+build/
+coverage/
+.turbo/
+.cache/
+.next/
+.expo/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+*.log
+*.local
+*.local.*
+*.tmp
+*.tsbuildinfo
+playwright-report/
+test-results/
