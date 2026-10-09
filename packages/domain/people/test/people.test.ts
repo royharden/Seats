@@ -121,6 +121,50 @@ describe("WP-02 people", () => {
     assert.equal(directory.snapshot(marisol).texts, "given");
   });
 
+  it("BL-007 keeps a prepared entry pending and refuses an assignment editor", () => {
+    const directory = new Directory(thursday);
+    const clerk = directory.addPerson({ name: "Brother Alvarez", bornOn: "1975-01-01", claimed: true });
+    const priya = directory.addPerson({ name: "Priya", bornOn: "1998-04-04" });
+    const editor = directory.addPerson({ name: "Assignment Editor", bornOn: "1970-01-01", claimed: true });
+    const refused = directory.prepareEntry(editor, "assignment-editor", priya);
+    assert.equal(refused.ok, false);
+    const pending = directory.prepareEntry(clerk, "enrollment-coordinator", priya);
+    assert.equal(pending.ok && pending.value.status, "pending");
+    assert.equal(directory.snapshot(priya).account, "none");
+    assert.equal(directory.snapshot(priya).texts, "absent");
+    assert.equal(directory.sink.length, 0);
+    const accepted = directory.acceptPrepared(priya, false);
+    assert.equal(accepted.ok && accepted.value.status, "active");
+    assert.equal(directory.snapshot(priya).texts, "absent");
+  });
+
+  it("BL-010 stores spoken languages without changing eligibility", () => {
+    const directory = new Directory({ today: "2026-10-07" });
+    const ana = directory.addPerson({ name: "Ana Lopez", bornOn: "1994-08-08", claimed: true });
+    const other = directory.addPerson({ name: "Rosa", bornOn: "1994-08-08", claimed: true });
+    directory.saveLanguages(ana, "es", [{ language: "en", level: "fluent" }, { language: "pt", level: "little" }]);
+    directory.saveLanguages(other, "es", [{ language: "en", level: "fluent" }]);
+    assert.equal(directory.eligibilityKey(ana), directory.eligibilityKey(other));
+    assert.equal(directory.messageLanguageChoices("fr"), "pick-one");
+    const rosa = directory.addPerson({ name: "No Language", bornOn: "1991-01-01", claimed: true });
+    directory.saveLanguages(rosa, null, []);
+    const noText = directory.queueRecap(rosa, "2026-10-11");
+    assert.equal(noText.ok, false);
+    assert.equal(directory.textsTo("+15550000000", "ride-notice").length, 0);
+  });
+
+  it("BL-006 G1 gives a revoked invitation one neutral answer", () => {
+    const directory = new Directory({ today: "2026-10-07" });
+    const inviter = directory.addPerson({ name: "Sam Park", bornOn: "1979-09-09", claimed: true });
+    const invite = directory.invite(inviter, null);
+    directory.revokeInvitation(invite.token, inviter);
+    const opened = directory.openInvitation(invite.token);
+    assert.equal(opened.ok, false);
+    if (opened.ok) return;
+    assert.equal(opened.message, "This link is no longer usable.");
+    assert.equal(opened.message.includes("Sam"), false);
+  });
+
   it("BL-002 G1 and BL-011 G2 end access when a household or guardian link is removed", () => {
     const directory = new Directory(sundayWeek);
     const dana = directory.addPerson({ name: "Dana", bornOn: "1986-01-01", claimed: true });
