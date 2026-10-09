@@ -1,0 +1,9 @@
+packages:
+  - "packages/*"
+  - "packages/domain/*"
+  - "apps/*"
+
+onlyBuiltDependencies:
+  - esbuild
+allowBuilds:
+  esbuild: true
