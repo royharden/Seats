@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { Directory } from "../src/directory.ts";
+
+const thursday = { today: "2026-10-08" };
+const sundayWeek = { today: "2026-10-11" };
+const afterBirthday = { today: "2026-10-20" };
+
+describe("WP-02 people", () => {
+  it("BL-002 A1 claims the spouse Rafael added and sends no ride text before consent", () => {
+    const directory = new Directory(thursday);
+    const rafael = directory.addPerson({ name: "Rafael Souza", bornOn: "1985-04-02", phone: "+15550001001", claimed: true });
+    const added = directory.addSpouse(rafael, { name: "Carla Mendes", phone: "+15550001002", bornOn: "1987-01-09" });
+    assert.equal(added.ok, true);
+    if (!added.ok) return;
+    const code = directory.requestSignInCode("+15550001002");
+    assert.equal(code.ok && code.value.personId, added.value);
+    const claim = directory.claimWithCode(directory.sink[0].body.split(" ")[2]);
+    assert.equal(claim.ok && claim.value, added.value);
+    assert.equal(directory.textsTo("+15550001002", "ride-notice").length, 0);
+  });
+
+  it("BL-002 A3 refuses a takeover of a claimed adult and still allows a household request", () => {
+    const directory = new Directory(thursday);
+    const rafael = directory.addPerson({ name: "Rafael Souza", bornOn: "1985-04-02", phone: "+15550001001", claimed: true });
+    const carla = directory.addPerson({ name: "Carla Mendes", bornOn: "1987-01-09", phone: "+15550001002", claimed: true });
+    const refused = directory.changeOtherAdult(rafael, carla, "phone");
+    assert.equal(refused.ok, false);
+    if (refused.ok) return;
+    assert.match(refused.message, /Carla Mendes/);
+    const link = directory.proposeHousehold(rafael, carla, "2026-10-10");
+    assert.equal(link.ok, true);
+    if (!link.ok) return;
+    directory.acceptHousehold(link.value, "2026-10-10");
+    const ride = directory.requestForHousehold(rafael, "2026-10-11");
+    assert.equal(ride.ok, true);
+  });
+
+  it("BL-002 A4 and A5 hide a self-block and do not invent a parent record", () => {
+    const directory = new Directory({ today: "2026-10-10" });
+    const rafael = directory.addPerson({ name: "Rafael Souza", bornOn: "1985-04-02", claimed: true });
+    const carla = directory.addPerson({ name: "Carla Mendes", bornOn: "1987-01-09", claimed: true });
+    const lia = directory.addPerson({ name: "Lia Souza", bornOn: "2015-03-01" });
+    directory.setSelfBlock(carla, true);
+    const link = directory.proposeHousehold(rafael, carla, "2026-10-10");
+    if (!link.ok) return;
+    directory.acceptHousehold(link.value, "2026-10-10");
+    assert.equal(directory.selfBlockVisibleTo(carla, rafael), false);
+    assert.equal(directory.selfBlockVisibleTo(carla, carla), true);
+    assert.equal(directory.isOwnChild(carla, lia), false);
+    assert.equal(directory.snapshot(rafael).texts, "absent");
+    assert.equal(directory.snapshot(carla).texts, "absent");
+  });
+
+  it("BL-003 A2 accepts an independent teen request and A4 refuses driving", () => {
+    const directory = new Directory(sundayWeek);
+    const daniela = directory.addPerson({ name: "Daniela Reyes", bornOn: "2011-06-01", claimed: true });
+    const requested = directory.requestAsTeen(daniela, "2026-10-11");
+    assert.equal(requested.ok, true);
+    if (!requested.ok) return;
+    assert.equal(requested.value.held, false);
+    assert.equal(requested.value.guardianInvitationOffered, true);
+    const drive = directory.offerToDrive(daniela);
+    assert.equal(drive.ok, false);
+    if (drive.ok) return;
+    assert.equal(drive.code, "drivers-18");
+    assert.equal(directory.hasDriverProfile(daniela), false);
+  });
+
+  it("BL-003 G1 ends guardian notices after the 18th birthday", () => {
+    const directory = new Directory(afterBirthday);
+    const sofia = directory.addPerson({ name: "Sofia Barros", bornOn: "2008-10-20" });
+    const lucia = directory.addPerson({ name: "Lucia Barros", bornOn: "1980-02-02", phone: "+15550001008", claimed: true });
+    directory.attestParent(lucia, sofia);
+    directory.giveConsent(lucia, "web", "+15550001008");
+    assert.equal(directory.age(sofia), 18);
+    assert.equal(directory.guardianNoticesDue(lucia, sofia), false);
+    assert.equal(directory.driverAskAllowed(sofia), false);
+  });
+
+  it("BL-004 A3 denies a recycled number and A1 keeps history while dropping old sign-in", () => {
+    const directory = new Directory(thursday);
+    const helena = directory.addPerson({
+      name: "Helena Pinto",
+      bornOn: "1990-05-05",
+      phone: "+15550002001",
+      email: "helena@example.test",
+      claimed: true,
+    });
+    const begun = directory.beginPhoneChange(helena, "+15550002002");
+    assert.equal(begun.ok, true);
+    if (!begun.ok) return;
+    directory.confirmPhoneChange(helena, begun.value);
+    assert.equal(directory.snapshot(helena).signInPhone, "+15550002002");
+    assert.equal(directory.snapshot(helena).texts, "absent");
+    assert.deepEqual(directory.ridesOf(helena), []);
+    const recycled = directory.requestSignInCode("+15550002001");
+    assert.equal(recycled.ok && recycled.value.personId, null);
+    assert.equal(directory.textsTo("+15550002001").length, 0);
+  });
+
+  it("BL-006 keeps join-code approval separate from membership and consent", () => {
+    const directory = new Directory({ today: "2026-10-07" });
+    const ana = directory.addPerson({ name: "Ana Lopez", bornOn: "1994-08-08", phone: "+15550003001", claimed: true });
+    const invite = directory.invite(ana, ana);
+    const joined = directory.acceptInvitation(invite.token, ana, ["rider"]);
+    assert.equal(joined.ok && joined.value.roles.includes("driver"), false);
+    assert.equal(directory.snapshot(ana).texts, "absent");
+    const marisol = directory.addPerson({ name: "Marisol Vega", bornOn: "1992-02-02", phone: "+15550003002", claimed: true });
+    const waiting = directory.submitJoinCode(marisol, "RIVER-JOIN");
+    assert.equal(waiting.ok && waiting.value.status, "waiting");
+    if (!waiting.ok) return;
+    const editor = directory.approveJoin(ana, "assignment-editor", waiting.value.id);
+    assert.equal(editor.ok, false);
+    const leader = directory.addPerson({ name: "Sam Park", bornOn: "1979-09-09", claimed: true });
+    const approved = directory.approveJoin(leader, "super-leader", waiting.value.id);
+    assert.equal(approved.ok, true);
+    assert.equal(directory.membershipOf(marisol), null);
+    const member = directory.confirmJoinConsent(marisol, waiting.value.id);
+    assert.equal(member.ok, true);
+    assert.equal(directory.snapshot(marisol).texts, "given");
+  });
+
+  it("BL-002 G1 and BL-011 G2 end access when a household or guardian link is removed", () => {
+    const directory = new Directory(sundayWeek);
+    const dana = directory.addPerson({ name: "Dana", bornOn: "1986-01-01", claimed: true });
+    const ella = directory.addPerson({ name: "Ella", bornOn: "2016-01-01" });
+    directory.attestParent(dana, ella);
+    assert.equal(directory.isOwnChild(dana, ella), true);
+    directory.removeGuardian(dana, ella);
+    assert.equal(directory.isOwnChild(dana, ella), false);
+    assert.equal(directory.guardianNoticesDue(dana, ella), false);
+    const paul = directory.addPerson({ name: "Paul", bornOn: "1984-01-01", claimed: true });
+    const link = directory.proposeHousehold(dana, paul, "2026-10-11");
+    if (!link.ok) return;
+    directory.acceptHousehold(link.value, "2026-10-11");
+    directory.leaveHousehold(paul);
+    assert.equal(directory.canAccessFormerPartner(paul, dana), false);
+  });
+});
