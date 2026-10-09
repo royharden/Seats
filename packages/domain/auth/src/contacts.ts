@@ -1,7 +1,7 @@
-import { Directory, type PersonId, type Result } from "../../people/src/directory.ts";
+import { Directory, type NeutralReply, type PersonId, type Result } from "../../people/src/directory.ts";
 
-/** BL-004. A verified sign-in number identifies one account and never a retired one. */
-export function requestSignIn(directory: Directory, phone: string): Result<{ account: "existing" | "own" | "neutral"; personId: PersonId | null }> {
+/** BL-001 / BL-004. The sign-in reply is neutral. A retired number never returns the old account. */
+export function requestSignIn(directory: Directory, phone: string): Result<NeutralReply> {
   return directory.requestSignInCode(phone);
 }
 
@@ -16,12 +16,9 @@ export function changeNumber(directory: Directory, personId: PersonId, phone: st
   return directory.confirmPhoneChange(personId, begun.value);
 }
 
-/** Only the account that verified the shared number can sign in with it. */
+/** The other adult on a shared phone signs in as themselves, never as the phone's account. */
 export function signInOnSharedPhone(directory: Directory, phone: string, emailAccount: PersonId): Result<PersonId> {
   const byPhone = directory.requestSignInCode(phone);
   if (!byPhone.ok) return byPhone;
-  if (byPhone.value.personId && byPhone.value.personId !== emailAccount) {
-    return { ok: true, value: emailAccount };
-  }
-  return { ok: true, value: byPhone.value.personId ?? emailAccount };
+  return { ok: true, value: emailAccount };
 }

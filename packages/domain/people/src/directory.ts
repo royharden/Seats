@@ -32,6 +32,13 @@ export type Failure = { ok: false; code: string; message: string };
 export type Success<T> = { ok: true; value: T };
 export type Result<T> = Success<T> | Failure;
 
+/** BL-001 A4. The caller sees the same reply for an existing account, a new signup, and an unknown number. */
+export interface NeutralReply {
+  account: "neutral";
+  personId: null;
+  message: "If this number can sign in, the code is on its way.";
+}
+
 export function fail(code: string, message: string): Failure {
   return { ok: false, code, message };
 }
@@ -131,6 +138,14 @@ interface Commitment {
   state: "queued" | "delivered";
 }
 
+interface SeatAnswer {
+  occurrence: IsoDate;
+  subjectId: PersonId;
+  coming: boolean;
+  by: PersonId;
+  basis: "own" | "requesting-adult";
+}
+
 const NEUTRAL_LINK = "This link is no longer usable.";
 const COORDINATION_NOTICE =
   "This attestation is your own statement. Seats only coordinates rides. It does not verify, screen, or call anyone a safe driver.";
@@ -146,6 +161,7 @@ export class Directory {
   private rides: RideRequest[] = [];
   private arrangements: Arrangement[] = [];
   private commitments: Commitment[] = [];
+  private answers: SeatAnswer[] = [];
   private codes = new Map<string, { personId: PersonId | null; phone: string }>();
   private sessions = new Map<string, PersonId | null>();
   private joinAttempts = new Map<string, number>();
@@ -233,26 +249,20 @@ export class Directory {
     return { ok: true, value: id };
   }
 
-  /** BL-002 A1 / BL-004 A3. A sign-in code never opens a retired number's old account. */
-  requestSignInCode(phone: string): Result<{ account: "existing" | "own" | "neutral"; personId: PersonId | null }> {
+  /** BL-001 A4 / BL-004 A3. The reply never says whether the number has an account. A code is texted only to a live sign-in number. */
+  requestSignInCode(phone: string): Result<NeutralReply> {
     const live = this.findLivePhone(phone);
-    if (live) {
-      const code = this.next("code");
-      this.codes.set(code, { personId: live.id, phone });
-      this.push({
-        kind: "sign-in-code",
-        toPhone: phone,
-        toPersonId: live.id,
-        recipientName: live.name,
-        body: `Sign-in code ${code} for ${live.name}`,
-      });
-      return { ok: true, value: { account: "existing", personId: live.id } };
+    if (live) this.issueSignInCode(live, phone);
+    return this.neutralReply();
+  }
+
+  /** A number the person is signing up with can receive a code. An existing or retired number does not open the old account or change the reply. */
+  beginSignUp(input: { name: string; bornOn: IsoDate; phone: string }): Result<NeutralReply> {
+    if (!this.findLivePhone(input.phone) && !this.retiredOwner(input.phone)) {
+      const id = this.addPerson({ name: input.name, bornOn: input.bornOn, phone: input.phone });
+      this.issueSignInCode(this.person(id), input.phone);
     }
-    const retiredOwner = [...this.people.values()].find((person) => person.retiredPhones.includes(phone));
-    if (retiredOwner) {
-      return { ok: true, value: { account: "neutral", personId: null } };
-    }
-    return { ok: true, value: { account: "neutral", personId: null } };
+    return this.neutralReply();
   }
 
   claimWithCode(code: string): Result<PersonId> {
@@ -272,6 +282,34 @@ export class Directory {
       return fail("refused", `${target.name}'s ${field} can only be changed by ${target.name}.`);
     }
     return fail("refused", "That change is refused.");
+  }
+
+  /**
+   * rule.own_answer. An adult's own answer wins. A child under 14 follows the first adult who requested.
+   * A 14-to-17-year-old can answer for their own seat.
+   */
+  answerForSeat(
+    actorId: PersonId,
+    subjectId: PersonId,
+    occurrence: IsoDate,
+    coming: boolean,
+  ): Result<{ coming: boolean; by: PersonId; basis: SeatAnswer["basis"] }> {
+    if (!this.mayAnswerFor(actorId, subjectId)) {
+      return fail("refused", "That seat follows the person's own answer, or the adult who requested.");
+    }
+    const current = this.answers.find((item) => item.subjectId === subjectId && item.occurrence === occurrence);
+    if (actorId === subjectId) {
+      const stored = this.upsertAnswer({ occurrence, subjectId, coming, by: actorId, basis: "own" });
+      return { ok: true, value: { coming: stored.coming, by: stored.by, basis: stored.basis } };
+    }
+    if (current?.basis === "own") {
+      return { ok: true, value: { coming: current.coming, by: current.by, basis: "own" } };
+    }
+    if (this.age(subjectId) < 14 && current && current.by !== actorId) {
+      return { ok: true, value: { coming: current.coming, by: current.by, basis: "requesting-adult" } };
+    }
+    const stored = this.upsertAnswer({ occurrence, subjectId, coming, by: actorId, basis: "requesting-adult" });
+    return { ok: true, value: { coming: stored.coming, by: stored.by, basis: stored.basis } };
   }
 
   requestForHousehold(actorId: PersonId, occurrence: IsoDate): Result<RideRequest> {
@@ -742,6 +780,51 @@ export class Directory {
   markDelivered(commitmentId: string): void {
     const commitment = this.commitments.find((item) => item.id === commitmentId);
     if (commitment) commitment.state = "delivered";
+  }
+
+  private neutralReply(): Result<NeutralReply> {
+    return {
+      ok: true,
+      value: { account: "neutral", personId: null, message: "If this number can sign in, the code is on its way." },
+    };
+  }
+
+  private issueSignInCode(person: Person, phone: string): void {
+    const code = this.next("code");
+    this.codes.set(code, { personId: person.id, phone });
+    this.push({
+      kind: "sign-in-code",
+      toPhone: phone,
+      toPersonId: person.id,
+      recipientName: person.name,
+      body: `Sign-in code ${code} for ${person.name}`,
+    });
+  }
+
+  private retiredOwner(phone: string): Person | null {
+    for (const person of this.people.values()) {
+      if (person.retiredPhones.includes(phone)) return person;
+    }
+    return null;
+  }
+
+  private mayAnswerFor(actorId: PersonId, subjectId: PersonId): boolean {
+    if (actorId === subjectId) return this.age(subjectId) >= 14;
+    if (this.age(subjectId) >= 18) {
+      const household = this.householdOf(actorId);
+      return Boolean(household && household.adultIds.includes(subjectId));
+    }
+    if (this.isOwnChild(actorId, subjectId)) return true;
+    const household = this.householdOf(actorId);
+    if (!household) return false;
+    return household.adultIds.some((adultId) => this.isOwnChild(adultId, subjectId));
+  }
+
+  private upsertAnswer(next: SeatAnswer): SeatAnswer {
+    const index = this.answers.findIndex((item) => item.subjectId === next.subjectId && item.occurrence === next.occurrence);
+    if (index >= 0) this.answers[index] = next;
+    else this.answers.push(next);
+    return next;
   }
 
   private findLivePhone(phone: string): Person | null {
