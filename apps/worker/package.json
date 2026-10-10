@@ -1,0 +1,11 @@
+{
+  "name": "@seats/worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "tsx": "^4.23.15"
+  }
+}
