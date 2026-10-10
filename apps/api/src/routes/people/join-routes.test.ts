@@ -58,6 +58,9 @@ test("BL-006.A3 api: only a super-leader sets the code; an applicant waits; only
   assert.equal((await t.call("POST", `/v1/join-requests/${requestId}/decision`, olive.session, { approve: true })).status, 403);
   assert.equal((await t.call("POST", `/v1/join-requests/${requestId}/decision`, sam.session, { approve: true })).status, 200, "control: the super-leader approves");
   assert.equal(((await t.call("POST", "/v1/join-requests/status", null, { statusToken })).body.value as { state: string }).state, "approved");
+  // Review N15: the same token in a URL is never read; it answers like an unknown token.
+  const viaUrl = await t.call("POST", `/v1/join-requests/status?statusToken=${encodeURIComponent(statusToken)}`, null, {});
+  assert.deepEqual(viaUrl.body, { value: { state: "waiting", message: WAITING_FOR_APPROVAL } }, "a query-string token is ignored");
   const marisol = await t.signIn("+15550126010", sam.ctx.tenantId);
   const joined = await t.call("POST", "/v1/join/approved", marisol, { statusToken, roles: { rider: true } });
   assert.equal(joined.status, 200, joined.raw);
