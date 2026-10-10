@@ -124,11 +124,86 @@ importers:
         specifier: 4.23.15
         version: 4.23.15
 
+  packages/domain/auth:
+    dependencies:
+      '@seats/commands':
+        specifier: workspace:*
+        version: link:../commands
+      '@seats/db':
+        specifier: workspace:*
+        version: link:../../db
+      '@seats/people':
+        specifier: workspace:*
+        version: link:../people
+      '@seats/shared':
+        specifier: workspace:*
+        version: link:../../shared
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+
   packages/domain/commands:
     dependencies:
       '@seats/shared':
         specifier: workspace:*
         version: link:../../shared
+
+  packages/domain/consent:
+    dependencies:
+      '@seats/commands':
+        specifier: workspace:*
+        version: link:../commands
+      '@seats/db':
+        specifier: workspace:*
+        version: link:../../db
+      '@seats/people':
+        specifier: workspace:*
+        version: link:../people
+      '@seats/shared':
+        specifier: workspace:*
+        version: link:../../shared
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@seats/auth':
+        specifier: workspace:*
+        version: link:../auth
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+
+  packages/domain/people:
+    dependencies:
+      '@seats/commands':
+        specifier: workspace:*
+        version: link:../commands
+      '@seats/db':
+        specifier: workspace:*
+        version: link:../../db
+      '@seats/shared':
+        specifier: workspace:*
+        version: link:../../shared
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
 
   packages/shared:
     dependencies:

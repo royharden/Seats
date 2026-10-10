@@ -1,0 +1,19 @@
+{
+  "name": "@seats/people",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./test-harness": "./test/harness.ts"
+  },
+  "dependencies": {
+    "@seats/commands": "workspace:*",
+    "@seats/db": "workspace:*",
+    "@seats/shared": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15"
+  }
+}

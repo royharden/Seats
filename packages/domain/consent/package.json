@@ -1,0 +1,20 @@
+{
+  "name": "@seats/consent",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@seats/commands": "workspace:*",
+    "@seats/db": "workspace:*",
+    "@seats/people": "workspace:*",
+    "@seats/shared": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@seats/auth": "workspace:*",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15"
+  }
+}
