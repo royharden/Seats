@@ -73,7 +73,7 @@ test("F13 (second review): a 15-year-old cannot correct a sibling's number; the 
     ),
   ).personId;
   const byTeen = await asActor(h, teen, (tx) => correctRecordNumber(tx, teen, clock, { personId: sibling, phone: "+15550198034", misdelivered: false }));
-  assert.equal(byTeen.ok ? "" : byTeen.family, "forbidden");
+  assert.equal(byTeen.ok ? "" : byTeen.family, "not_found");
   assert.equal((await ownerRows(h, "SELECT 1 FROM contact_point WHERE value = '+15550198034'")).length, 0);
   must(await asActor(h, parent, (tx) => correctRecordNumber(tx, parent, clock, { personId: sibling, phone: "+15550198034", misdelivered: false })));
 });

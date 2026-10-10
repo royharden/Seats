@@ -19,6 +19,7 @@ import {
   type CarSeatNeed,
   type Profile,
   type Sex,
+  NOT_AVAILABLE,
   wardToday,
 } from "./records.ts";
 import { ok, refuse, type Result } from "./result.ts";
@@ -221,9 +222,8 @@ export async function updateFacts(
   patch: FactPatch,
 ): Promise<Result<{ revision: number }>> {
   const target = await loadProfile(tx, personId, true);
-  if (!target) return refuse("not_found", "person", "That person is not available.");
-  if (!(await mayManage(tx, actor, target, await wardToday(tx, actor.tenantId, clock.now())))) {
-    return refuse("forbidden", "own-details", `Only ${target.givenName} can change ${target.givenName}'s details.`);
+  if (!target || !(await mayManage(tx, actor, target, await wardToday(tx, actor.tenantId, clock.now())))) {
+    return refuse("not_found", "person", NOT_AVAILABLE);
   }
   if (target.revision !== expectedRevision) return refuse("version_conflict", "revision", "These details changed. Reload and try again.");
   const birthDate = patch.birthDate === undefined ? target.birthDate : patch.birthDate;

@@ -7,6 +7,12 @@ export type Sex = "female" | "male" | "unspecified";
 export type CarSeatNeed = "none" | "needed" | "unknown";
 export type MessageLanguage = "en" | "es" | "pt-BR";
 
+/**
+ * Review F21: one neutral refusal for another person's record, whether it is missing or simply not the
+ * actor's to change, so a refusal never confirms that an id exists or names the person.
+ */
+export const NOT_AVAILABLE = "That person is not available.";
+
 export interface Profile {
   personId: string;
   givenName: string;

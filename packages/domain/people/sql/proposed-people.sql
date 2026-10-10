@@ -658,9 +658,13 @@ BEGIN
 END;
 $body$;
 
--- Sign-out (BL-004 G2): ends exactly the session whose token the caller presents. The app role has no
--- DELETE grant on auth_session (review F2); a request still carrying that token is then unauthenticated.
-CREATE FUNCTION seats_auth_end_session(p_token_hash text)
+-- Sign-out (BL-004 G2): ends exactly the session whose raw token the caller presents. Review F20: the
+-- token is hashed here (a stored hash, readable by the app role today, is not enough), and the session
+-- must belong to the transaction's own ward and person, which the route sets from authenticating that
+-- same token. The app role has no DELETE grant on auth_session (review F2).
+-- Note for D13: seats_app can still SELECT auth_session.token_hash through the foundation grant; with
+-- authentication behind a definer function that grant could be dropped.
+CREATE FUNCTION seats_auth_end_session(p_token text)
 RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -669,7 +673,10 @@ AS $body$
 DECLARE
   v_count integer;
 BEGIN
-  DELETE FROM auth_session s WHERE s.token_hash = p_token_hash;
+  DELETE FROM auth_session s
+  WHERE s.token_hash = encode(digest(p_token, 'sha256'), 'hex')
+    AND s.tenant_id = NULLIF(current_setting('seats.tenant_id', true), '')::uuid
+    AND s.person_id = NULLIF(current_setting('seats.actor_id', true), '')::uuid;
   GET DIAGNOSTICS v_count = ROW_COUNT;
   RETURN v_count = 1;
 END;

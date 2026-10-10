@@ -80,10 +80,10 @@ test("BL-002.A3 api: another adult cannot change a claimed adult's languages, fa
   const carla = await member("Carla", "+15550112002");
   await seedHousehold(h, [rafael.ctx.actorId, carla.ctx.actorId]);
   const languages = await call("PUT", `/v1/people/${carla.ctx.actorId}/languages`, rafael.token, { messageLanguage: "en", spoken: [] });
-  assert.equal(languages.status, 403);
+  assert.equal(languages.status, 404);
   neutral(languages.body);
   const facts = await call("PATCH", `/v1/people/${carla.ctx.actorId}/facts`, rafael.token, { expectedRevision: 1, patch: { sex: null } });
-  assert.equal(facts.status, 403);
+  assert.equal(facts.status, 404);
   const consent = await call("POST", "/v1/consent/verbal", rafael.token, { personId: carla.ctx.actorId, phone: "+15550112002" });
   assert.equal(consent.status, 403);
   const own = await call("PUT", `/v1/people/${carla.ctx.actorId}/languages`, carla.token, { messageLanguage: "pt-BR", spoken: [] });
@@ -116,8 +116,8 @@ test("BL-003.A1 api: once the teen activates, the guardian no longer reads or se
   const challengeId = (started.body.value as { challengeId: string }).challengeId;
   const done = await call("POST", "/v1/activation/complete", null, { token: invite.token, challengeId, code: sink.lastCode("+15550113002") ?? "" });
   assert.equal(done.status, 200);
-  assert.equal((await call("GET", `/v1/people/${mateo}/languages`, elena.token)).status, 403);
-  assert.equal((await call("PUT", `/v1/people/${mateo}/languages`, elena.token, { messageLanguage: "en", spoken: [] })).status, 403);
+  assert.equal((await call("GET", `/v1/people/${mateo}/languages`, elena.token)).status, 404);
+  assert.equal((await call("PUT", `/v1/people/${mateo}/languages`, elena.token, { messageLanguage: "en", spoken: [] })).status, 404);
   const reused = await call("POST", "/v1/activation/start", null, { token: invite.token, phone: "+15550113003" });
   assert.equal(reused.status, 404);
   assert.deepEqual(reused.body, { family: "not_found", message: "This link is no longer usable." });
@@ -130,7 +130,7 @@ test("BL-003.A4 api: a teen's driver offer is refused for age only; nobody else 
   assert.equal(own.status, 422);
   assert.deepEqual(own.body, { family: "known_policy_denial", message: "Drivers must be 18 or older." });
   const forOther = await call("GET", `/v1/people/${mateo.ctx.actorId}/driver-eligibility?on=2026-10-11`, elena.token);
-  assert.equal(forOther.status, 403);
+  assert.equal(forOther.status, 404);
   assert.equal((await call("GET", `/v1/people/${elena.ctx.actorId}/driver-eligibility?on=2026-10-11`, elena.token)).status, 200, "control: an adult passes");
 });
 
@@ -219,7 +219,7 @@ test("BL-010.A2 api: nobody reads another person's spoken languages, and no rout
   const leader = await member("Lia", "+15550110002", { capabilities: ["member", "super-leader"] });
   assert.equal((await call("PUT", `/v1/people/${ana.ctx.actorId}/languages`, ana.token, { messageLanguage: "es", spoken: [{ language: "Portuguese", level: "fluent" }] })).status, 200);
   const byLeader = await call("GET", `/v1/people/${ana.ctx.actorId}/languages`, leader.token);
-  assert.equal(byLeader.status, 403);
+  assert.equal(byLeader.status, 404);
   assert.doesNotMatch(byLeader.raw, /Portuguese/);
   const filter = await call("GET", "/v1/people?spokenLanguage=Portuguese", leader.token);
   assert.equal(filter.status, 404, "no such route exists");
@@ -242,7 +242,7 @@ test("BL-011.G2 api: ending a guardian record ends that guardian's access on the
   const read = await call("GET", `/v1/people/${ella}`, grace.token);
   assert.equal(read.status, 403);
   neutral(read.body);
-  assert.equal((await call("GET", `/v1/people/${ella}/languages`, grace.token)).status, 403);
+  assert.equal((await call("GET", `/v1/people/${ella}/languages`, grace.token)).status, 404);
   assert.equal(((await call("GET", `/v1/people/${ella}/parent-record?on=2026-10-11`, grace.token)).body.value as string), "missing fact");
   await seedConsent(h, dana.ctx.actorId, "+15550111001");
 });

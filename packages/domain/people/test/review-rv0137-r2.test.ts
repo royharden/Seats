@@ -49,7 +49,7 @@ after(async () => {
 test("F13: a 15-year-old cannot change a sibling's facts or languages, request for them, add people, or form household links", async () => {
   const revision = (await ownerRows<{ revision: number }>(h, "SELECT revision FROM people_profile WHERE person_id = $1::uuid", [sibling]))[0]?.revision ?? 0;
   const facts = await asActor(h, teen, (tx) => updateFacts(tx, teen, clock, sibling, revision, { carSeatNeed: "none" }));
-  assert.equal(facts.ok ? "" : facts.family, "forbidden");
+  assert.equal(facts.ok ? "" : facts.family, "not_found");
   assert.deepEqual(await ownerRows(h, "SELECT car_seat_need FROM people_profile WHERE person_id = $1::uuid", [sibling]), [{ car_seat_need: "needed" }]);
   const languages = await asActor(h, teen, (tx) => saveLanguages(tx, teen, clock, sibling, { messageLanguage: "es", spoken: [] }));
   assert.equal(languages.ok, false);

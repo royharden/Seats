@@ -10,7 +10,7 @@
  */
 import { authenticateSession, setTransactionContext, withTransaction, type Tx } from "@seats/db";
 import type { AuthorizedContext, Clock } from "@seats/shared";
-import type { FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import type { Refusal, Result } from "../../../../../packages/domain/people/src/index.ts";
 
@@ -31,6 +31,39 @@ const STATUS: Record<Refusal["family"], number> = {
   known_policy_denial: 422,
   version_conflict: 409,
 };
+
+const GUARDED = Symbol.for("seats.d02.http-guards");
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const INTERNAL_ERROR = { error: "internal", message: "Something went wrong. Try again." } as const;
+export const INVALID_ID = { family: "invalid", message: "That id is not valid." } as const;
+
+/**
+ * Review F22. Installed once per app by every WP-02 route plugin: every response is no-store; a route
+ * parameter named "...Id" must be a UUID (typed 422, before any database work); an unhandled error is
+ * a neutral 500 that carries no internal text.
+ */
+export function installHttpGuards(app: FastifyInstance): void {
+  const marked = app as FastifyInstance & { [GUARDED]?: boolean };
+  if (marked[GUARDED]) return;
+  marked[GUARDED] = true;
+  app.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("cache-control", "no-store");
+    return payload;
+  });
+  app.addHook("preValidation", async (request, reply) => {
+    const params = (request.params ?? {}) as Record<string, unknown>;
+    for (const [name, value] of Object.entries(params)) {
+      if (name.endsWith("Id") && (typeof value !== "string" || !UUID.test(value))) {
+        return reply.code(422).send(INVALID_ID);
+      }
+    }
+  });
+  app.setErrorHandler((error, _request, reply) => {
+    const status = typeof (error as { statusCode?: number }).statusCode === "number" ? (error as { statusCode: number }).statusCode : 500;
+    if (status >= 400 && status < 500) return reply.code(status).send({ family: "invalid", message: "That request is not valid." });
+    return reply.code(500).send(INTERNAL_ERROR);
+  });
+}
 
 export function bearer(request: FastifyRequest): string {
   const header = request.headers.authorization ?? "";

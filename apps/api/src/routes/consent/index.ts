@@ -6,9 +6,10 @@
 import type { FastifyInstance } from "fastify";
 import { consentRecordFor, consentRoster, disputeVerbalOk, giveWebConsent, recordVerbalOk } from "../../../../../packages/domain/consent/src/index.ts";
 import { ok } from "../../../../../packages/domain/people/src/index.ts";
-import { asMember, body, text, type RouteDeps } from "../people/http.ts";
+import { asMember, body, installHttpGuards, text, type RouteDeps } from "../people/http.ts";
 
 export function registerConsentRoutes(app: FastifyInstance, deps: RouteDeps): void {
+  installHttpGuards(app);
   app.post("/v1/consent/web", (request, reply) => asMember(deps, request, reply, (tx, actor) => giveWebConsent(tx, actor, deps.clock)));
 
   app.get("/v1/consent/mine", (request, reply) => asMember(deps, request, reply, async (tx, actor) => ok(await consentRecordFor(tx, actor))));

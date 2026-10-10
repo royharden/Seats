@@ -29,16 +29,18 @@ import {
   updateFacts,
   viewPerson,
   wardToday,
+  NOT_AVAILABLE,
   type FactPatch,
   type TravelerInput,
 } from "../../../../../packages/domain/people/src/index.ts";
-import { asMember, body, text, type RouteDeps } from "./http.ts";
+import { asMember, body, installHttpGuards, text, type RouteDeps } from "./http.ts";
 
 export { PLACEHOLDER_API_WIRING } from "./http.ts";
 
-const PRIVATE = "For help with someone else's details, ask an enrollment coordinator.";
+const PRIVATE = NOT_AVAILABLE;
 
 export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): void {
+  installHttpGuards(app);
   // BL-004 G2: whose pages these are is decided by the session on each request, never by the device.
   app.get("/v1/me", (request, reply) =>
     asMember(deps, request, reply, async (tx, actor) => {
@@ -53,8 +55,9 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): voi
 
   app.post("/v1/household/people", (request, reply) =>
     asMember(deps, request, reply, async (tx, actor) => {
-      const input = body(request) as unknown as TravelerInput & { on?: string };
-      return addHouseholdPerson(tx, actor, deps.clock, input, input.on ?? (await wardToday(tx, actor.tenantId, deps.clock.now())));
+      // Review F19: the date that decides authority is the ward's own date on the server, never the client's.
+      const { on: _ignored, ...input } = body(request) as unknown as TravelerInput & { on?: unknown };
+      return addHouseholdPerson(tx, actor, deps.clock, input as TravelerInput, await wardToday(tx, actor.tenantId, deps.clock.now()));
     }),
   );
 
@@ -68,7 +71,7 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): voi
   app.get<{ Params: { personId: string } }>("/v1/people/:personId/languages", (request, reply) =>
     asMember(deps, request, reply, async (tx, actor) => {
       const target = await loadProfile(tx, request.params.personId);
-      if (!target || !(await mayManage(tx, actor, target, await wardToday(tx, actor.tenantId, deps.clock.now())))) return refuse("forbidden", "scope", PRIVATE);
+      if (!target || !(await mayManage(tx, actor, target, await wardToday(tx, actor.tenantId, deps.clock.now())))) return refuse("not_found", "person", PRIVATE);
       const languages = await readLanguages(tx, target.personId);
       return languages ? ok(languages) : refuse("not_found", "person", PRIVATE);
     }),
@@ -81,9 +84,9 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): voi
     }),
   );
 
-  app.get<{ Params: { minorId: string }; Querystring: { on?: string } }>("/v1/people/:minorId/parent-record", (request, reply) =>
+  app.get<{ Params: { minorId: string } }>("/v1/people/:minorId/parent-record", (request, reply) =>
     asMember(deps, request, reply, async (tx, actor) =>
-      ok(await parentRecord(tx, actor.actorId, request.params.minorId, request.query.on ?? (await wardToday(tx, actor.tenantId, deps.clock.now())))),
+      ok(await parentRecord(tx, actor.actorId, request.params.minorId, await wardToday(tx, actor.tenantId, deps.clock.now()))),
     ),
   );
 
@@ -119,10 +122,10 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): voi
     asMember(deps, request, reply, async (tx, actor) => leaveHousehold(tx, actor, deps.clock, await wardToday(tx, actor.tenantId, deps.clock.now()))),
   );
 
-  app.get<{ Params: { personId: string }; Querystring: { on?: string } }>("/v1/people/:personId/driver-eligibility", (request, reply) =>
+  app.get<{ Params: { personId: string } }>("/v1/people/:personId/driver-eligibility", (request, reply) =>
     asMember(deps, request, reply, async (tx, actor) => {
-      if (request.params.personId !== actor.actorId) return refuse("forbidden", "self", "Only the person can offer to drive.");
-      return driverEligibility(tx, actor.actorId, request.query.on ?? (await wardToday(tx, actor.tenantId, deps.clock.now())));
+      if (request.params.personId !== actor.actorId) return refuse("not_found", "person", PRIVATE);
+      return driverEligibility(tx, actor.actorId, await wardToday(tx, actor.tenantId, deps.clock.now()));
     }),
   );
 

@@ -42,7 +42,7 @@ test("BL-003 new-adult (working default): before 18 the household adult manages 
 
 test("BL-003 new-adult (working default): from the 18th birthday only Sofia, once she claims, changes her facts, languages and numbers", async () => {
   const facts = await asActor(h, lucia, (tx) => updateFacts(tx, lucia, after18, sofia, 0, { sex: null }));
-  assert.equal(facts.ok ? "" : facts.family, "forbidden");
+  assert.equal(facts.ok ? "" : facts.family, "not_found");
   const languages = await asActor(h, lucia, (tx) => saveLanguages(tx, lucia, after18, sofia, { messageLanguage: "en", spoken: [] }));
   assert.equal(languages.ok, false);
   assert.deepEqual(await ownerRows(h, "SELECT message_language FROM people_profile WHERE person_id = $1::uuid", [sofia]), [{ message_language: "es" }]);

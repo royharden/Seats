@@ -22,6 +22,7 @@ import {
   type MessageLanguage,
   type Profile,
   type Result,
+  NOT_AVAILABLE,
   wardToday,
 } from "@seats/people";
 import type { AuthorizedContext, Clock } from "@seats/shared";
@@ -274,9 +275,8 @@ export async function correctRecordNumber(
   input: { personId: string; phone: string; misdelivered: boolean },
 ): Promise<Result<{ previous: string | null }>> {
   const target = await loadProfile(tx, input.personId, true);
-  if (!target) return refuse("not_found", "person", "That person is not available.");
-  if (target.accountState === "claimed" || !(await mayManage(tx, actor, target, await wardToday(tx, actor.tenantId, clock.now())))) {
-    return refuse("forbidden", "own-details", `Only ${target.givenName} can change ${target.givenName}'s number.`);
+  if (!target || target.accountState === "claimed" || !(await mayManage(tx, actor, target, await wardToday(tx, actor.tenantId, clock.now())))) {
+    return refuse("not_found", "person", NOT_AVAILABLE);
   }
   const previous = await textPhone(tx, input.personId);
   const now = clock.now().toISOString();

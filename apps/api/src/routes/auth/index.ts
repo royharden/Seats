@@ -4,7 +4,7 @@
  * PLACEHOLDER seats-d02-api-wiring (see ../people/http.ts); the VerifyPort is the
  * PLACEHOLDER seats-d02-verify-adapter until Better Auth / Twilio Verify replace it.
  */
-import { tokenHash, withTransaction } from "@seats/db";
+import { withTransaction } from "@seats/db";
 import type { FastifyInstance } from "fastify";
 import {
   completeActivation,
@@ -17,7 +17,7 @@ import {
   type VerifyPort,
 } from "../../../../../packages/domain/auth/src/index.ts";
 import { ok, type Result, type Roles } from "../../../../../packages/domain/people/src/index.ts";
-import { bearer, body, send, text, type RouteDeps } from "../people/http.ts";
+import { asMember, body, installHttpGuards, send, text, type RouteDeps } from "../people/http.ts";
 
 export interface AuthRouteDeps extends RouteDeps {
   verify: VerifyPort;
@@ -37,6 +37,7 @@ function roles(value: unknown): Roles {
 }
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): void {
+  installHttpGuards(app);
   app.post("/v1/auth/code", async (request, reply) => {
     const input = body(request);
     const kind = input.kind === "email" ? "email" : "phone";
@@ -45,13 +46,15 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
 
   // BL-004 G2: signing out ends this session; anything later sent with its token is unauthenticated,
   // so a late response or action meant for the previous adult on a shared device is discarded.
-  app.post("/v1/auth/sign-out", async (request, reply) => {
-    const token = bearer(request);
-    const ended = token
-      ? await withTransaction(deps.pool, async (tx) => (await tx.query<{ ended: boolean }>(`SELECT seats_auth_end_session($1) AS ended`, [tokenHash(token)]))[0]?.ended === true)
-      : false;
-    return send(reply, ok({ signedOut: ended }));
-  });
+  // Review F20: the route authenticates the presented token first (setting its own ward and person),
+  // and the function hashes that raw token and ends it only within that context.
+  app.post("/v1/auth/sign-out", (request, reply) =>
+    asMember(deps, request, reply, async (tx) => {
+      const token = (request.headers.authorization ?? "").slice("Bearer ".length);
+      const rows = await tx.query<{ ended: boolean }>(`SELECT seats_auth_end_session($1) AS ended`, [token]);
+      return ok({ signedOut: rows[0]?.ended === true });
+    }),
+  );
 
   app.post("/v1/auth/verify", async (request, reply) => {
     const input = body(request);

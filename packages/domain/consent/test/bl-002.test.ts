@@ -140,7 +140,7 @@ test("BL-002.A3 Rafael cannot change Carla's phone, consent or preferences, and 
   const consent = await asActor(h, rafael, (tx) => recordVerbalOk(tx, rafael, thursday, { personId: carla.actorId, phone: "+15550102002" }));
   assert.equal(consent.ok ? "" : consent.family, "forbidden");
   const language = await asActor(h, rafael, (tx) => saveLanguages(tx, rafael, thursday, carla.actorId, { messageLanguage: "en", spoken: [] }));
-  assert.equal(language.ok ? "" : language.message, "Only Carla can change Carla's languages.");
+  assert.equal(language.ok ? "" : language.message, "That person is not available.");
   const revision = (await asActor(h, rafael, (tx) => loadProfile(tx, carla.actorId)))?.revision ?? 0;
   const facts = await asActor(h, rafael, (tx) => updateFacts(tx, rafael, thursday, carla.actorId, revision, { sex: null }));
   assert.equal(facts.ok, false);

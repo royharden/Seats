@@ -87,6 +87,7 @@ export {
 export type { LanguageProfile, SpokenLevel } from "./languages.ts";
 export {
   CAPABILITY,
+  NOT_AVAILABLE,
   currentHouseholdId,
   has,
   householdAdults,

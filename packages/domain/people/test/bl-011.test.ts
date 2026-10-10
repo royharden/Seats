@@ -160,7 +160,7 @@ test("BL-011.G1 another adult cannot change a claimed adult's details (request h
   const revision = (await ownerRows<{ revision: number }>(h, "SELECT revision FROM people_profile WHERE person_id = $1::uuid", [paul.actorId]))[0]?.revision ?? 0;
   const refused = await asActor(h, dana, (tx) => updateFacts(tx, dana, clock, paul.actorId, revision, { sex: null }));
   assert.equal(refused.ok, false);
-  assert.equal(refused.ok ? "" : refused.message, "Only Paul can change Paul's details.");
+  assert.equal(refused.ok ? "" : refused.message, "That person is not available.", "review F21: neutral, names nobody");
   const unchanged = await ownerRows<{ sex: string }>(h, "SELECT sex FROM people_profile WHERE person_id = $1::uuid", [paul.actorId]);
   assert.equal(unchanged[0]?.sex, "male");
 });
