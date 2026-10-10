@@ -1,8 +1,17 @@
+# One parameterized local stack per lead (and one for the Integrator). Run only with an explicit
+# project and env file: docker compose -p <project> --env-file environments/<project>.env -f compose.yaml
+# All host ports bind to 127.0.0.1. Each project gets its own image tag, network and volume.
 name: ${COMPOSE_PROJECT_NAME}
+
+x-app: &app
+  image: seats-local-${COMPOSE_PROJECT_NAME}:dev
+  pull_policy: never
+  networks: [stack]
+  restart: "no"
 
 services:
   postgres:
-    image: postgres:17
+    image: postgres:17@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -18,42 +27,87 @@ services:
       timeout: 5s
       retries: 30
 
-  sink:
-    image: nginx:1.27-alpine
-    ports:
-      - "127.0.0.1:${SINK_PORT}:80"
-    networks: [stack]
-
-  api:
+  migrate:
+    <<: *app
     build:
       context: ../..
       dockerfile: infra/local/Dockerfile
-    image: seats-local:dev
-    command: ["pnpm", "--filter", "@seats/api", "start"]
+    pull_policy: build
+    command: ["pnpm", "--filter", "@seats/db", "migrate"]
     environment:
-      API_HOST: 0.0.0.0
-      API_PORT: "3201"
-      APP_DATABASE_URL: postgres://seats_app:${APP_PASSWORD}@postgres:5432/${POSTGRES_DB}
-    ports:
-      - "127.0.0.1:${API_PORT}:3201"
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      WORKER_DATABASE_URL: postgres://seats_worker:${WORKER_PASSWORD:-seats_worker_local_fixture}@postgres:5432/${POSTGRES_DB}
+      APP_PASSWORD: ${APP_PASSWORD}
+      WORKER_PASSWORD: ${WORKER_PASSWORD:-seats_worker_local_fixture}
     depends_on:
       postgres:
         condition: service_healthy
-    networks: [stack]
+
+  sink:
+    <<: *app
+    command: ["pnpm", "exec", "tsx", "infra/local/src/sink.ts"]
+    environment:
+      SINK_LABEL: ${COMPOSE_PROJECT_NAME}
+    ports:
+      - "127.0.0.1:${SINK_PORT}:3202"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3202/health >/dev/null"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  api:
+    <<: *app
+    command: ["pnpm", "--filter", "@seats/api", "start"]
+    environment:
+      SEATS_ENV: ${SEATS_ENV:-local}
+      API_HOST: 0.0.0.0
+      API_PORT: "3201"
+      APP_DATABASE_URL: postgres://seats_app:${APP_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      AUTH_SECRET: ${AUTH_SECRET:-${COMPOSE_PROJECT_NAME}-local-fixture-auth-secret-not-for-production}
+      PUBLIC_ORIGIN: http://127.0.0.1:${WEB_PORT}
+      SINK_URL: http://sink:3202
+    ports:
+      - "127.0.0.1:${API_PORT}:3201"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      sink:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3201/v1/health >/dev/null"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
 
   worker:
-    image: seats-local:dev
+    <<: *app
     command: ["pnpm", "--filter", "@seats/worker", "start"]
     environment:
-      SINK_PORT: ${SINK_PORT}
-    networks: [stack]
+      SEATS_ENV: ${SEATS_ENV:-local}
+      WORKER_DATABASE_URL: postgres://seats_worker:${WORKER_PASSWORD:-seats_worker_local_fixture}@postgres:5432/${POSTGRES_DB}
+      SINK_URL: http://sink:3202
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      sink:
+        condition: service_healthy
 
   web:
-    image: seats-local:dev
-    command: ["pnpm", "--filter", "@seats/web", "start"]
+    <<: *app
+    command: ["pnpm", "exec", "tsx", "infra/local/src/web-serve.ts"]
+    environment:
+      API_UPSTREAM: http://api:3201
     ports:
       - "127.0.0.1:${WEB_PORT}:3200"
-    networks: [stack]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3200/ >/dev/null"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
 
 networks:
   stack:

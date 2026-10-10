@@ -1,9 +1,24 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import pg from "pg";
 import { pathToFileURL } from "node:url";
+import pg from "pg";
+import { PgBoss } from "pg-boss";
+import { OUTBOX_QUEUES, PGBOSS_SCHEMA } from "./queues.ts";
 
-export async function migrate(connectionString: string, migrationsDirectory: string, appPassword: string): Promise<string[]> {
+export interface RolePasswords {
+  app: string;
+  worker: string;
+}
+
+// Apply every packages/db/migrations/*.sql not yet recorded, each in its own transaction, then set
+// the local role passwords. Migrations are the schema authority; nothing else creates tables.
+// `only` limits the run to the named versions (used to build a prior-schema database in tests).
+export async function migrate(
+  connectionString: string,
+  migrationsDirectory: string,
+  passwords: RolePasswords,
+  only?: readonly string[],
+): Promise<string[]> {
   const client = new pg.Client({ connectionString });
   await client.connect();
   const applied: string[] = [];
@@ -11,6 +26,9 @@ export async function migrate(connectionString: string, migrationsDirectory: str
     const names = (await readdir(migrationsDirectory)).filter((name) => name.endsWith(".sql")).sort();
     for (const name of names) {
       const version = name.replace(/\.sql$/, "");
+      if (only && !only.includes(version)) {
+        continue;
+      }
       const existing = await client.query("SELECT to_regclass('public.schema_migrations') AS reg");
       const table = (existing.rows[0] as { reg: string | null }).reg;
       if (table) {
@@ -31,21 +49,58 @@ export async function migrate(connectionString: string, migrationsDirectory: str
       }
       applied.push(version);
     }
-    await client.query(`ALTER ROLE seats_app PASSWORD ${pg.escapeLiteral(appPassword)}`);
+    await client.query(`ALTER ROLE seats_app PASSWORD ${pg.escapeLiteral(passwords.app)}`);
+    const worker = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'seats_worker'");
+    if (worker.rowCount) {
+      await client.query(`ALTER ROLE seats_worker PASSWORD ${pg.escapeLiteral(passwords.worker)}`);
+    }
     return applied;
   } finally {
     await client.end();
   }
 }
 
+// Install or upgrade pg-boss's private schema as seats_worker (its owner) and create the outbox
+// queues. Runs at migration time only; the running worker starts with migrate: false.
+export async function installJobQueue(
+  workerConnectionString: string,
+): Promise<{ schemaVersion: number | null; queues: string[] }> {
+  const boss = new PgBoss({
+    connectionString: workerConnectionString,
+    schema: PGBOSS_SCHEMA,
+    createSchema: false,
+    migrate: true,
+    supervise: false,
+    schedule: false,
+    max: 2,
+  });
+  boss.on("error", (error) => {
+    process.stderr.write(`pg-boss install error: ${String(error)}\n`);
+  });
+  await boss.start();
+  try {
+    for (const queue of OUTBOX_QUEUES) {
+      if (!(await boss.getQueue(queue))) {
+        await boss.createQueue(queue);
+      }
+    }
+    return { schemaVersion: await boss.schemaVersion(), queues: [...OUTBOX_QUEUES] };
+  } finally {
+    await boss.stop({ graceful: false });
+  }
+}
+
 const entry = process.argv[1];
 if (entry && import.meta.url === pathToFileURL(path.resolve(entry)).href) {
   const connectionString = process.env.DATABASE_URL;
-  const appPassword = process.env.APP_PASSWORD;
-  if (!connectionString || !appPassword) {
-    throw new Error("DATABASE_URL and APP_PASSWORD are required");
+  const workerConnectionString = process.env.WORKER_DATABASE_URL;
+  const app = process.env.APP_PASSWORD;
+  const worker = process.env.WORKER_PASSWORD;
+  if (!connectionString || !workerConnectionString || !app || !worker) {
+    throw new Error("DATABASE_URL, WORKER_DATABASE_URL, APP_PASSWORD and WORKER_PASSWORD are required");
   }
   const directory = path.resolve(path.dirname(entry), "..", "migrations");
-  const versions = await migrate(connectionString, directory, appPassword);
-  process.stdout.write(`${JSON.stringify({ applied: versions })}\n`);
+  const versions = await migrate(connectionString, directory, { app, worker });
+  const queue = await installJobQueue(workerConnectionString);
+  process.stdout.write(`${JSON.stringify({ applied: versions, pgboss: queue })}\n`);
 }

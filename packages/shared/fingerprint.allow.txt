@@ -1,3 +1,13 @@
+# Reviewed allowlist: paths under Seats-Bts/ that cannot change runtime behavior and are therefore
+# left out of the candidate fingerprint. Fixtures, policies, migrations, manifests and locks are
+# never listed here.
 docs/
 node_modules/
 dist/
+infra/local/receipts/
+infra/local/ADOPTER.md
+README.md
+AGENTS.md
+CLAUDE.md
+LICENSE
+infra/local/TOOLCHAIN.md

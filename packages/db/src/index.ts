@@ -1,7 +1,11 @@
+export { authorizeActor } from "./authorize.ts";
 export { readContext, setTransactionContext } from "./context.ts";
 export { handoffOutbox } from "./handoff.ts";
-export { migrate } from "./migrate.ts";
+export { installJobQueue, migrate } from "./migrate.ts";
+export type { RolePasswords } from "./migrate.ts";
+export { relayOutbox } from "./outbox-relay.ts";
+export type { RelayResult } from "./outbox-relay.ts";
+export { isOutboxQueue, OUTBOX_QUEUES, PGBOSS_SCHEMA } from "./queues.ts";
 export { commandReceipt, domainOutbox, tenantMarker } from "./schema.ts";
-export { authenticateSession, tokenHash } from "./session.ts";
 export { asTx, withTransaction } from "./tx.ts";
 export type { Tx } from "./tx.ts";
