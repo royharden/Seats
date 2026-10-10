@@ -18,7 +18,7 @@ export const SUITES: Record<string, readonly string[]> = {
     "infra/local/src/reservation.test.ts",
     "infra/local/src/boot.test.ts",
   ],
-  db: ["packages/db/test/foundation.test.ts", "packages/db/test/migration.test.ts", "packages/db/test/outbox.test.ts"],
+  db: ["packages/db/test/foundation.test.ts", "packages/db/test/migration.test.ts", "packages/db/test/outbox.test.ts", "packages/db/test/people-migration.test.ts", "packages/db/test/api-wiring.test.ts"],
   isolation: ["infra/local/src/isolation.test.ts"],
   ownership: ["infra/local/src/ownership.test.ts"],
 };

@@ -6,8 +6,11 @@
     "start": "tsx src/bootstrap/main.ts"
   },
   "dependencies": {
+    "@seats/auth": "workspace:*",
     "@seats/commands": "workspace:*",
+    "@seats/consent": "workspace:*",
     "@seats/db": "workspace:*",
+    "@seats/people": "workspace:*",
     "@seats/shared": "workspace:*",
     "better-auth": "1.7.7",
     "fastify": "5.12.5",

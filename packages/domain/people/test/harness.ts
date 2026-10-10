@@ -5,8 +5,8 @@
  *   SEATS_TEST_TARGET=project=<seats-...>;port=<n>;database=<seats_...>
  * and the harness refuses unless the env file, both URLs and the live connection all match that named
  * target, the host is 127.0.0.1, and the port is not a reserved one (Integrator 5433, default 5432).
- * It then drops and rebuilds the public schema from packages/db/migrations plus the PLACEHOLDER
- * seats-d02-schema file, and seeds fictional wards.
+ * It then drops and rebuilds the public schema from packages/db/migrations (WP-02's tables are
+ * migration 0004_people), and seeds fictional wards.
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -19,7 +19,6 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const seatsRoot = path.resolve(here, "..", "..", "..", "..");
 export const D14_ENV_FILE = path.join(seatsRoot, "infra", "local", "environments", "seats-d02.env");
 export const FOUNDATION_MIGRATIONS = path.join(seatsRoot, "packages", "db", "migrations");
-export const PROPOSED_SCHEMA = path.join(here, "..", "sql", "proposed-people.sql");
 
 export const RIVERSIDE = "10000000-0000-4000-8000-000000000001";
 export const OTHER_WARD = "10000000-0000-4000-8000-000000000002";
@@ -98,12 +97,11 @@ export async function openHarness(): Promise<Harness> {
     app: envValue(text, "APP_PASSWORD", target.envFile),
     worker: envValue(text, "WORKER_PASSWORD", target.envFile),
   });
-  const proposed = await readFile(PROPOSED_SCHEMA, "utf8");
+  // WP-02's tables now arrive with the numbered migrations (0004_people, landed by D13).
   const apply = new pg.Client({ connectionString: ownerUrl });
   await apply.connect();
   try {
     await apply.query("BEGIN");
-    await apply.query(proposed);
     await apply.query(
       `INSERT INTO tenant (tenant_id, name, timezone) VALUES
          ($1::uuid, 'Riverside Ward', 'America/New_York'),

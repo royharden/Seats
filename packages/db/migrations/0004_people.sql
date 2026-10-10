@@ -1,9 +1,8 @@
--- PLACEHOLDER seats-d02-schema
--- Proposed WP-02 tables (people, contacts, consent, households, guardians, entry).
--- Owner: D14 (SEATS-R01.T2.D14) under standing-orders addition 006 item 3.
--- Applied only to the seats_d02 database, after packages/db/migrations.
--- D13 lands the reviewed version as a numbered migration in packages/db/migrations;
--- this file is then deleted. It is not a migration and carries no number.
+-- 0004 people: WP-02 people, contacts, consent, households, guardians and entry (seat D14).
+-- Landed by D13 (SEATS-R01.T2.D13, assignment SEATS-R01-INT-WP02-A1) from the reviewed
+-- packages/domain/people/sql/proposed-people.sql at WP-02 f143569 (git blob
+-- ae0c6b4bd7484c18fb58a6250f621c77e199e631, review RV0137). Everything below this header is that
+-- file byte for byte: no composite-key or ordering change was needed.
 --
 -- Every tenant-owned table has tenant_id, composite keys and FORCE ROW LEVEL SECURITY
 -- on the foundation's seats.tenant_id setting. The only cross-tenant reads are the
