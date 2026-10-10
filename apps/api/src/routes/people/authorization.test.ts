@@ -10,8 +10,8 @@ import { after, before, test } from "node:test";
 import Fastify, { type FastifyInstance } from "fastify";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
 import { FakeVerifySink } from "../../../../../packages/domain/auth/src/index.ts";
-import { addHouseholdPerson, attestParent, createInvitation, inviteTeen, must } from "../../../../../packages/domain/people/src/index.ts";
-import { asActor, openHarness, ownerRows, seedConsent, seedHousehold, seedMember, type Harness } from "../../../../../packages/domain/people/test/harness.ts";
+import { addHouseholdPerson, attestParent, createInvitation, inviteTeen, must, requestNoPhoneEntry } from "../../../../../packages/domain/people/src/index.ts";
+import { anonymous, asActor, openHarness, ownerRows, seedConsent, seedHousehold, seedMember, type Harness } from "../../../../../packages/domain/people/test/harness.ts";
 import { registerAuthRoutes } from "../auth/index.ts";
 import { registerConsentRoutes } from "../consent/index.ts";
 import { registerPeopleRoutes } from "./index.ts";
@@ -201,12 +201,10 @@ test("BL-007.A3 api: an assignment-edit seat cannot create an entry or mark cons
 test("BL-009.A3 api: a neighbor gets general guidance and cannot record or read for her; the coordinator can", async () => {
   const nolan = await member("Nolan", "+15550119001", { capabilities: ["member", "enrollment-coordinator"] });
   const ned = await member("Ned", "+15550119002");
-  const hale = must(
-    await asActor(h, nolan.ctx, (tx) =>
-      addHouseholdPerson(tx, nolan.ctx, clock, { givenName: "Dorothy", birthDate: "1940-04-04", sex: "female", carSeatNeed: "none" }, "2026-10-08"),
-    ),
-  ).personId;
-  await ownerRows(h, "UPDATE household_member SET left_on = '2026-10-08' WHERE person_id = $1::uuid", [hale]);
+  // Mrs. Hale asks for entry without a phone from the link she was handed (BL-009 A1).
+  const link = must(await asActor(h, nolan.ctx, (tx) => createInvitation(tx, nolan.ctx, clock, "membership", null)));
+  must(await anonymous(h, (tx) => requestNoPhoneEntry(tx, clock, { token: link.token, givenName: "Dorothy" })));
+  const hale = (await ownerRows<{ id: string }>(h, "SELECT person_id::text AS id FROM people_profile WHERE given_name = 'Dorothy'"))[0]?.id ?? "";
   const record = await call("POST", "/v1/no-phone/arrangements", ned.token, { personId: hale, legs: "both", namedContact: "Ned", contactMethod: "I tell her", startsOn: "2026-10-11" });
   assert.equal(record.status, 403);
   const read = await call("GET", `/v1/people/${hale}`, ned.token);
@@ -262,4 +260,26 @@ test("BL-004.G2 api: after adult A signs out on a shared device, B's session sho
   assert.deepEqual(late.body, { error: "sign-in-required", message: "Sign in to continue." });
   assert.equal((await ownerRows<{ message_language: string | null }>(h, "SELECT message_language FROM people_profile WHERE person_id = $1::uuid", [a.ctx.actorId]))[0]?.message_language, null);
   assert.equal((await call("GET", "/v1/me", a.token)).status, 401);
+});
+
+test("N4 api: join and activation responses carry only the opaque handle and message, never inviter or subject ids", async () => {
+  const irene = await member("Ines", "+15550116101");
+  const link = must(await asActor(h, irene.ctx, (tx) => createInvitation(tx, irene.ctx, clock, "membership", null)));
+  const join = await call("POST", "/v1/join/start", null, { token: link.token, phone: "+15550116102", givenName: "Nora", birthDate: "1990-01-01" });
+  assert.equal(join.status, 200);
+  assert.deepEqual(Object.keys(join.body.value as object).sort(), ["challengeId", "message"]);
+  assert.ok(!join.raw.includes(irene.ctx.actorId), "the inviter id stays server-side");
+  const subject = (await ownerRows<{ id: string }>(h, "SELECT person_id::text AS id FROM people_profile WHERE given_name = 'Nora'"))[0]?.id ?? "";
+  assert.ok(subject && !join.raw.includes(subject), "the subject id stays server-side");
+  assert.ok(!join.raw.includes(irene.ctx.tenantId), "the ward id stays server-side");
+  const elena = await member("Elsa", "+15550116103");
+  const teen = must(
+    await asActor(h, elena.ctx, (tx) =>
+      addHouseholdPerson(tx, elena.ctx, clock, { givenName: "Tom", birthDate: "2011-11-11", sex: "male", carSeatNeed: "none", iAmParentOrGuardian: true }, "2026-10-08"),
+    ),
+  ).personId;
+  const invite = must(await asActor(h, elena.ctx, (tx) => inviteTeen(tx, elena.ctx, clock, teen)));
+  const activation = await call("POST", "/v1/activation/start", null, { token: invite.token, phone: "+15550116104" });
+  assert.deepEqual(Object.keys(activation.body.value as object).sort(), ["challengeId", "message"]);
+  assert.ok(!activation.raw.includes(teen) && !activation.raw.includes(elena.ctx.actorId));
 });

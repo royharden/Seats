@@ -368,19 +368,31 @@ BEGIN
                           AND e.subject_person_id = p_person AND e.state = 'accepted'))
     ) INTO v_ok;
   ELSIF p_basis = 'join-request' THEN
-    -- A super-leader approved it and the applicant accepted it as this person (BL-006 A3).
+    -- A super-leader of this ward approved it and the applicant accepted it as this person (BL-006 A3;
+    -- review F18: the decider's seat is checked here, not only in application code).
     SELECT EXISTS (
       SELECT 1 FROM join_request r
+      JOIN membership d ON d.tenant_id = r.tenant_id AND d.person_id = r.decided_by
       WHERE r.tenant_id = v_tenant AND r.request_id = p_ref AND r.state = 'accepted' AND r.person_id = p_person
-        AND r.decided_by IS NOT NULL
+        AND 'super-leader' = ANY (d.capabilities)
     ) INTO v_ok;
   ELSIF p_basis = 'no-phone' THEN
-    -- The seated enrollment coordinator recorded this person's arrangement (BL-009 A2).
+    -- BL-009 A2 (review F17): the seated enrollment coordinator recorded the arrangement of a person who
+    -- asked for entry without a phone (their no-phone entry is now 'recorded'), who has no live phone
+    -- (a person with a phone accepts for herself, BL-007 default), and who is not known to be under 18
+    -- (minors go through BL-003).
     SELECT EXISTS (
       SELECT 1 FROM no_phone_arrangement a
       JOIN membership m ON m.tenant_id = a.tenant_id AND m.person_id = a.recorded_by
+      JOIN people_profile p ON p.tenant_id = a.tenant_id AND p.person_id = a.person_id
       WHERE a.tenant_id = v_tenant AND a.arrangement_id = p_ref AND a.person_id = p_person
         AND 'enrollment-coordinator' = ANY (m.capabilities)
+        AND p.account_state = 'record'
+        AND (p.birth_date IS NULL OR p.birth_date <= (current_date - interval '18 years')::date)
+        AND EXISTS (SELECT 1 FROM enrollment_entry e WHERE e.tenant_id = a.tenant_id AND e.subject_person_id = a.person_id
+                      AND e.kind = 'no-phone' AND e.state = 'recorded')
+        AND NOT EXISTS (SELECT 1 FROM contact_point c WHERE c.tenant_id = a.tenant_id AND c.person_id = a.person_id
+                          AND c.kind = 'phone' AND c.state IN ('unverified', 'pending', 'verified'))
     ) INTO v_ok;
   END IF;
   IF NOT v_ok THEN
@@ -690,16 +702,55 @@ $body$;
 REVOKE ALL ON FUNCTION seats_people_open_invitation(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION seats_people_open_invitation(text) TO seats_app;
 
--- Join-code and join-status lookups before any tenant context exists. Routing data only.
-CREATE FUNCTION seats_people_join_code_tenant(p_code_hash text)
-RETURNS TABLE (tenant_id uuid)
-LANGUAGE sql
-STABLE
+-- Every join-code attempt, right or wrong, keyed by hashes of the contact and the origin (review F16,
+-- contract 04: rate-limit by contact and origin in database state). Outside any tenant; reached only
+-- through seats_people_join_attempt. No raw phone number or address is stored here.
+CREATE TABLE join_attempt (
+  attempt_id uuid PRIMARY KEY,
+  contact_key text NOT NULL,
+  origin_key text NOT NULL,
+  matched boolean NOT NULL,
+  limited boolean NOT NULL,
+  created_at timestamptz NOT NULL
+);
+CREATE INDEX join_attempt_contact ON join_attempt (contact_key, created_at);
+CREATE INDEX join_attempt_origin ON join_attempt (origin_key, created_at);
+ALTER TABLE join_attempt ENABLE ROW LEVEL SECURITY;
+ALTER TABLE join_attempt FORCE ROW LEVEL SECURITY;
+
+-- Records one attempt and returns the ward only when the code matches and neither the contact nor the
+-- origin has used up its allowance in the window. Wrong codes cost an attempt. Attempts for one
+-- contact or one origin are serialized by transaction advisory locks, so the count and the insert
+-- cannot race.
+CREATE FUNCTION seats_people_join_attempt(
+  p_code_hash text, p_contact_key text, p_origin_key text, p_now timestamptz,
+  p_window interval, p_contact_limit integer, p_origin_limit integer
+) RETURNS TABLE (tenant_id uuid, limited boolean)
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $body$
-  SELECT j.tenant_id FROM join_code j WHERE j.code_hash = p_code_hash AND j.active
+DECLARE
+  v_tenant uuid;
+  v_by_contact integer;
+  v_by_origin integer;
+  v_limited boolean;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('join-contact:' || p_contact_key, 0));
+  PERFORM pg_advisory_xact_lock(hashtextextended('join-origin:' || p_origin_key, 0));
+  SELECT count(*) INTO v_by_contact FROM join_attempt a WHERE a.contact_key = p_contact_key AND a.created_at > p_now - p_window;
+  SELECT count(*) INTO v_by_origin FROM join_attempt a WHERE a.origin_key = p_origin_key AND a.created_at > p_now - p_window;
+  v_limited := v_by_contact >= p_contact_limit OR v_by_origin >= p_origin_limit;
+  IF NOT v_limited THEN
+    SELECT j.tenant_id INTO v_tenant FROM join_code j WHERE j.code_hash = p_code_hash AND j.active;
+  END IF;
+  INSERT INTO join_attempt (attempt_id, contact_key, origin_key, matched, limited, created_at)
+  VALUES (gen_random_uuid(), p_contact_key, p_origin_key, v_tenant IS NOT NULL, v_limited, p_now);
+  RETURN QUERY SELECT v_tenant, v_limited;
+END;
 $body$;
+REVOKE ALL ON FUNCTION seats_people_join_attempt(text, text, text, timestamptz, interval, integer, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION seats_people_join_attempt(text, text, text, timestamptz, interval, integer, integer) TO seats_app;
 
 CREATE FUNCTION seats_people_join_status(p_token_hash text)
 RETURNS TABLE (tenant_id uuid, request_id uuid, state text)
@@ -711,7 +762,5 @@ AS $body$
   SELECT r.tenant_id, r.request_id, r.state FROM join_request r WHERE r.status_token_hash = p_token_hash
 $body$;
 
-REVOKE ALL ON FUNCTION seats_people_join_code_tenant(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION seats_people_join_status(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION seats_people_join_code_tenant(text) TO seats_app;
 GRANT EXECUTE ON FUNCTION seats_people_join_status(text) TO seats_app;

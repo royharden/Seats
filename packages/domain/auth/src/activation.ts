@@ -9,6 +9,7 @@ import { UNUSABLE_LINK, consumeInvitation, loadProfile, ok, openInvitation, refu
 import type { Clock } from "@seats/shared";
 import { CODE_LIMIT, CODE_TTL, CODE_WINDOW, codeHash, newCode } from "./verify.ts";
 import { NEUTRAL_CODE_FAILURE, createSession, verifyCode, type Issued, type SignedIn } from "./sign-in.ts";
+import { stillPending } from "./join.ts";
 
 export const TEEN_AGE_ONLY = "An account is for people 14 or older. Ask the person who invited you.";
 
@@ -65,6 +66,7 @@ export async function completeActivation(
   if (found.value_taken) {
     return refuse("invalid", "number", "That number already signs in another account. Use a different number.");
   }
+  if (!(await stillPending(tx, found))) return refuse("invalid", "code", NEUTRAL_CODE_FAILURE);
   const { age } = await subjectAgeToday(tx, found.tenant_id, clock, found.person_id);
   if (age === null || age < 14 || age > 17) return refuse("known_policy_denial", "age", TEEN_AGE_ONLY);
   if (!(await consumeInvitation(tx, clock, opened.value.invitationId))) return refuse("not_found", "link", UNUSABLE_LINK);

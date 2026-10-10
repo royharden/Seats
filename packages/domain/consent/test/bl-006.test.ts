@@ -95,7 +95,7 @@ test("BL-006.A2 rider and driver: both roles, but no driver ask until 18+, a lic
 
 test("BL-006.A3 a join code waits for a super-leader; no person, membership or text until approval and her own acceptance", async () => {
   must(await asActor(h, sam, (tx) => setJoinCode(tx, sam, clock, "RIVERSIDE-2026")));
-  const submitted = must(await anonymous(h, (tx) => submitJoinCode(tx, clock, { code: "riverside-2026", givenName: "Marisol", birthDate: "1988-09-09", phone: "+15550106030" })));
+  const submitted = must(await anonymous(h, (tx) => submitJoinCode(tx, clock, { code: "riverside-2026", givenName: "Marisol", birthDate: "1988-09-09", phone: "+15550106030", origin: "203.0.113.30" })));
   assert.equal(submitted.message, WAITING_FOR_APPROVAL);
   assert.equal((await ownerRows(h, "SELECT 1 FROM people_profile WHERE given_name = 'Marisol'")).length, 0, "no person yet");
   assert.equal((await ownerRows(h, "SELECT 1 FROM domain_outbox WHERE payload::text LIKE '%+15550106030%'")).length, 0);
@@ -198,7 +198,7 @@ test("BL-006.G4 forty strangers with a public code each wait, are rate-limited, 
   const outcomes: string[] = [];
   for (let n = 0; n < 40; n += 1) {
     const result = await anonymous(h, (tx) =>
-      submitJoinCode(tx, fixedClock("2026-10-08T12:00:00.000Z"), { code: "RIVERSIDE-2026", givenName: `Stranger${n}`, birthDate: "1990-01-01", phone: `+1555019${String(n).padStart(4, "0")}` }),
+      submitJoinCode(tx, fixedClock("2026-10-08T12:00:00.000Z"), { code: "RIVERSIDE-2026", givenName: `Stranger${n}`, birthDate: "1990-01-01", phone: `+1555019${String(n).padStart(4, "0")}`, origin: `198.51.100.${n}` }),
     );
     outcomes.push(result.ok ? result.value.message : result.reason);
   }

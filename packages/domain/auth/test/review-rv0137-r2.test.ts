@@ -147,3 +147,27 @@ test("F11 control: an ordinary sign-in still opens a session for a member", asyn
   const contact = await ownerRows<{ state: string }>(h, "SELECT state FROM contact_point WHERE person_id = $1::uuid AND value = '+15550120020'", [victim.actorId]);
   assert.deepEqual(contact, [{ state: "verified" }], "a number change in the member's own context still works");
 });
+
+test("N3: the ward half of the context check stands alone: same person id, other ward in context, Riverside requested", async () => {
+  const challenge = "aaaaaaaa-0000-4000-8000-000000000009";
+  const pending = "aaaaaaaa-0000-4000-8000-00000000000a";
+  await ownerRows(
+    h,
+    `INSERT INTO contact_point (tenant_id, contact_id, person_id, kind, value, state, sign_in, added_by, created_at)
+     VALUES ($1::uuid, $2::uuid, $3::uuid, 'phone', '+15550120077', 'pending', true, $3::uuid, now())`,
+    [RIVERSIDE, pending, victim.actorId],
+  );
+  // The person half and the pending-contact half both pass here; only the ward half can refuse.
+  await assert.rejects(
+    anonymous(h, async (tx) => {
+      await setTransactionContext(tx, { tenantId: OTHER_WARD, actorId: victim.actorId, capabilities: [] });
+      return tx.query(ISSUE, [challenge, "+15550120077", RIVERSIDE, victim.actorId, pending, codeHash(challenge, "333333"), clock.now().toISOString()]);
+    }),
+    /does not match the transaction context/,
+  );
+  const control = await anonymous(h, async (tx) => {
+    await setTransactionContext(tx, { tenantId: RIVERSIDE, actorId: victim.actorId, capabilities: [] });
+    return tx.query<{ deliver: boolean }>(ISSUE, [challenge, "+15550120077", RIVERSIDE, victim.actorId, pending, codeHash(challenge, "333333"), clock.now().toISOString()]);
+  });
+  assert.equal(control.length, 1, "control: the matching ward issues");
+});

@@ -56,18 +56,32 @@ async function issueSignUp(tx: Tx, clock: Clock, tenantId: string, personId: str
   };
 }
 
-/** Claims the subject with the verified number, or refuses if the number is someone else's sign-in. */
-async function claimWithNumber(tx: Tx, clock: Clock, found: { tenant_id: string; person_id: string; contact_id: string | null }): Promise<void> {
-  const now = clock.now().toISOString();
-  await tx.query(`UPDATE contact_point SET state = 'verified', verified_at = $3::timestamptz WHERE tenant_id = $1::uuid AND contact_id = $2::uuid`, [
+/** Review N5: the number this challenge proved is still the pending one for this attempt. */
+export async function stillPending(tx: Tx, found: { tenant_id: string; contact_id: string | null }): Promise<boolean> {
+  const rows = await tx.query<{ state: string }>(`SELECT state FROM contact_point WHERE tenant_id = $1::uuid AND contact_id = $2::uuid FOR UPDATE`, [
     found.tenant_id,
     found.contact_id,
-    now,
   ]);
+  return rows[0]?.state === "pending";
+}
+
+/**
+ * Claims the subject with the verified number. Review N5: only a number still pending for this attempt;
+ * an older unexpired challenge whose number a later start replaced cannot verify it. Returns false then.
+ */
+async function claimWithNumber(tx: Tx, clock: Clock, found: { tenant_id: string; person_id: string; contact_id: string | null }): Promise<boolean> {
+  const now = clock.now().toISOString();
+  const verified = await tx.query<{ contact_id: string }>(
+    `UPDATE contact_point SET state = 'verified', verified_at = $3::timestamptz
+     WHERE tenant_id = $1::uuid AND contact_id = $2::uuid AND state = 'pending' RETURNING contact_id::text`,
+    [found.tenant_id, found.contact_id, now],
+  );
+  if (verified.length !== 1) return false;
   await tx.query(`UPDATE people_profile SET account_state = 'claimed', revision = revision + 1 WHERE tenant_id = $1::uuid AND person_id = $2::uuid`, [
     found.tenant_id,
     found.person_id,
   ]);
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -119,7 +133,8 @@ export async function startInvitedJoin(
   await setTransactionContext(tx, { tenantId, actorId: subjectId, capabilities: [] });
   const subject = await loadProfile(tx, subjectId);
   if (subject?.accountState !== "record") return refuse("not_found", "link", UNUSABLE_LINK);
-  if (subject.birthDate && ageOn(subject.birthDate, today) < 18) return refuse("known_policy_denial", "adult", ADULTS_ONLY);
+  // Review N5: an undated record is not taken for an adult.
+  if (!subject.birthDate || ageOn(subject.birthDate, today) < 18) return refuse("known_policy_denial", "adult", ADULTS_ONLY);
   const issued = await issueSignUp(tx, clock, tenantId, subjectId, input.phone);
   return ok({ ...issued, entryId });
 }
@@ -151,8 +166,9 @@ export async function completeInvitedJoin(
     await tx.query(`SELECT seats_people_note_number_owner($1::uuid, $2::timestamptz)`, [input.challengeId, clock.now().toISOString()]);
     return refuse("invalid", "number", NUMBER_TAKEN);
   }
+  if (!(await stillPending(tx, found))) return refuse("invalid", "code", NEUTRAL_CODE_FAILURE);
   if (!(await consumeInvitation(tx, clock, opened.value.invitationId))) return refuse("not_found", "link", UNUSABLE_LINK);
-  await claimWithNumber(tx, clock, found);
+  if (!(await claimWithNumber(tx, clock, found))) throw new Error("the proven number is no longer pending");
   await tx.query(`UPDATE enrollment_entry SET state = 'accepted', decided_at = $3::timestamptz WHERE tenant_id = $1::uuid AND entry_id = $2::uuid`, [
     found.tenant_id,
     entryId,
@@ -231,7 +247,7 @@ export async function completeApprovedJoin(
   );
   if ((bound[0]?.n ?? 0) !== 1) return refuse("not_found", "request", "Waiting for approval");
   if (found.value_taken) return refuse("invalid", "number", NUMBER_TAKEN);
-  await claimWithNumber(tx, clock, found);
+  if (!(await claimWithNumber(tx, clock, found))) return refuse("invalid", "code", NEUTRAL_CODE_FAILURE);
   await tx.query(`UPDATE join_request SET state = 'accepted' WHERE tenant_id = $1::uuid AND request_id = $2::uuid`, [found.tenant_id, request.request_id]);
   const member = await beginMembership(tx, found.tenant_id, found.person_id, clock, input.roles, { basis: "join-request", requestId: request.request_id });
   if (!member.ok) return member;

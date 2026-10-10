@@ -25,8 +25,16 @@ export const WAITING_FOR_APPROVAL = "Waiting for approval";
 export const ENTRY_NEEDS_COORDINATOR = "Needs coordinator";
 export const ASK_COORDINATOR = "Ask an enrollment coordinator. Your seat cannot create a membership or record consent.";
 
-/** Working default (BL-006 G4: rate-limited). Not a Roy decision. */
+/** Working defaults (BL-006 G4: rate-limited; contract 04: by contact and origin). Not Roy decisions. */
 export const JOIN_CODE_LIMIT_PER_HOUR = 20;
+export const JOIN_LIMIT_PER_CONTACT = 3;
+export const JOIN_LIMIT_PER_ORIGIN = 5;
+export const TRY_LATER = "Too many requests right now. Try again later.";
+
+/** A one-way key for rate limiting; the raw phone number or address is never stored with the attempt. */
+function keyOf(kind: "contact" | "origin", value: string): string {
+  return createHash("sha256").update(`join-${kind}:${value.trim().toLowerCase()}`).digest("hex");
+}
 
 export type Roles = { rider: boolean; driver: boolean };
 
@@ -58,24 +66,32 @@ export async function setJoinCode(tx: Tx, actor: AuthorizedContext, clock: Clock
 export async function submitJoinCode(
   tx: Tx,
   clock: Clock,
-  input: { code: string; givenName: string; birthDate: IsoDate; phone: string },
+  input: { code: string; givenName: string; birthDate: IsoDate; phone: string; origin: string },
 ): Promise<Result<{ statusToken: string; message: string }>> {
-  const rows = await tx.query<{ tenant_id: string }>(`SELECT tenant_id::text FROM seats_people_join_code_tenant($1)`, [hashCode(input.code)]);
-  const tenantId = rows[0]?.tenant_id;
-  if (!tenantId) return refuse("not_found", "code", "That code is not usable.");
   if (!input.givenName.trim() || !input.phone.trim()) return refuse("invalid", "details", "Enter your first name, birth date and phone number.");
   assertIsoDate(input.birthDate);
+  const now = clock.now();
+  // Review F16: every attempt, right or wrong, counts against its contact and its origin, so a code
+  // cannot be guessed without bound and one source cannot use up another's allowance.
+  const attempt = await tx.query<{ tenant_id: string | null; limited: boolean }>(
+    `SELECT tenant_id::text, limited FROM seats_people_join_attempt($1, $2, $3, $4::timestamptz, $5::interval, $6, $7)`,
+    [hashCode(input.code), keyOf("contact", input.phone), keyOf("origin", input.origin), now.toISOString(), "1 hour", JOIN_LIMIT_PER_CONTACT, JOIN_LIMIT_PER_ORIGIN],
+  );
+  if (attempt[0]?.limited) return refuse("known_policy_denial", "rate", TRY_LATER);
+  const tenantId = attempt[0]?.tenant_id;
+  if (!tenantId) return refuse("not_found", "code", "That code is not usable.");
   await tx.query("SELECT set_config('seats.tenant_id', $1, true)", [tenantId]);
   // Joining by code is for adults; someone under 18 enters through a parent or guardian (BL-003, BL-006).
-  if (ageOn(input.birthDate, await wardToday(tx, tenantId, clock.now())) < 18) {
+  if (ageOn(input.birthDate, await wardToday(tx, tenantId, now)) < 18) {
     return refuse("known_policy_denial", "adult", "Joining with the code is for adults. Ask a parent or guardian to add you.");
   }
-  const now = clock.now();
+  // The ward-wide cap stays only as a backstop; the count and the insert are serialized per ward.
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('join-ward:' || $1, 0))", [tenantId]);
   const recent = await tx.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM join_request WHERE tenant_id = $1::uuid AND created_at > $2::timestamptz`,
     [tenantId, new Date(now.getTime() - 3_600_000).toISOString()],
   );
-  if ((recent[0]?.n ?? 0) >= JOIN_CODE_LIMIT_PER_HOUR) return refuse("known_policy_denial", "rate", "Too many requests right now. Try again later.");
+  if ((recent[0]?.n ?? 0) >= JOIN_CODE_LIMIT_PER_HOUR) return refuse("known_policy_denial", "rate", TRY_LATER);
   const statusToken = randomBytes(24).toString("base64url");
   await tx.query(
     `INSERT INTO join_request (tenant_id, request_id, given_name, birth_date, phone, status_token_hash, state, created_at)
@@ -183,6 +199,12 @@ export async function prepareEntry(
   input: { givenName: string; birthDate: IsoDate | null; sex: "female" | "male" | null },
 ): Promise<Result<{ entryId: string; personId: string; token: string; possibleDuplicate: boolean }>> {
   if (!PREPARERS.some((capability) => has(actor, capability))) return refuse("forbidden", "seat", ASK_COORDINATOR);
+  // Review N5: a prepared entry is for an adult, so the birth date is required.
+  if (!input.birthDate) return refuse("missing_fact", "birth-date", "Add the person's birth date.");
+  assertIsoDate(input.birthDate);
+  if (ageOn(input.birthDate, await wardToday(tx, actor.tenantId, clock.now())) < 18) {
+    return refuse("known_policy_denial", "minor", "Someone under 18 is added by a parent or guardian.");
+  }
   const personId = await insertPerson(tx, actor.tenantId, actor.actorId, clock, {
     givenName: input.givenName.trim(),
     birthDate: input.birthDate,
@@ -284,6 +306,13 @@ export async function requestNoPhoneEntry(
   if (!opened.ok || opened.value.purpose !== "membership") return opened.ok ? refuse("not_found", "link", "This link is no longer usable.") : opened;
   const { tenantId, invitationId, inviterId } = opened.value;
   await tx.query("SELECT set_config('seats.tenant_id', $1, true)", [tenantId]);
+  // Review N5: one request per link; asking again returns the same entry instead of another record.
+  const existing = await tx.query<{ state: "pending" | "needs-coordinator" }>(
+    `SELECT state FROM enrollment_entry WHERE tenant_id = $1::uuid AND invitation_id = $2::uuid AND kind = 'no-phone'
+       AND state IN ('pending', 'needs-coordinator') LIMIT 1`,
+    [tenantId, invitationId],
+  );
+  if (existing[0]) return ok({ status: existing[0].state, help: (await noPhoneHelp(tx, tenantId)).text });
   const personId = await insertPerson(tx, tenantId, inviterId, clock, {
     givenName: input.givenName.trim(),
     birthDate: null,
@@ -327,6 +356,23 @@ export async function recordNoPhoneArrangement(
   if (subject?.accountState !== "record") return refuse("not_found", "person", "That person is not available.");
   if (!input.namedContact.trim() || !input.contactMethod.trim()) return refuse("invalid", "contact", "Name the contact and how the person will hear of it.");
   assertIsoDate(input.startsOn);
+  // Review F17: only for a person who asked for entry without a phone (BL-009 A1), who has no phone
+  // that could accept for itself (BL-007 default), and who is not known to be under 18 (BL-003).
+  const asked = await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM enrollment_entry
+     WHERE tenant_id = ${TENANT} AND subject_person_id = $1::uuid AND kind = 'no-phone' AND state IN ('pending', 'needs-coordinator')`,
+    [input.personId],
+  );
+  if ((asked[0]?.n ?? 0) === 0) return refuse("forbidden", "no-request", "This person has not asked to join without a phone.");
+  const phones = await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM contact_point
+     WHERE tenant_id = ${TENANT} AND person_id = $1::uuid AND kind = 'phone' AND state IN ('unverified', 'pending', 'verified')`,
+    [input.personId],
+  );
+  if ((phones[0]?.n ?? 0) > 0) return refuse("forbidden", "has-phone", "A person with a phone accepts membership for themselves.");
+  if (subject.birthDate && ageOn(subject.birthDate, await wardToday(tx, actor.tenantId, clock.now())) < 18) {
+    return refuse("known_policy_denial", "minor", "Someone under 18 is added by a parent or guardian.");
+  }
   const arrangementId = randomUUID();
   const now = clock.now().toISOString();
   await tx.query(
