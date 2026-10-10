@@ -183,6 +183,24 @@ export async function asSignedIn<T>(
   return guarded(reply, () => withTransaction(deps.pool, (tx) => fn(tx, identity)));
 }
 
+/**
+ * Runs fn with no session, for the public join-code and no-phone requests. A cross-site state change is
+ * refused like any other (403); the domain function decides everything else.
+ */
+export async function asPublic<T>(deps: RouteDeps, request: FastifyRequest, reply: FastifyReply, fn: (tx: Tx) => Promise<Result<T>>): Promise<FastifyReply> {
+  if (!sameOrigin(request)) return reply.code(403).send(NOT_ALLOWED);
+  return guarded(reply, () => withTransaction(deps.pool, fn));
+}
+
+/**
+ * Review N8 / contract 04: the origin a public request is rate-limited by is the address the server
+ * observed, `request.ip`. Fastify derives it from the socket unless the app was built with an explicit
+ * `trustProxy` setting (D13's bootstrap; none locally), so a client-sent X-Forwarded-For never chooses it.
+ */
+export function observedOrigin(request: FastifyRequest): string {
+  return request.ip;
+}
+
 export function body(request: FastifyRequest): Record<string, unknown> {
   const value = request.body;
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};

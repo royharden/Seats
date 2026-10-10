@@ -10,22 +10,29 @@ import {
   addHouseholdPerson,
   answerGuardianProposal,
   createInvitation,
+  decideJoinRequest,
   driverEligibility,
   endGuardianLink,
   entryForPreparer,
+  joinStatus,
   leaveHousehold,
   loadProfile,
   mayManage,
+  noPhoneHelpForLink,
   offerHouseholdLink,
   ok,
   parentRecord,
+  pendingJoinRequests,
   prepareEntry,
   proposeGuardian,
   readLanguages,
   recordNoPhoneArrangement,
   refuse,
+  requestNoPhoneEntry,
   revokeInvitation,
   saveLanguages,
+  setJoinCode,
+  submitJoinCode,
   updateFacts,
   viewPerson,
   wardToday,
@@ -33,7 +40,7 @@ import {
   type FactPatch,
   type TravelerInput,
 } from "../../../../../packages/domain/people/src/index.ts";
-import { asMember, body, installHttpGuards, invalidId, isUuid, text, type RouteDeps } from "./http.ts";
+import { asMember, asPublic, body, installHttpGuards, invalidId, isUuid, observedOrigin, text, type RouteDeps } from "./http.ts";
 
 export { PLACEHOLDER_API_WIRING } from "./http.ts";
 
@@ -163,6 +170,48 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): voi
         contactMethod: input.contactMethod ?? "",
         startsOn: input.startsOn ?? "",
       });
+    }),
+  );
+
+  // ---- Join code (BL-006 A3, G4). A super-leader sets the code; anyone with it asks to join and waits.
+  app.put("/v1/join-code", (request, reply) => asMember(deps, request, reply, (tx, actor) => setJoinCode(tx, actor, deps.clock, text(body(request).code))));
+
+  // Public. Rate-limited by contact and by the server-observed origin (review N8), never a client header.
+  app.post("/v1/join-requests", (request, reply) =>
+    asPublic(deps, request, reply, (tx) => {
+      const input = body(request);
+      return submitJoinCode(tx, deps.clock, {
+        code: text(input.code),
+        givenName: text(input.givenName),
+        birthDate: text(input.birthDate),
+        phone: text(input.phone),
+        origin: observedOrigin(request),
+      });
+    }),
+  );
+
+  // The status token is a secret, so it travels in a body, never in a URL that could be logged.
+  app.post("/v1/join-requests/status", (request, reply) =>
+    asPublic(deps, request, reply, async (tx) => ok(await joinStatus(tx, text(body(request).statusToken)))),
+  );
+
+  app.get("/v1/join-requests", (request, reply) => asMember(deps, request, reply, (tx, actor) => pendingJoinRequests(tx, actor)));
+
+  app.post<{ Params: { requestId: string } }>("/v1/join-requests/:requestId/decision", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => {
+      const approve = body(request).approve;
+      if (typeof approve !== "boolean") return Promise.resolve(refuse("invalid", "decision", "Choose approve or decline."));
+      return decideJoinRequest(tx, actor, deps.clock, request.params.requestId, approve);
+    }),
+  );
+
+  // ---- No-phone entry from an invitation link (BL-009 A1). Public: the person has no sign-in.
+  app.post("/v1/no-phone/help", (request, reply) => asPublic(deps, request, reply, (tx) => noPhoneHelpForLink(tx, deps.clock, text(body(request).token))));
+
+  app.post("/v1/no-phone/requests", (request, reply) =>
+    asPublic(deps, request, reply, (tx) => {
+      const input = body(request);
+      return requestNoPhoneEntry(tx, deps.clock, { token: text(input.token), givenName: text(input.givenName) });
     }),
   );
 }

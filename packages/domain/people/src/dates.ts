@@ -4,7 +4,9 @@ export type IsoDate = string;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function assertIsoDate(value: string): IsoDate {
-  if (!DATE.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) {
+  // A round trip, because Date.parse rolls an impossible day over (2026-02-31 becomes March 3).
+  const parsed = DATE.test(value) ? new Date(`${value}T00:00:00Z`) : null;
+  if (!parsed || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
     throw new Error(`not a calendar date: ${value}`);
   }
   return value;
