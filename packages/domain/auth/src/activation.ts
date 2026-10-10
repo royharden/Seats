@@ -8,7 +8,7 @@ import { setTransactionContext, type Tx } from "@seats/db";
 import { UNUSABLE_LINK, consumeInvitation, loadProfile, ok, openInvitation, refuse, subjectAgeToday, type Result } from "@seats/people";
 import type { Clock } from "@seats/shared";
 import { CODE_LIMIT, CODE_TTL, CODE_WINDOW, codeHash, newCode } from "./verify.ts";
-import { NEUTRAL_CODE_FAILURE, createSession, type Issued, type SignedIn } from "./sign-in.ts";
+import { NEUTRAL_CODE_FAILURE, createSession, verifyCode, type Issued, type SignedIn } from "./sign-in.ts";
 
 export const TEEN_AGE_ONLY = "An account is for people 14 or older. Ask the person who invited you.";
 
@@ -54,20 +54,14 @@ export async function completeActivation(
   clock: Clock,
   input: { token: string; challengeId: string; code: string },
 ): Promise<Result<SignedIn>> {
-  const found = (
-    await tx.query<{ purpose: string; value: string; tenant_id: string; person_id: string; contact_id: string }>(
-      `SELECT purpose, value, tenant_id::text, person_id::text, contact_id::text FROM seats_auth_verify($1::uuid, $2, $3::timestamptz)`,
-      [input.challengeId, codeHash(input.challengeId, input.code), clock.now().toISOString()],
-    )
-  )[0];
+  const found = await verifyCode(tx, clock, input.challengeId, input.code);
   if (!found || found.purpose !== "sign-up") return refuse("invalid", "code", NEUTRAL_CODE_FAILURE);
   const opened = await openInvitation(tx, clock, input.token);
   if (!opened.ok || opened.value.subjectPersonId !== found.person_id || opened.value.tenantId !== found.tenant_id) {
     return refuse("not_found", "link", UNUSABLE_LINK);
   }
   await setTransactionContext(tx, { tenantId: found.tenant_id, actorId: found.person_id, capabilities: [] });
-  const owner = await tx.query<{ person_id: string }>(`SELECT person_id::text FROM seats_auth_sign_in_owner('phone', $1)`, [found.value]);
-  if (owner[0] && owner[0].person_id !== found.person_id) {
+  if (found.value_owner && found.value_owner !== found.person_id) {
     return refuse("invalid", "number", "That number already signs in another account. Use a different number.");
   }
   if (!(await consumeInvitation(tx, clock, opened.value.invitationId))) return refuse("not_found", "link", UNUSABLE_LINK);
@@ -81,16 +75,12 @@ export async function completeActivation(
     found.tenant_id,
     found.person_id,
   ]);
-  const membership = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM membership WHERE tenant_id = $1::uuid AND person_id = $2::uuid`, [
-    found.tenant_id,
+  // Membership comes from the consumed guardian invitation, never from the code (decisions.T2-005).
+  const granted = await tx.query<{ granted: boolean }>(`SELECT seats_people_grant_membership($1::uuid, 'invitation', $2::uuid) AS granted`, [
     found.person_id,
+    opened.value.invitationId,
   ]);
-  if ((membership[0]?.n ?? 0) === 0) {
-    await tx.query(`INSERT INTO membership (tenant_id, person_id, capabilities) VALUES ($1::uuid, $2::uuid, ARRAY['member']::text[])`, [
-      found.tenant_id,
-      found.person_id,
-    ]);
-  }
-  const sessionToken = await createSession(tx, found.tenant_id, found.person_id, clock);
+  if (!granted[0]?.granted) throw new Error("membership basis was not accepted for a consumed invitation");
+  const sessionToken = await createSession(tx, input.challengeId, clock);
   return ok({ tenantId: found.tenant_id, personId: found.person_id, claimed: true, sessionToken });
 }

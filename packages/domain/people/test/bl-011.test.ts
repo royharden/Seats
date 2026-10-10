@@ -193,8 +193,8 @@ test("BL-011.G2 concurrent-replay-restart: a replayed end command applies once a
   const envelope = { command_id: "50000000-0000-4000-8000-000000000011", expected_version: 0, tenant_context: dana.tenantId, payload: { link_id: linkId } };
   const run = () => asActor(h, dana, (tx) => runCommand(tx, dana, envelope, clock, () => endGuardianLink(tx, dana, clock, linkId, "2026-10-08")));
   const [first, second] = await Promise.allSettled([run(), run()]);
-  const outcomes = [first, second].map((result) => (result.status === "fulfilled" ? result.value.family : "aborted"));
-  assert.ok(outcomes.includes("committed"), JSON.stringify(outcomes));
+  const outcomes = [first, second].map((result) => (result.status === "fulfilled" ? result.value.family : "aborted")).sort();
+  assert.deepEqual(outcomes, ["already_applied", "committed"], "the duplicate waits on the ward lock and replays; it never aborts");
   const replay = await run();
   assert.equal(replay.family, "already_applied");
   const conflicting = await asActor(h, dana, (tx) =>

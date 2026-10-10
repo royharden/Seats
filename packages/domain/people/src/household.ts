@@ -53,22 +53,21 @@ function storedSeat(value: TravelerInput["carSeatNeed"]): CarSeatNeed {
   return value === "not-sure" ? "unknown" : value;
 }
 
-/** Creates the global person and this community's profile, and nothing else. */
+/**
+ * Creates the global person (server-generated id, through the seats_people_new_person function; the
+ * app role cannot write the person table directly) and this community's profile, and nothing else.
+ */
 export async function insertPerson(
   tx: Tx,
   tenantId: string,
   createdBy: string,
   clock: Clock,
   input: { givenName: string; birthDate: IsoDate | null; sex: Sex; carSeatNeed: CarSeatNeed; accountState: "record" | "claimed" },
-  personId: string = randomUUID(),
 ): Promise<string> {
   const now = clock.now().toISOString();
   if (input.birthDate !== null) assertIsoDate(input.birthDate);
-  await tx.query(`INSERT INTO person (person_id, display_name, created_at) VALUES ($1::uuid, $2, $3::timestamptz)`, [
-    personId,
-    input.givenName,
-    now,
-  ]);
+  const created = await tx.query<{ id: string }>(`SELECT seats_people_new_person($1, $2::timestamptz)::text AS id`, [input.givenName, now]);
+  const personId = created[0]?.id ?? "";
   await tx.query(
     `INSERT INTO people_profile
        (tenant_id, person_id, given_name, birth_date, sex, car_seat_need, account_state, created_by, created_at)
@@ -120,10 +119,13 @@ export async function addHouseholdPerson(
     [actor.tenantId, householdId, personId, on, actor.actorId],
   );
   if (input.phone) {
+    // Only an adult's record may later be claimed by a code to this number (decisions.T2-005). A minor's
+    // or an undated record's number is kept for texts only; minors activate by guardian invitation.
+    const claimable = input.birthDate !== null && ageOn(input.birthDate, on) >= 18;
     await tx.query(
       `INSERT INTO contact_point (tenant_id, contact_id, person_id, kind, value, state, sign_in, added_by, created_at)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 'phone', $4, 'unverified', true, $5::uuid, $6::timestamptz)`,
-      [actor.tenantId, randomUUID(), personId, input.phone, actor.actorId, clock.now().toISOString()],
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'phone', $4, 'unverified', $7, $5::uuid, $6::timestamptz)`,
+      [actor.tenantId, randomUUID(), personId, input.phone, actor.actorId, clock.now().toISOString(), claimable],
     );
   }
   let guardianLinkId: string | null = null;

@@ -1,5 +1,5 @@
 // Postgres-backed WP-02 people domain (attempt 2).
-export { runCommand } from "./command.ts";
+export { PLACEHOLDER_COMMAND_RUNNER, runCommand } from "./command.ts";
 export type { CommandOutcome } from "./command.ts";
 export { ageOn, assertIsoDate, localDate } from "./dates.ts";
 export type { IsoDate } from "./dates.ts";

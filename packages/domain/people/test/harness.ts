@@ -1,7 +1,12 @@
 /**
- * Test harness for WP-02 against the D14 lead database (Compose project seats-d02).
- * It refuses any database other than seats_d02 on 127.0.0.1:5502, rebuilds the schema from
- * packages/db/migrations plus the PLACEHOLDER seats-d02-schema file, and seeds fictional wards.
+ * Test harness for WP-02. By default it targets the D14 lead database (Compose project seats-d02,
+ * 127.0.0.1:5502, seats_d02). Another seat (a reviewer) names its own disposable database with BOTH
+ *   SEATS_TEST_ENV_FILE=<path to its env file>
+ *   SEATS_TEST_TARGET=project=<seats-...>;port=<n>;database=<seats_...>
+ * and the harness refuses unless the env file, both URLs and the live connection all match that named
+ * target, the host is 127.0.0.1, and the port is not a reserved one (Integrator 5433, default 5432).
+ * It then drops and rebuilds the public schema from packages/db/migrations plus the PLACEHOLDER
+ * seats-d02-schema file, and seeds fictional wards.
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -12,55 +17,82 @@ import type { AuthorizedContext } from "@seats/shared";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const seatsRoot = path.resolve(here, "..", "..", "..", "..");
-export const ENV_FILE = path.join(seatsRoot, "infra", "local", "environments", "seats-d02.env");
+export const D14_ENV_FILE = path.join(seatsRoot, "infra", "local", "environments", "seats-d02.env");
 export const FOUNDATION_MIGRATIONS = path.join(seatsRoot, "packages", "db", "migrations");
 export const PROPOSED_SCHEMA = path.join(here, "..", "sql", "proposed-people.sql");
 
 export const RIVERSIDE = "10000000-0000-4000-8000-000000000001";
 export const OTHER_WARD = "10000000-0000-4000-8000-000000000002";
 
-const EXPECTED = { project: "seats-d02", host: "127.0.0.1", port: "5502", database: "seats_d02" } as const;
+export interface Target {
+  project: string;
+  host: "127.0.0.1";
+  port: string;
+  database: string;
+  envFile: string;
+}
 
-function envValue(text: string, key: string): string {
+const D14_TARGET: Target = { project: "seats-d02", host: "127.0.0.1", port: "5502", database: "seats_d02", envFile: D14_ENV_FILE };
+const RESERVED_PORTS = new Set(["5432", "5433"]);
+
+/** Reads the named target from the environment, or the D14 default when neither variable is set. */
+export function selectTarget(env: NodeJS.ProcessEnv = process.env): Target {
+  const file = env.SEATS_TEST_ENV_FILE;
+  const spec = env.SEATS_TEST_TARGET;
+  if (!file && !spec) return D14_TARGET;
+  if (!file || !spec) throw new Error("set both SEATS_TEST_ENV_FILE and SEATS_TEST_TARGET, or neither");
+  const fields = new Map(spec.split(";").map((pair) => pair.split("=", 2) as [string, string]));
+  const project = fields.get("project") ?? "";
+  const port = fields.get("port") ?? "";
+  const database = fields.get("database") ?? "";
+  if (!/^seats-[a-z0-9-]+$/.test(project)) throw new Error(`refusing project name ${project}`);
+  if (!/^\d{4,5}$/.test(port) || RESERVED_PORTS.has(port)) throw new Error(`refusing port ${port}`);
+  if (!/^seats_[a-z0-9_]+$/.test(database)) throw new Error(`refusing database name ${database}`);
+  return { project, host: "127.0.0.1", port, database, envFile: file };
+}
+
+function envValue(text: string, key: string, file: string): string {
   const line = text.split(/\r?\n/).find((entry) => entry.startsWith(`${key}=`));
-  if (!line) throw new Error(`missing ${key} in ${ENV_FILE}`);
+  if (!line) throw new Error(`missing ${key} in ${file}`);
   return line.slice(key.length + 1);
 }
 
 export interface Harness {
   ownerUrl: string;
   appPool: pg.Pool;
+  target: Target;
   close(): Promise<void>;
 }
 
-/** Fails closed unless every identity field names the D14 disposable database. */
-export function assertD14Target(text: string, ownerUrl: string, appUrl: string): void {
-  if (envValue(text, "COMPOSE_PROJECT_NAME") !== EXPECTED.project) throw new Error("not the seats-d02 project");
+/** Fails closed unless the env file and both URLs name exactly the selected disposable database. */
+export function assertTarget(target: Target, text: string, ownerUrl: string, appUrl: string): void {
+  if (envValue(text, "COMPOSE_PROJECT_NAME", target.envFile) !== target.project) throw new Error(`env file is not project ${target.project}`);
   for (const url of [ownerUrl, appUrl]) {
     const parsed = new URL(url);
-    if (parsed.hostname !== EXPECTED.host || parsed.port !== EXPECTED.port || parsed.pathname !== `/${EXPECTED.database}`) {
+    if (parsed.hostname !== target.host || parsed.port !== target.port || parsed.pathname !== `/${target.database}`) {
       throw new Error(`refusing database target ${parsed.hostname}:${parsed.port}${parsed.pathname}`);
     }
   }
 }
 
 export async function openHarness(): Promise<Harness> {
-  const text = await readFile(ENV_FILE, "utf8");
-  const ownerUrl = envValue(text, "DATABASE_URL");
-  const appUrl = envValue(text, "APP_DATABASE_URL");
-  assertD14Target(text, ownerUrl, appUrl);
+  const target = selectTarget();
+  const text = await readFile(target.envFile, "utf8");
+  const ownerUrl = envValue(text, "DATABASE_URL", target.envFile);
+  const appUrl = envValue(text, "APP_DATABASE_URL", target.envFile);
+  assertTarget(target, text, ownerUrl, appUrl);
   const owner = new pg.Client({ connectionString: ownerUrl });
   await owner.connect();
   try {
     const identity = await owner.query("SELECT current_database() AS db, inet_server_port() AS port");
     const row = identity.rows[0] as { db: string; port: number } | undefined;
-    if (row?.db !== EXPECTED.database) throw new Error(`connected to ${row?.db}, not ${EXPECTED.database}`);
+    if (row?.db !== target.database) throw new Error(`connected to ${row?.db}, not ${target.database}`);
     await owner.query("DROP SCHEMA public CASCADE");
     await owner.query("CREATE SCHEMA public");
   } finally {
     await owner.end();
   }
-  await migrate(ownerUrl, FOUNDATION_MIGRATIONS, envValue(text, "APP_PASSWORD"));
+  await migrate(ownerUrl, FOUNDATION_MIGRATIONS, envValue(text, "APP_PASSWORD", target.envFile));
   const proposed = await readFile(PROPOSED_SCHEMA, "utf8");
   const apply = new pg.Client({ connectionString: ownerUrl });
   await apply.connect();
@@ -84,6 +116,7 @@ export async function openHarness(): Promise<Harness> {
   return {
     ownerUrl,
     appPool,
+    target,
     close: () => appPool.end(),
   };
 }

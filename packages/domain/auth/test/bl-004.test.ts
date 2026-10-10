@@ -160,7 +160,7 @@ test("BL-004.G1 (domain part) a link opened under another account offers a neutr
   assert.equal(personalLinkView(helena.actorId, helena.actorId).established, true);
 });
 
-test("BL-002.A1 a spouse added with her phone claims that same person by code, with no duplicate and no consent", async () => {
+test("BL-002.A1 an adult spouse added with her phone claims that same person by code, with no duplicate, no consent and no membership", async () => {
   const rafael = await seedMember(h, { givenName: "Rafael", birthDate: "1984-01-20", sex: "male", phone: "+15550102001" });
   const carlaPhone = "+15550102002";
   const added = must(
@@ -173,7 +173,8 @@ test("BL-002.A1 a spouse added with her phone claims that same person by code, w
   const claimed = must(await anonymous(h, (tx) => verifySignIn(tx, clock, { challengeId: asked.challengeId, code: sink.lastCode(carlaPhone) ?? "" })));
   assert.equal(claimed.personId, added.personId, "her account is the person Rafael created");
   assert.equal(claimed.claimed, true);
-  assert.ok(claimed.sessionToken);
+  assert.equal(claimed.sessionToken, null, "sign-in never creates a membership, so no session (decisions.T2-005)");
+  assert.equal((await ownerRows(h, "SELECT 1 FROM membership WHERE person_id = $1::uuid", [added.personId])).length, 0);
   const carlas = await ownerRows<{ n: number }>(h, "SELECT count(*)::int AS n FROM people_profile WHERE given_name = 'Carla'");
   assert.equal(carlas[0]?.n, 1, "no duplicate person");
   const consent = await ownerRows(h, "SELECT 1 FROM text_consent WHERE person_id = $1::uuid", [added.personId]);

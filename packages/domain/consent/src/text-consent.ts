@@ -178,6 +178,19 @@ export async function recordVerbalOk(
   }
   const subject = await loadProfile(tx, input.personId);
   if (!subject) return refuse("not_found", "person", "That person is not available.");
+  // Review F4: the OK is recorded against a number already on this person's record, never a typed one.
+  const onRecord = await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM contact_point
+     WHERE tenant_id = ${TENANT} AND person_id = $1::uuid AND kind = 'phone' AND value = $2 AND state IN ('verified', 'unverified')`,
+    [input.personId, input.phone],
+  );
+  if ((onRecord[0]?.n ?? 0) === 0) {
+    return refuse("invalid", "number", `That number is not on ${subject.givenName}'s record. Correct the record first.`);
+  }
+  // Working default: nobody under 14 is texted (BL-003 A6 gives them no account); a teen's own consent
+  // is enough (BL-005 annotation default). An unknown age is not refused here.
+  const age = subject.birthDate ? ageOn(subject.birthDate, clock.now().toISOString().slice(0, 10)) : null;
+  if (age !== null && age < 14) return refuse("known_policy_denial", "under-14", "Seats does not text anyone under 14.");
   if (await everStopped(tx, input.personId)) {
     return refuse("known_policy_denial", "stopped", `${subject.givenName} has opted out. A verbal OK cannot be recorded.`);
   }
@@ -271,10 +284,12 @@ export async function correctRecordNumber(
      WHERE tenant_id = ${TENANT} AND person_id = $1::uuid AND kind = 'phone' AND state = 'unverified'`,
     [input.personId],
   );
+  // Same rule as adding a person: only an adult's record number may later be claimed (decisions.T2-005).
+  const claimable = target.birthDate !== null && ageOn(target.birthDate, now.slice(0, 10)) >= 18;
   await tx.query(
     `INSERT INTO contact_point (tenant_id, contact_id, person_id, kind, value, state, sign_in, added_by, created_at)
-     VALUES ($1::uuid, $2::uuid, $3::uuid, 'phone', $4, 'unverified', true, $5::uuid, $6::timestamptz)`,
-    [actor.tenantId, randomUUID(), input.personId, input.phone, actor.actorId, now],
+     VALUES ($1::uuid, $2::uuid, $3::uuid, 'phone', $4, 'unverified', $7, $5::uuid, $6::timestamptz)`,
+    [actor.tenantId, randomUUID(), input.personId, input.phone, actor.actorId, now, claimable],
   );
   if (previous && input.misdelivered) {
     await tx.query(
@@ -345,7 +360,10 @@ export async function planNotices(tx: Tx, riderIds: readonly string[], on: IsoDa
     const rider = riders.get(riderId);
     if (!rider) continue;
     const riderAge = rider.birthDate ? ageOn(rider.birthDate, on) : null;
-    if (riderAge !== null && riderAge >= 14 && rider.accountState === "claimed") await add(rider, "own", riderId, null);
+    // Review F5: a claimed account gets its own notice even with a declined birth date (BL-011 A2 lets
+    // anyone decline it; BL-005 A1 says each consenting adult gets the notice). Claiming already
+    // requires 18+ by sign-in or 14+ by invitation, so only a known age under 14 is excluded.
+    if (rider.accountState === "claimed" && (riderAge === null || riderAge >= 14)) await add(rider, "own", riderId, null);
   }
   for (const riderId of riderIds) {
     const rider = riders.get(riderId);
