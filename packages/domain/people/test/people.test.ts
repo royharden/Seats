@@ -18,7 +18,7 @@ describe("WP-02 people", () => {
     assert.equal(code.ok && code.value.account, "neutral");
     const sent = directory.textsTo("+15550001002", "sign-in-code");
     assert.equal(sent.length, 1);
-    const claim = directory.claimWithCode(sent[0].body.split(" ")[2]);
+    const claim = directory.claimWithCode(sent[0]?.body.split(" ")[2] ?? "");
     assert.equal(claim.ok && claim.value, added.value);
     assert.equal(directory.textsTo("+15550001002", "ride-notice").length, 0);
   });
@@ -174,7 +174,7 @@ describe("WP-02 people", () => {
     directory.beginPhoneChange(irene, "+15550004002");
     const change = directory.sink.find((event) => event.toPhone === "+15550004002");
     assert.ok(change);
-    directory.confirmPhoneChange(irene, change.body.split(" ")[1]);
+    directory.confirmPhoneChange(irene, change.body.split(" ")[1] ?? "");
     const existing = directory.requestSignInCode("+15550004002");
     const stranger = directory.requestSignInCode("+15550004999");
     const recycled = directory.requestSignInCode("+15550004001");
@@ -189,7 +189,7 @@ describe("WP-02 people", () => {
     assert.deepEqual(started, taken);
     const sent = directory.textsTo("+15550004008", "sign-in-code");
     assert.equal(sent.length, 1);
-    const claim = directory.claimWithCode(sent[0].body.split(" ")[2]);
+    const claim = directory.claimWithCode(sent[0]?.body.split(" ")[2] ?? "");
     assert.equal(claim.ok, true);
     if (!claim.ok) return;
     assert.notEqual(claim.value, irene);

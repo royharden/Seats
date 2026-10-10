@@ -1,0 +1,443 @@
+-- PLACEHOLDER seats-d02-schema
+-- Proposed WP-02 tables (people, contacts, consent, households, guardians, entry).
+-- Owner: D14 (SEATS-R01.T2.D14) under standing-orders addition 006 item 3.
+-- Applied only to the seats_d02 database, after packages/db/migrations.
+-- D13 lands the reviewed version as a numbered migration in packages/db/migrations;
+-- this file is then deleted. It is not a migration and carries no number.
+--
+-- Every tenant-owned table has tenant_id, composite keys and FORCE ROW LEVEL SECURITY
+-- on the foundation's seats.tenant_id setting. The only cross-tenant reads are the
+-- two SECURITY DEFINER sign-in functions at the end, which return a person id and nothing else.
+
+-- People facts inside one community. person (foundation) stays the global identity.
+CREATE TABLE people_profile (
+  tenant_id uuid NOT NULL REFERENCES tenant (tenant_id),
+  person_id uuid NOT NULL REFERENCES person (person_id),
+  given_name text NOT NULL CHECK (given_name <> ''),
+  -- NULL birth date means the fact is missing; it is never inferred.
+  birth_date date,
+  sex text NOT NULL CHECK (sex IN ('female', 'male', 'unspecified')),
+  car_seat_need text NOT NULL CHECK (car_seat_need IN ('none', 'needed', 'unknown')),
+  account_state text NOT NULL CHECK (account_state IN ('record', 'claimed')),
+  -- NULL message language means texts stay off until one of the three is chosen.
+  message_language text CHECK (message_language IN ('en', 'es', 'pt-BR')),
+  household_notices boolean NOT NULL DEFAULT true,
+  created_by uuid NOT NULL REFERENCES person (person_id),
+  created_at timestamptz NOT NULL,
+  revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1),
+  PRIMARY KEY (tenant_id, person_id)
+);
+
+CREATE TABLE spoken_language (
+  tenant_id uuid NOT NULL,
+  person_id uuid NOT NULL,
+  language text NOT NULL CHECK (language <> ''),
+  level text NOT NULL CHECK (level IN ('fluent', 'conversational', 'little')),
+  PRIMARY KEY (tenant_id, person_id, language),
+  FOREIGN KEY (tenant_id, person_id) REFERENCES people_profile (tenant_id, person_id)
+);
+
+-- A phone or email is a way in, separate from the person.
+-- Uniqueness applies only to verified sign-in values, across all tenants.
+CREATE TABLE contact_point (
+  tenant_id uuid NOT NULL,
+  contact_id uuid NOT NULL,
+  person_id uuid NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('phone', 'email')),
+  value text NOT NULL CHECK (value <> ''),
+  state text NOT NULL CHECK (state IN ('unverified', 'pending', 'verified', 'retired', 'abandoned')),
+  sign_in boolean NOT NULL,
+  added_by uuid NOT NULL REFERENCES person (person_id),
+  created_at timestamptz NOT NULL,
+  verified_at timestamptz,
+  retired_at timestamptz,
+  PRIMARY KEY (tenant_id, contact_id),
+  FOREIGN KEY (tenant_id, person_id) REFERENCES people_profile (tenant_id, person_id),
+  CONSTRAINT contact_point_retired_time CHECK ((state = 'retired') = (retired_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX contact_point_one_verified_sign_in
+  ON contact_point (kind, value) WHERE state = 'verified' AND sign_in;
+CREATE UNIQUE INDEX contact_point_one_live_per_person_kind
+  ON contact_point (tenant_id, person_id, kind) WHERE state IN ('unverified', 'verified') AND sign_in;
+
+-- Notices shown in the app (other sessions, household gaps).
+CREATE TABLE account_notice (
+  tenant_id uuid NOT NULL,
+  notice_id uuid NOT NULL,
+  person_id uuid NOT NULL,
+  kind text NOT NULL,
+  detail jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, notice_id),
+  FOREIGN KEY (tenant_id, person_id) REFERENCES people_profile (tenant_id, person_id)
+);
+
+-- Text consent is per person and per number. The current row is the fact; consent_event is the log.
+CREATE TABLE text_consent (
+  tenant_id uuid NOT NULL,
+  person_id uuid NOT NULL,
+  phone text NOT NULL,
+  state text NOT NULL CHECK (state IN ('given', 'stopped', 'disputed')),
+  route text NOT NULL CHECK (route IN ('web', 'reply-yes', 'verbal', 'stop', 'dispute')),
+  recorded_by uuid NOT NULL REFERENCES person (person_id),
+  recorded_at timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, person_id, phone),
+  FOREIGN KEY (tenant_id, person_id) REFERENCES people_profile (tenant_id, person_id)
+);
+
+CREATE TABLE consent_event (
+  tenant_id uuid NOT NULL,
+  event_id uuid NOT NULL,
+  person_id uuid NOT NULL,
+  phone text,
+  kind text NOT NULL CHECK (kind IN (
+    'consent-web', 'consent-reply-yes', 'consent-verbal', 'stop', 'dispute',
+    'number-changed', 'household-notices-off', 'household-notices-on',
+    'guardian-notices-off', 'guardian-notices-on', 'misdelivery-logged'
+  )),
+  recorded_by uuid NOT NULL REFERENCES person (person_id),
+  recorded_at timestamptz NOT NULL,
+  detail jsonb NOT NULL DEFAULT '{}'::jsonb,
+  PRIMARY KEY (tenant_id, event_id),
+  FOREIGN KEY (tenant_id, person_id) REFERENCES people_profile (tenant_id, person_id)
+);
+
+-- Households. A household relation never implies guardianship.
+CREATE TABLE household (
+  tenant_id uuid NOT NULL REFERENCES tenant (tenant_id),
+  household_id uuid NOT NULL,
+  started_on date NOT NULL,
+  created_by uuid NOT NULL REFERENCES person (person_id),
+  created_at timestamptz NOT NULL,
+  revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1),
+  PRIMARY KEY (tenant_id, household_id)
+);
+
+CREATE TABLE household_member (
+  tenant_id uuid NOT NULL,
+  household_id uuid NOT NULL,
+  person_id uuid NOT NULL,
+  -- 'record-holder' is the adult who added a record; nothing else follows from it.
+  joined_on date NOT NULL,
+  left_on date,
+  added_by uuid NOT NULL REFERENCES person (person_id),
+  PRIMARY KEY (tenant_id, household_id, person_id),
+  FOREIGN KEY (tenant_id, household_id) REFERENCES household (tenant_id, household_id),
+  FOREIGN KEY (tenant_id, person_id) REFERENCES people_profile (tenant_id, person_id)
+);
+CREATE UNIQUE INDEX household_member_one_current
+  ON household_member (tenant_id, person_id) WHERE left_on IS NULL;
+
+-- One-time household link offered by one adult to another adult's account.
+CREATE TABLE household_link_offer (
+  tenant_id uuid NOT NULL,
+  offer_id uuid NOT NULL,
+  from_person_id uuid NOT NULL,
+  to_person_id uuid NOT NULL,
+  token_hash text NOT NULL UNIQUE,
+  starts_on date NOT NULL,
+  state text NOT NULL CHECK (state IN ('open', 'accepted', 'revoked', 'expired')),
+  created_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  decided_at timestamptz,
+  PRIMARY KEY (tenant_id, offer_id),
+  FOREIGN KEY (tenant_id, from_person_id) REFERENCES people_profile (tenant_id, person_id),
+  FOREIGN KEY (tenant_id, to_person_id) REFERENCES people_profile (tenant_id, person_id),
+  CONSTRAINT household_link_offer_two_people CHECK (from_person_id <> to_person_id)
+);
+
+-- Parent-or-guardian record per adult and minor. Ends at 18 by birth date, judged on the date asked.
+CREATE TABLE guardian_link (
+  tenant_id uuid NOT NULL,
+  link_id uuid NOT NULL,
+  adult_id uuid NOT NULL,
+  minor_id uuid NOT NULL,
+  basis text NOT NULL CHECK (basis IN ('attested', 'holder-added')),
+  state text NOT NULL CHECK (state IN ('proposed', 'accepted', 'declined', 'removed', 'disputed')),
+  proposed_by uuid NOT NULL REFERENCES person (person_id),
+  created_at timestamptz NOT NULL,
+  accepted_at timestamptz,
+  ended_at timestamptz,
+  ended_by uuid REFERENCES person (person_id),
+  notices_on boolean NOT NULL DEFAULT true,
+  PRIMARY KEY (tenant_id, link_id),
+  FOREIGN KEY (tenant_id, adult_id) REFERENCES people_profile (tenant_id, person_id),
+  FOREIGN KEY (tenant_id, minor_id) REFERENCES people_profile (tenant_id, person_id),
+  CONSTRAINT guardian_link_two_people CHECK (adult_id <> minor_id),
+  CONSTRAINT guardian_link_accepted_time CHECK ((state = 'accepted') <= (accepted_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX guardian_link_one_live
+  ON guardian_link (tenant_id, adult_id, minor_id) WHERE state IN ('proposed', 'accepted', 'disputed');
+
+-- Duplicate detection and merge: proposal, subject acceptance, confirmation, undo.
+CREATE TABLE identity_link (
+  tenant_id uuid NOT NULL,
+  link_id uuid NOT NULL,
+  record_person_id uuid NOT NULL,
+  account_person_id uuid NOT NULL,
+  state text NOT NULL CHECK (state IN ('proposed', 'subject-accepted', 'merged', 'declined', 'undone')),
+  proposed_at timestamptz NOT NULL,
+  subject_accepted_at timestamptz,
+  confirmed_by uuid REFERENCES person (person_id),
+  merged_at timestamptz,
+  undone_by uuid REFERENCES person (person_id),
+  undone_at timestamptz,
+  PRIMARY KEY (tenant_id, link_id),
+  FOREIGN KEY (tenant_id, record_person_id) REFERENCES people_profile (tenant_id, person_id),
+  FOREIGN KEY (tenant_id, account_person_id) REFERENCES people_profile (tenant_id, person_id),
+  CONSTRAINT identity_link_two_people CHECK (record_person_id <> account_person_id)
+);
+
+-- Invitations, join-code requests and prepared entries. Membership itself stays in the foundation table.
+CREATE TABLE invitation (
+  tenant_id uuid NOT NULL REFERENCES tenant (tenant_id),
+  invitation_id uuid NOT NULL,
+  token_hash text NOT NULL UNIQUE,
+  inviter_id uuid NOT NULL REFERENCES person (person_id),
+  subject_person_id uuid,
+  purpose text NOT NULL CHECK (purpose IN ('membership', 'teen-activation', 'prepared-entry')),
+  state text NOT NULL CHECK (state IN ('open', 'revoked', 'consumed')),
+  created_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  decided_at timestamptz,
+  PRIMARY KEY (tenant_id, invitation_id)
+);
+
+CREATE TABLE join_request (
+  tenant_id uuid NOT NULL REFERENCES tenant (tenant_id),
+  request_id uuid NOT NULL,
+  person_id uuid NOT NULL REFERENCES person (person_id),
+  state text NOT NULL CHECK (state IN ('waiting', 'approved', 'declined')),
+  created_at timestamptz NOT NULL,
+  decided_by uuid REFERENCES person (person_id),
+  decided_at timestamptz,
+  PRIMARY KEY (tenant_id, request_id)
+);
+
+CREATE TABLE enrollment_entry (
+  tenant_id uuid NOT NULL,
+  entry_id uuid NOT NULL,
+  subject_person_id uuid NOT NULL,
+  preparer_id uuid NOT NULL REFERENCES person (person_id),
+  kind text NOT NULL CHECK (kind IN ('with-phone', 'no-phone')),
+  state text NOT NULL CHECK (state IN ('pending', 'accepted', 'set-aside', 'needs-coordinator', 'recorded')),
+  invitation_id uuid,
+  created_at timestamptz NOT NULL,
+  decided_at timestamptz,
+  PRIMARY KEY (tenant_id, entry_id),
+  FOREIGN KEY (tenant_id, subject_person_id) REFERENCES people_profile (tenant_id, person_id)
+);
+
+CREATE TABLE role_choice (
+  tenant_id uuid NOT NULL,
+  person_id uuid NOT NULL,
+  rider boolean NOT NULL,
+  driver boolean NOT NULL,
+  chosen_at timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, person_id),
+  FOREIGN KEY (tenant_id, person_id) REFERENCES people_profile (tenant_id, person_id),
+  CONSTRAINT role_choice_some CHECK (rider OR driver)
+);
+
+-- A person without a phone: the arrangement is attributed to the coordinator who recorded it.
+CREATE TABLE no_phone_arrangement (
+  tenant_id uuid NOT NULL,
+  arrangement_id uuid NOT NULL,
+  person_id uuid NOT NULL,
+  recorded_by uuid NOT NULL REFERENCES person (person_id),
+  legs text NOT NULL CHECK (legs IN ('both', 'outbound', 'return')),
+  named_contact text NOT NULL CHECK (named_contact <> ''),
+  contact_method text NOT NULL CHECK (contact_method <> ''),
+  agreement text NOT NULL CHECK (agreement = 'spoken-recorded'),
+  starts_on date NOT NULL,
+  created_at timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, arrangement_id),
+  FOREIGN KEY (tenant_id, person_id) REFERENCES people_profile (tenant_id, person_id)
+);
+
+-- Items that ask leaders to act. PLACEHOLDER seats-d02-leader-items: WP-07 owns the leader board.
+CREATE TABLE people_leader_item (
+  tenant_id uuid NOT NULL REFERENCES tenant (tenant_id),
+  item_id uuid NOT NULL,
+  kind text NOT NULL,
+  subject_person_id uuid,
+  detail jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL,
+  resolved_at timestamptz,
+  PRIMARY KEY (tenant_id, item_id)
+);
+
+DO $body$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'people_profile', 'spoken_language', 'contact_point', 'account_notice',
+    'text_consent', 'consent_event', 'household', 'household_member', 'household_link_offer',
+    'guardian_link', 'identity_link', 'invitation', 'join_request', 'enrollment_entry',
+    'role_choice', 'no_phone_arrangement', 'people_leader_item'
+  ] LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+    EXECUTE format(
+      'CREATE POLICY %I ON %I USING (tenant_id = NULLIF(current_setting(''seats.tenant_id'', true), '''')::uuid) '
+      'WITH CHECK (tenant_id = NULLIF(current_setting(''seats.tenant_id'', true), '''')::uuid)',
+      t || '_isolation', t
+    );
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE ON %I TO seats_app', t);
+  END LOOP;
+END
+$body$;
+GRANT DELETE ON spoken_language TO seats_app;
+
+-- Foundation tables WP-02 writes. Requested of D13: person and membership rows are created by
+-- enrollment, and sessions by sign-in. Neither table has RLS in the foundation.
+GRANT INSERT ON person TO seats_app;
+GRANT INSERT, UPDATE ON membership TO seats_app;
+GRANT INSERT, DELETE ON auth_session TO seats_app;
+
+-- One-time code challenges, outside any tenant. seats_app has no grant on this table and
+-- RLS has no policy for it: it is reached only through the SECURITY DEFINER functions below,
+-- which never tell the caller whether a value belongs to an account.
+-- PLACEHOLDER seats-d02-verify-adapter: stands in for the Better Auth / Twilio Verify adapter.
+-- Note for D13: these functions rely on an owner that bypasses RLS (superuser locally).
+CREATE TABLE sign_in_challenge (
+  challenge_id uuid PRIMARY KEY,
+  purpose text NOT NULL CHECK (purpose IN ('sign-in', 'sign-up', 'number-change')),
+  kind text NOT NULL CHECK (kind IN ('phone', 'email')),
+  value text NOT NULL,
+  tenant_id uuid,
+  person_id uuid,
+  contact_id uuid,
+  code_hash text NOT NULL,
+  created_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  consumed_at timestamptz,
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0)
+);
+CREATE INDEX sign_in_challenge_by_value ON sign_in_challenge (kind, value, created_at);
+ALTER TABLE sign_in_challenge ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sign_in_challenge FORCE ROW LEVEL SECURITY;
+
+-- Issue a sign-in challenge. deliver = false means no code may be sent; the caller still gives
+-- the same neutral reply. A verified sign-in value opens its owner; otherwise a single unclaimed
+-- record entered with that value may be claimed (BL-002 A1, BL-003 A1). Retired, pending and
+-- abandoned values never match. More than p_limit challenges for one value inside p_window
+-- deliver nothing.
+CREATE FUNCTION seats_auth_issue_sign_in(
+  p_challenge uuid, p_kind text, p_value text, p_code_hash text,
+  p_now timestamptz, p_ttl interval, p_limit integer, p_window interval
+) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $body$
+DECLARE
+  v_tenant uuid;
+  v_person uuid;
+  v_contact uuid;
+  v_count integer;
+  v_recent integer;
+BEGIN
+  SELECT count(*) INTO v_recent FROM sign_in_challenge
+  WHERE kind = p_kind AND value = p_value AND created_at > p_now - p_window;
+  SELECT c.tenant_id, c.person_id, c.contact_id INTO v_tenant, v_person, v_contact
+  FROM contact_point c
+  WHERE c.kind = p_kind AND c.value = p_value AND c.state = 'verified' AND c.sign_in;
+  IF v_person IS NULL THEN
+    SELECT count(*) INTO v_count
+    FROM contact_point c
+    JOIN people_profile p ON p.tenant_id = c.tenant_id AND p.person_id = c.person_id
+    WHERE c.kind = p_kind AND c.value = p_value AND c.state = 'unverified' AND c.sign_in
+      AND p.account_state = 'record';
+    IF v_count = 1 THEN
+      SELECT c.tenant_id, c.person_id, c.contact_id INTO v_tenant, v_person, v_contact
+      FROM contact_point c
+      JOIN people_profile p ON p.tenant_id = c.tenant_id AND p.person_id = c.person_id
+      WHERE c.kind = p_kind AND c.value = p_value AND c.state = 'unverified' AND c.sign_in
+        AND p.account_state = 'record';
+    END IF;
+  END IF;
+  IF v_recent >= p_limit THEN
+    v_person := NULL;
+  END IF;
+  INSERT INTO sign_in_challenge
+    (challenge_id, purpose, kind, value, tenant_id, person_id, contact_id, code_hash, created_at, expires_at)
+  VALUES
+    (p_challenge, 'sign-in', p_kind, p_value, v_tenant, v_person, v_contact, p_code_hash, p_now, p_now + p_ttl);
+  RETURN v_person IS NOT NULL;
+END;
+$body$;
+
+-- Issue a challenge bound to a known tenant and person: a signed-in number change, or a sign-up
+-- started from an invitation or join code. The value's current owner is not consulted here;
+-- verification decides what the proven value may become.
+CREATE FUNCTION seats_auth_issue_bound(
+  p_challenge uuid, p_purpose text, p_kind text, p_value text, p_tenant uuid, p_person uuid,
+  p_contact uuid, p_code_hash text, p_now timestamptz, p_ttl interval, p_limit integer, p_window interval
+) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $body$
+DECLARE
+  v_recent integer;
+BEGIN
+  IF p_purpose NOT IN ('sign-up', 'number-change') THEN
+    RAISE EXCEPTION 'unsupported bound purpose %', p_purpose;
+  END IF;
+  SELECT count(*) INTO v_recent FROM sign_in_challenge
+  WHERE kind = p_kind AND value = p_value AND created_at > p_now - p_window;
+  INSERT INTO sign_in_challenge
+    (challenge_id, purpose, kind, value, tenant_id, person_id, contact_id, code_hash, created_at, expires_at)
+  VALUES
+    (p_challenge, p_purpose, p_kind, p_value, p_tenant, p_person, p_contact, p_code_hash, p_now, p_now + p_ttl);
+  RETURN v_recent < p_limit;
+END;
+$body$;
+
+-- Check a code. Consumes the challenge on success; counts every attempt; at most five attempts.
+-- A challenge that opened nobody never succeeds.
+CREATE FUNCTION seats_auth_verify(p_challenge uuid, p_code_hash text, p_now timestamptz)
+RETURNS TABLE (purpose text, kind text, value text, tenant_id uuid, person_id uuid, contact_id uuid)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $body$
+DECLARE
+  v sign_in_challenge%ROWTYPE;
+BEGIN
+  SELECT * INTO v FROM sign_in_challenge c WHERE c.challenge_id = p_challenge FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+  UPDATE sign_in_challenge c SET attempts = c.attempts + 1 WHERE c.challenge_id = p_challenge;
+  IF v.consumed_at IS NOT NULL OR v.expires_at <= p_now OR v.attempts >= 5
+     OR v.person_id IS NULL OR v.code_hash <> p_code_hash THEN
+    RETURN;
+  END IF;
+  UPDATE sign_in_challenge c SET consumed_at = p_now WHERE c.challenge_id = p_challenge;
+  RETURN QUERY SELECT v.purpose, v.kind, v.value, v.tenant_id, v.person_id, v.contact_id;
+END;
+$body$;
+
+-- The person a verified sign-in value belongs to, for a signed-in number change only (BL-004 A4).
+CREATE FUNCTION seats_auth_sign_in_owner(p_kind text, p_value text)
+RETURNS TABLE (person_id uuid)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $body$
+  SELECT c.person_id FROM contact_point c
+  WHERE c.kind = p_kind AND c.value = p_value AND c.state = 'verified' AND c.sign_in
+$body$;
+
+REVOKE ALL ON FUNCTION seats_auth_sign_in_owner(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION seats_auth_issue_sign_in(uuid, text, text, text, timestamptz, interval, integer, interval) FROM PUBLIC;
+REVOKE ALL ON FUNCTION seats_auth_issue_bound(uuid, text, text, text, uuid, uuid, uuid, text, timestamptz, interval, integer, interval) FROM PUBLIC;
+REVOKE ALL ON FUNCTION seats_auth_verify(uuid, text, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION seats_auth_issue_sign_in(uuid, text, text, text, timestamptz, interval, integer, interval) TO seats_app;
+GRANT EXECUTE ON FUNCTION seats_auth_issue_bound(uuid, text, text, text, uuid, uuid, uuid, text, timestamptz, interval, integer, interval) TO seats_app;
+GRANT EXECUTE ON FUNCTION seats_auth_verify(uuid, text, timestamptz) TO seats_app;
+GRANT EXECUTE ON FUNCTION seats_auth_sign_in_owner(text, text) TO seats_app;

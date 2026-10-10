@@ -15,7 +15,7 @@ it("PLACEHOLDER seats-d02-text-sink keeps an unconsented number empty", () => {
   assert.equal(plan.sent.length, 1);
   assert.equal(sink.toPhone("+15550001001").length, 1);
   assert.equal(sink.toPhone("+15550001002").length, 0);
-  assert.match(plan.pending[0], /Carla Mendes/);
+  assert.match(plan.pending[0] ?? "", /Carla Mendes/);
   directory.stopTexts(rafael);
   const afterStop = postPublishToSink(sink, directory, [rafael], "later");
   assert.equal(afterStop.sent.length, 0);

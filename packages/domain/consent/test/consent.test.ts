@@ -26,8 +26,8 @@ it("BL-005 A2 sends no ride text to an unconsented spouse", () => {
   directory.giveConsent(rafael, "web", "+15550001001");
   const plan = postPublish(directory, [rafael, carla], "Sunday assignment");
   assert.equal(plan.sent.length, 1);
-  assert.equal(plan.sent[0].toPersonId, rafael);
-  assert.match(plan.pending[0], /Carla Mendes/);
+  assert.equal(plan.sent[0]?.toPersonId, rafael);
+  assert.match(plan.pending[0] ?? "", /Carla Mendes/);
   assert.equal(directory.textsTo("+15550001002", "ride-notice").length, 0);
   postStop(directory, rafael);
   const afterStop = publishHouseholdNotices(directory, [rafael], "later");
@@ -47,5 +47,5 @@ it("BL-009 and BL-003 screens stay honest without a coordinator or a driver prof
   directory.attestParent(beatriz, child);
   postGuardianRemoval(directory, beatriz, child);
   const rows = householdScreen(directory, beatriz, [beatriz], child);
-  assert.equal(rows[0].parentRecord, "missing fact");
+  assert.equal(rows[0]?.parentRecord, "missing fact");
 });
