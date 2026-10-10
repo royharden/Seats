@@ -13,6 +13,7 @@
     "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@seats/auth": "workspace:*",
     "@types/pg": "^8.23.1",
     "tsx": "^4.23.15"
   }
