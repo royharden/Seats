@@ -1,5 +1,7 @@
-// Two-stack isolation proof. Requires seats-d01 and seats-wp01-alt to be running at the same time
-// (stack.ts up for each). Shows two Compose projects with distinct networks, volumes, databases and
+// Two-stack isolation proof. Requires the two stacks named in SEATS_ISOLATION_STACKS (default
+// "seats-d01,seats-wp01-alt") to be running at the same time (stack.ts up for each). Database
+// names, sink labels and ports come from their env files (SEATS_ENVIRONMENTS_DIR may point
+// elsewhere). Shows two Compose projects with distinct networks, volumes, databases and
 // ports; a sentinel written to one stack's PostgreSQL and sink is absent from the other; a
 // conflicting port reservation and foreign resets are refused before Docker is touched.
 import assert from "node:assert/strict";
@@ -14,10 +16,13 @@ import pg from "pg";
 import { findEnvironment, loadEnvironments } from "./reservation.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const environments = path.join(here, "..", "environments");
+const environments = process.env.SEATS_ENVIRONMENTS_DIR ?? path.join(here, "..", "environments");
 const stackCli = path.join(here, "stack.ts");
 const seatsBts = path.resolve(here, "..", "..", "..");
-const STACKS = ["seats-d01", "seats-wp01-alt"] as const;
+const STACKS = (process.env.SEATS_ISOLATION_STACKS ?? "seats-d01,seats-wp01-alt").split(",").map((name) => name.trim());
+if (STACKS.length !== 2 || STACKS[0] === STACKS[1]) {
+  throw new Error("SEATS_ISOLATION_STACKS must name two different stacks");
+}
 
 function docker(...args: string[]): string {
   const result = spawnSync("docker", args, { encoding: "utf8", windowsHide: true });
@@ -40,7 +45,7 @@ async function stack(name: string) {
 
 test("both projects run at once with distinct networks, volumes, databases and ports", async () => {
   const projects = docker("compose", "ls", "--format", "json");
-  const running = (JSON.parse(projects) as { Name: string; Status: string }[]).filter((entry) => STACKS.includes(entry.Name as (typeof STACKS)[number]));
+  const running = (JSON.parse(projects) as { Name: string; Status: string }[]).filter((entry) => STACKS.includes(entry.Name));
   assert.equal(running.length, 2, projects);
   for (const entry of running) {
     assert.match(entry.Status, /running\(5\)/);
@@ -84,7 +89,7 @@ test("a sentinel written to one stack's database and sink is absent from the oth
     assert.equal(inRight.rowCount, 0);
     const leftName = (await leftDb.query<{ db: string }>("SELECT current_database() AS db")).rows[0]?.db;
     const rightName = (await rightDb.query<{ db: string }>("SELECT current_database() AS db")).rows[0]?.db;
-    assert.deepEqual([leftName, rightName], ["seats_d01", "seats_wp01_alt"]);
+    assert.deepEqual([leftName, rightName], [left!.reservation.database, right!.reservation.database]);
   } finally {
     await leftDb.query("DELETE FROM tenant WHERE tenant_id = $1", [sentinel]);
     await leftDb.end();
@@ -101,41 +106,43 @@ test("a sentinel written to one stack's database and sink is absent from the oth
     const body = (await (await fetch(`${sink(env)}/messages`)).json()) as { label: string; messages: { message: { sentinel?: string } }[] };
     return { label: body.label, found: body.messages.some((entry) => entry.message.sentinel === sentinel) };
   };
-  assert.deepEqual(await has(right!), { label: "seats-wp01-alt", found: true });
-  assert.deepEqual(await has(left!), { label: "seats-d01", found: false });
+  assert.deepEqual(await has(right!), { label: right!.reservation.project, found: true });
+  assert.deepEqual(await has(left!), { label: left!.reservation.project, found: false });
 });
 
 test("each stack's API answers from its own database", async () => {
   for (const name of STACKS) {
     const env = await stack(name);
-    const response = await fetch(`http://127.0.0.1:${env.reservation.ports.web}/v1/health`);
+    const response = await fetch(`http://127.0.0.1:${env.reservation.ports.web}/v1/ready`);
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { ok: true, service: "api", database: "ok" });
+    assert.deepEqual(await response.json(), { ready: true, service: "api", database: "ok" });
   }
 });
 
 test("a conflicting port reservation is refused before Docker starts anything", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "seats-conflict-"));
-  const alt = await readFile(path.join(environments, "seats-wp01-alt.env"), "utf8");
-  const conflict = alt
-    .replace(/seats-wp01-alt/g, "seats-wp01-conflict")
-    .replace(/seats_wp01_alt/g, "seats_wp01_conflict")
+  const [first, second] = await Promise.all(STACKS.map((name) => stack(name)));
+  const busyApi = first!.reservation.ports.api;
+  const conflict = (await readFile(second!.file, "utf8"))
+    .split(second!.reservation.project).join("seats-wp01-conflict")
+    .split(second!.reservation.database).join("seats_wp01_conflict")
     .replace(/^WEB_PORT=\d+$/m, "WEB_PORT=3280")
-    .replace(/^API_PORT=\d+$/m, "API_PORT=3201")
+    .replace(/^API_PORT=\d+$/m, `API_PORT=${busyApi}`)
     .replace(/^SINK_PORT=\d+$/m, "SINK_PORT=3282")
     .replace(/^POSTGRES_PORT=\d+$/m, "POSTGRES_PORT=5520");
   await writeFile(path.join(dir, "seats-wp01-conflict.env"), conflict);
   const live = cli(["up", "seats-wp01-conflict"], { SEATS_ENVIRONMENTS_DIR: dir });
   assert.equal(live.status, 2, live.stdout);
-  assert.match(live.stderr, /port api 3201 is already in use/);
-  await copyFile(path.join(environments, "seats-d01.env"), path.join(dir, "seats-d01.env"));
+  assert.match(live.stderr, new RegExp(`port api ${busyApi} is already in use`));
+  await copyFile(first!.file, path.join(dir, `${first!.name}.env`));
   const registry = cli(["up", "seats-wp01-conflict"], { SEATS_ENVIRONMENTS_DIR: dir });
   assert.equal(registry.status, 2);
-  assert.match(registry.stderr, /port 3201 is reserved by both/);
+  assert.match(registry.stderr, new RegExp(`port ${busyApi} is reserved by both`));
   assert.equal(docker("ps", "-a", "--filter", "label=com.docker.compose.project=seats-wp01-conflict", "-q"), "");
 });
 
-test("reset refuses the integrator and any project this checkout does not hold", () => {
+test("reset refuses the integrator and any project this checkout does not hold", async () => {
+  const [first] = await Promise.all(STACKS.map((name) => stack(name)));
   const integrator = cli(["reset", "integrator", "--confirm", "integrator"]);
   assert.equal(integrator.status, 2);
   assert.match(integrator.stderr, /does not operate the integrator stack/);
@@ -145,7 +152,7 @@ test("reset refuses the integrator and any project this checkout does not hold",
   const foreign = cli(["reset", "seats-d02", "--confirm", "seats-d02"]);
   assert.equal(foreign.status, 2);
   assert.match(foreign.stderr, /no environment seats-d02\.env in this checkout/);
-  const unconfirmed = cli(["reset", "seats-d01"]);
+  const unconfirmed = cli(["reset", first!.name]);
   assert.equal(unconfirmed.status, 2);
-  assert.match(unconfirmed.stderr, /reset needs --confirm seats-d01/);
+  assert.match(unconfirmed.stderr, new RegExp(`reset needs --confirm ${first!.name}`));
 });

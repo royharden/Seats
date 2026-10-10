@@ -1,9 +1,11 @@
 import type { Pool } from "pg";
 import type { PgBoss } from "pg-boss";
-import { isOutboxQueue } from "./queues.ts";
+import { OUTBOX_QUEUES } from "./queues.ts";
 
 export interface RelayResult {
   handed: string[];
+  // Pending outbox rows whose intent has no queue. They are reported, never locked or batched, so
+  // they cannot starve routable intents (review F8).
   unknownIntents: string[];
 }
 
@@ -31,12 +33,20 @@ export async function relayOutbox(
     const rows = await client.query<OutboxRow>(
       `SELECT tenant_id::text, outbox_id::text, command_id::text, intent, payload
        FROM domain_outbox
-       WHERE handed_off_at IS NULL
+       WHERE handed_off_at IS NULL AND intent = ANY ($2::text[])
        ORDER BY created_at, outbox_id
        FOR UPDATE SKIP LOCKED
        LIMIT $1`,
-      [options.limit ?? 50],
+      [options.limit ?? 50, [...OUTBOX_QUEUES]],
     );
+    const unknown = await client.query<{ outbox_id: string }>(
+      `SELECT outbox_id::text FROM domain_outbox
+       WHERE handed_off_at IS NULL AND NOT (intent = ANY ($2::text[]))
+       ORDER BY created_at, outbox_id
+       LIMIT $1`,
+      [options.limit ?? 50, [...OUTBOX_QUEUES]],
+    );
+    result.unknownIntents = unknown.rows.map((row) => row.outbox_id);
     const db = {
       executeSql: async (text: string, values?: unknown[]) => {
         const response = await client.query(text, values);
@@ -44,10 +54,6 @@ export async function relayOutbox(
       },
     };
     for (const row of rows.rows) {
-      if (!isOutboxQueue(row.intent)) {
-        result.unknownIntents.push(row.outbox_id);
-        continue;
-      }
       await boss.send(
         row.intent,
         { tenant_id: row.tenant_id, outbox_id: row.outbox_id, command_id: row.command_id, payload: row.payload },

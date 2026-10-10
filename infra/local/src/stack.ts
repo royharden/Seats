@@ -2,13 +2,19 @@
 // without a shell (no argument reshaping), and refuses targets this checkout does not own.
 //
 //   tsx infra/local/src/stack.ts check <name>
-//   tsx infra/local/src/stack.ts up <name>
+//   tsx infra/local/src/stack.ts up <name> [--services postgres,sink]
 //   tsx infra/local/src/stack.ts down <name>
 //   tsx infra/local/src/stack.ts reset <name> --confirm <name>
+//   tsx infra/local/src/stack.ts adopt <name> --confirm <name>
 //   tsx infra/local/src/stack.ts ls
 //
 // <name> is an env file stem under infra/local/environments (seats-d01, seats-wp01-alt, ...).
+// Ownership: every container and volume created through `up` carries the label seats.owner_root
+// with this checkout's resolved infra/local path. `down` and `reset` refuse anything labelled for
+// another root, running or stopped. A volume created before the label existed is resettable only
+// after `adopt`, which records it (gitignored) while this checkout's own containers run it.
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -17,12 +23,16 @@ import {
   INTEGRATOR_PROJECT,
   type EnvironmentFile,
   type ObservedProject,
+  type OwnerRecord,
   ReservationError,
+  UNRECORDED_OWNER,
+  assertDownTarget,
   assertLeadReservation,
   assertRegistry,
   assertResetTarget,
   findEnvironment,
   loadEnvironments,
+  sameRoot,
 } from "./reservation.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -61,12 +71,19 @@ function run(command: string, args: readonly string[], allowFailure = false): st
 
 function compose(env: EnvironmentFile, args: readonly string[], inherit = false): number {
   const full = ["compose", "-p", env.reservation.project, "--env-file", env.file, "-f", COMPOSE_FILE, ...args];
-  const result = spawnSync("docker", full, { stdio: inherit ? "inherit" : "pipe", encoding: "utf8", windowsHide: true });
+  const result = spawnSync("docker", full, {
+    stdio: inherit ? "inherit" : "pipe",
+    encoding: "utf8",
+    windowsHide: true,
+    env: { ...process.env, SEATS_OWNER_ROOT: LOCAL_ROOT },
+  });
   if (result.error) {
     throw result.error;
   }
   return result.status ?? 1;
 }
+
+const label = (value: string) => (value && value !== "<no value>" ? value : undefined);
 
 export function observeProject(project: string, volume: string): ObservedProject {
   const containers = run("docker", [
@@ -75,25 +92,34 @@ export function observeProject(project: string, volume: string): ObservedProject
     "--filter",
     `label=com.docker.compose.project=${project}`,
     "--format",
-    "{{.Names}}\t{{.Label \"com.docker.compose.project\"}}\t{{.Label \"com.docker.compose.project.working_dir\"}}",
+    '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Label "seats.owner_root"}}',
   ])
     .split(/\r?\n/)
     .filter((line) => line.trim())
     .map((line) => {
-      const [name = "", owner, workingDir] = line.split("\t");
-      return { name, project: owner || undefined, workingDir: workingDir || undefined };
+      const [name = "", owner = "", workingDir = "", ownerRoot = ""] = line.split("\t");
+      return { name, project: label(owner), workingDir: label(workingDir), ownerRoot: label(ownerRoot) };
     });
   const volumes: ObservedProject["volumes"] = [];
   const inspected = spawnSync(
     "docker",
-    ["volume", "inspect", volume, "--format", "{{index .Labels \"com.docker.compose.project\"}}"],
+    ["volume", "inspect", volume, "--format", '{{index .Labels "com.docker.compose.project"}}\t{{index .Labels "seats.owner_root"}}\t{{.CreatedAt}}'],
     { encoding: "utf8", windowsHide: true },
   );
   if (inspected.status === 0) {
-    const label = inspected.stdout.trim();
-    volumes.push({ name: volume, project: label && label !== "<no value>" ? label : undefined });
+    const [owner = "", ownerRoot = "", createdAt = ""] = inspected.stdout.trim().split("\t");
+    volumes.push({ name: volume, project: label(owner), ownerRoot: label(ownerRoot), createdAt: label(createdAt) });
   }
   return { containers, volumes };
+}
+
+function recordPath(env: EnvironmentFile): string {
+  return path.join(path.dirname(env.file), `${env.name}.owner.local.json`);
+}
+
+function readRecord(env: EnvironmentFile): OwnerRecord | null {
+  const file = recordPath(env);
+  return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as OwnerRecord) : null;
 }
 
 async function registry(): Promise<EnvironmentFile[]> {
@@ -136,6 +162,13 @@ export async function check(name: string): Promise<EnvironmentFile> {
   return env;
 }
 
+function requireConfirm(name: string, rest: readonly string[], command: string): void {
+  const at = rest.indexOf("--confirm");
+  if (at < 0 || rest[at + 1] !== name) {
+    throw new ReservationError(`${command} needs --confirm ${name}`);
+  }
+}
+
 async function main(argv: readonly string[]): Promise<number> {
   const [command, name, ...rest] = argv;
   if (command === "ls") {
@@ -143,7 +176,7 @@ async function main(argv: readonly string[]): Promise<number> {
     return 0;
   }
   if (!command || !name) {
-    throw new ReservationError("usage: stack.ts <check|up|down|reset> <name> [--confirm <name>]");
+    throw new ReservationError("usage: stack.ts <check|up|down|reset|adopt> <name> [--confirm <name>] [--services a,b]");
   }
   if (command === "check") {
     const env = await check(name);
@@ -152,32 +185,50 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   if (command === "up") {
     const env = await check(name);
+    // An existing stack from another checkout is never taken over by a second `up`.
+    assertDownTarget(name, env.reservation, LOCAL_ROOT, observeProject(env.reservation.project, env.reservation.volume));
     requireMemory();
-    return compose(env, ["up", "-d", "--build", "--wait"], true);
+    const at = rest.indexOf("--services");
+    const services = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((service) => /^[a-z]+$/.test(service)) : [];
+    return compose(env, ["up", "-d", "--build", "--wait", ...services], true);
   }
   if (command === "down") {
     const env = await leadEnvironment(name);
+    assertDownTarget(name, env.reservation, LOCAL_ROOT, observeProject(env.reservation.project, env.reservation.volume));
     return compose(env, ["down", "--remove-orphans"], true);
   }
-  if (command === "reset") {
-    const confirmAt = rest.indexOf("--confirm");
-    if (confirmAt < 0 || rest[confirmAt + 1] !== name) {
-      throw new ReservationError(`reset needs --confirm ${name}`);
-    }
+  if (command === "adopt") {
+    requireConfirm(name, rest, "adopt");
     const env = await leadEnvironment(name);
-    assertResetTarget(name, env.reservation, LOCAL_ROOT, observeProject(env.reservation.project, env.reservation.volume));
-    if (env.values.KEEP_VOLUME === "true") {
-      // The volume is kept by decision (seats-d01-pg, T2-001): drop and recreate only the database.
+    const observed = observeProject(env.reservation.project, env.reservation.volume);
+    const volume = observed.volumes[0];
+    if (!volume?.createdAt) throw new ReservationError(`volume ${env.reservation.volume} does not exist`);
+    if (volume.ownerRoot && volume.ownerRoot !== UNRECORDED_OWNER) {
+      throw new ReservationError(`volume ${volume.name} already carries an ownership label; nothing to adopt`);
+    }
+    const running = runningContainers(env.reservation.project);
+    if (running === 0) throw new ReservationError("adopt needs this checkout's containers running the volume");
+    assertDownTarget(name, env.reservation, LOCAL_ROOT, observed);
+    if (observed.containers.some((container) => !container.workingDir || !sameRoot(container.workingDir, LOCAL_ROOT))) {
+      throw new ReservationError("a container of this project was not started from this checkout");
+    }
+    const record: OwnerRecord = { project: env.reservation.project, volume: volume.name, volumeCreatedAt: volume.createdAt, ownerRoot: LOCAL_ROOT };
+    writeFileSync(recordPath(env), `${JSON.stringify({ ...record, adoptedAt: new Date().toISOString() }, null, 2)}\n`, { flag: "wx" });
+    process.stdout.write(`${JSON.stringify({ adopted: record })}\n`);
+    return 0;
+  }
+  if (command === "reset") {
+    requireConfirm(name, rest, "reset");
+    const env = await leadEnvironment(name);
+    assertResetTarget(name, env.reservation, LOCAL_ROOT, observeProject(env.reservation.project, env.reservation.volume), readRecord(env));
+    if (env.values.KEEP_VOLUME !== "false") {
+      // A kept volume (seats-d01-pg, T2-001; the template default) loses only its database.
       const database = env.reservation.database;
       const user = env.values.POSTGRES_USER ?? "";
       if (!/^[a-z_][a-z0-9_]*$/.test(database) || !/^[a-z_][a-z0-9_]*$/.test(user)) {
         throw new ReservationError("database and user must be plain identifiers");
       }
-      const sql = [
-        `DROP DATABASE IF EXISTS ${database} WITH (FORCE)`,
-        `CREATE DATABASE ${database} OWNER ${user}`,
-      ];
-      for (const statement of sql) {
+      for (const statement of [`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`, `CREATE DATABASE ${database} OWNER ${user}`]) {
         const code = compose(env, ["exec", "-T", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", "postgres", "-c", statement], true);
         if (code !== 0) {
           return code;

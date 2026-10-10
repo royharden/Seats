@@ -3,12 +3,12 @@
 import { expect, test } from "@playwright/test";
 
 test("the web shell loads and reaches the API and database through one origin", async ({ page, baseURL }) => {
-  const health = page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/health");
+  const health = page.waitForResponse((response) => new URL(response.url()).pathname === "/v1/ready");
   await page.goto("/");
   const response = await health;
   expect(new URL(response.url()).origin).toBe(new URL(baseURL ?? "").origin);
   expect(response.status()).toBe(200);
-  expect(await response.json()).toMatchObject({ ok: true, service: "api", database: "ok" });
+  expect(await response.json()).toMatchObject({ ready: true, service: "api", database: "ok" });
 
   await expect(page.getByRole("heading", { level: 1, name: "Seats" })).toBeVisible();
   const status = page.getByRole("status");

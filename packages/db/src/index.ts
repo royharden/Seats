@@ -6,6 +6,8 @@ export type { RolePasswords } from "./migrate.ts";
 export { relayOutbox } from "./outbox-relay.ts";
 export type { RelayResult } from "./outbox-relay.ts";
 export { isOutboxQueue, OUTBOX_QUEUES, PGBOSS_SCHEMA } from "./queues.ts";
+export { GLOBAL_IDENTITY_TABLES, assertWritableTablesForceRls, auditWritableTablesRls } from "./rls-audit.ts";
+export type { RlsAudit, RlsAuditOptions, RlsFinding } from "./rls-audit.ts";
 export { commandReceipt, domainOutbox, tenantMarker } from "./schema.ts";
 export { asTx, withTransaction } from "./tx.ts";
 export type { Tx } from "./tx.ts";

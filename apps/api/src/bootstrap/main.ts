@@ -1,3 +1,6 @@
+import { readdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadRuntimeConfig, systemClock } from "@seats/shared";
 import pg from "pg";
 import { createAuth, type OtpSender } from "./auth.ts";
@@ -35,10 +38,13 @@ const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 4 });
 const auth = createAuth({
   pool,
   secret: config.authSecret,
-  publicOrigin: config.publicOrigin,
+  publicOrigin: config.publicBaseUrl,
   otp: otpSender(),
   secureCookies: config.environment === "production",
 });
-const app = await buildServer({ pool, clock: systemClock(), auth, publicOrigin: config.publicOrigin });
+// /ready requires every migration this build ships; application start never migrates.
+const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "packages", "db", "migrations");
+const requiredMigrations = readdirSync(migrationsDir).filter((name) => name.endsWith(".sql")).map((name) => name.replace(/\.sql$/, "")).sort();
+const app = await buildServer({ pool, clock: systemClock(), auth, publicOrigin: config.publicBaseUrl, requiredMigrations });
 await app.listen({ host, port });
 process.stdout.write(`${JSON.stringify({ service: "api", host, port, environment: config.environment })}\n`);

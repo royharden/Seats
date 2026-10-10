@@ -1,6 +1,6 @@
 // Run one named node:test suite with a spec reporter on stdout and a JUnit reporter file, then
 // write a summary whose counts are read back from that file (never from the exit code).
-//   tsx infra/local/src/run-tests.ts <unit|db|isolation> [receipt-label]
+//   tsx infra/local/src/run-tests.ts <unit|db|isolation|ownership> [receipt-label]
 // Output: infra/local/receipts/<label>/<suite>.junit.xml and <suite>.summary.json
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -16,9 +16,11 @@ export const SUITES: Record<string, readonly string[]> = {
     "packages/shared/src/fingerprint.test.ts",
     "packages/shared/src/config.test.ts",
     "infra/local/src/reservation.test.ts",
+    "infra/local/src/boot.test.ts",
   ],
   db: ["packages/db/test/foundation.test.ts", "packages/db/test/migration.test.ts", "packages/db/test/outbox.test.ts"],
   isolation: ["infra/local/src/isolation.test.ts"],
+  ownership: ["infra/local/src/ownership.test.ts"],
 };
 
 export interface JunitCounts {

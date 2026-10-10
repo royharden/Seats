@@ -9,8 +9,11 @@ import pg from "pg";
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const seatsBts = path.resolve(here, "..", "..", "..");
 export const migrationsDir = path.join(here, "..", "migrations");
-const envName = process.env.SEATS_STACK ?? "seats-d01";
-const envPath = path.join(seatsBts, "infra", "local", "environments", `${envName}.env`);
+// SEATS_STACK is an env-file stem in this checkout (default seats-d01) or a path to an env file.
+const stackSetting = process.env.SEATS_STACK ?? "seats-d01";
+const envPath = /[\\/]|\.env$/.test(stackSetting)
+  ? path.resolve(stackSetting)
+  : path.join(seatsBts, "infra", "local", "environments", `${stackSetting}.env`);
 
 export interface StackEnv {
   ownerUrl: URL;

@@ -1,13 +1,22 @@
-// Runtime configuration boundary. Local stacks may use fixture values; production refuses any
-// placeholder, loopback or fixture value so a copied local config can never boot a live service.
+// Runtime configuration boundary (build contract 04). Local stacks may use fixture values;
+// production refuses any placeholder, loopback, fixture or known-foreign value, so a copied local
+// config or a planning-document URL can never boot a live service. SEATS_ENV has no default: a
+// deployment that omits it fails closed instead of skipping the production checks (review F5).
 
 export type SeatsEnvironment = "local" | "test" | "production";
 
 export interface RuntimeConfig {
   environment: SeatsEnvironment;
   databaseUrl: string;
-  publicOrigin: string;
+  publicBaseUrl: string;
   authSecret: string;
+}
+
+export interface WorkerConfig {
+  environment: SeatsEnvironment;
+  databaseUrl: string;
+  publicBaseUrl: string | null;
+  sinkUrl: string | null;
 }
 
 export class ConfigError extends Error {
@@ -31,10 +40,30 @@ const PLACEHOLDER_PATTERNS: readonly RegExp[] = [
   /<[^>]+>/,
 ];
 
+// Hosts that must never receive Seats traffic (contract 04: "the known unrelated hostname from
+// source notes"; product/sources/AGENT-BRIEF-Q.md 6Q31): a live site run by someone else, and the
+// planning documents' invented placeholder. Compared on the normalized host name.
+export const DENIED_PUBLIC_HOSTS: readonly string[] = ["seats.up.railway.app", "seats-rides.up.railway.app"];
+
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0", "postgres", "host.docker.internal"]);
 
 export function looksLikePlaceholder(value: string): boolean {
   return PLACEHOLDER_PATTERNS.some((pattern) => pattern.test(value));
+}
+
+function normalizedHost(url: URL): string {
+  return url.hostname.toLowerCase().replace(/\.+$/, "");
+}
+
+function environmentOf(env: Readonly<Record<string, string | undefined>>): SeatsEnvironment {
+  const value = env.SEATS_ENV;
+  if (value === undefined || value.trim() === "") {
+    throw new ConfigError("SEATS_ENV is required (local, test or production); it has no default");
+  }
+  if (value !== "local" && value !== "test" && value !== "production") {
+    throw new ConfigError(`SEATS_ENV ${value} is not local, test or production`);
+  }
+  return value;
 }
 
 function required(env: Readonly<Record<string, string | undefined>>, key: string): string {
@@ -63,58 +92,56 @@ function rejectForProduction(key: string, value: string, url?: URL): void {
     throw new ConfigError(`${key} contains a placeholder value`);
   }
   if (url) {
-    const host = url.hostname.toLowerCase();
+    const host = normalizedHost(url);
     if (LOOPBACK_HOSTS.has(host) || host.endsWith(".localhost") || /^127\./.test(host)) {
       throw new ConfigError(`${key} points at a local host`);
     }
-    if (url.port && !/^[0-9]+$/.test(url.port)) {
-      throw new ConfigError(`${key} has an invalid port`);
+    if (DENIED_PUBLIC_HOSTS.includes(host)) {
+      throw new ConfigError(`${key} host ${host} is denied: it is not a Seats deployment`);
     }
   }
 }
 
-export function loadRuntimeConfig(
-  env: Readonly<Record<string, string | undefined>>,
-  databaseKey: string,
-): RuntimeConfig {
-  const environment = (env.SEATS_ENV ?? "local") as SeatsEnvironment;
-  if (!["local", "test", "production"].includes(environment)) {
-    throw new ConfigError(`SEATS_ENV ${environment} is not local, test or production`);
+// PUBLIC_BASE_URL: the one absolute-link base shared by app and worker. Mandatory in production,
+// https only, never a placeholder, loopback or denied host.
+function publicBaseUrl(env: Readonly<Record<string, string | undefined>>, environment: SeatsEnvironment, isRequired: boolean): string | null {
+  const raw = env.PUBLIC_BASE_URL;
+  if (raw === undefined || raw.trim() === "") {
+    if (isRequired || environment === "production") throw new ConfigError("PUBLIC_BASE_URL is required");
+    return null;
   }
+  const url = parseUrl("PUBLIC_BASE_URL", raw, ["http:", "https:"]);
+  if (environment === "production") {
+    rejectForProduction("PUBLIC_BASE_URL", raw, url);
+    if (url.protocol !== "https:") throw new ConfigError("PUBLIC_BASE_URL must use https in production");
+  }
+  return url.origin;
+}
+
+export function loadRuntimeConfig(env: Readonly<Record<string, string | undefined>>, databaseKey: string): RuntimeConfig {
+  const environment = environmentOf(env);
   const databaseUrl = required(env, databaseKey);
-  const publicOrigin = required(env, "PUBLIC_ORIGIN");
   const authSecret = required(env, "AUTH_SECRET");
   const database = parseUrl(databaseKey, databaseUrl, ["postgres:", "postgresql:"]);
-  const origin = parseUrl("PUBLIC_ORIGIN", publicOrigin, ["http:", "https:"]);
+  const base = publicBaseUrl(env, environment, true)!;
   if (authSecret.length < 32) {
     throw new ConfigError("AUTH_SECRET must be at least 32 characters");
   }
   if (environment === "production") {
     rejectForProduction(databaseKey, databaseUrl, database);
-    rejectForProduction("PUBLIC_ORIGIN", publicOrigin, origin);
     rejectForProduction("AUTH_SECRET", authSecret);
-    if (origin.protocol !== "https:") {
-      throw new ConfigError("PUBLIC_ORIGIN must use https in production");
-    }
     if (decodeURIComponent(database.password) === "" || looksLikePlaceholder(decodeURIComponent(database.password))) {
       throw new ConfigError(`${databaseKey} password is missing or a placeholder`);
     }
   }
-  return { environment, databaseUrl, publicOrigin: origin.origin, authSecret };
+  return { environment, databaseUrl, publicBaseUrl: base, authSecret };
 }
 
-// Worker configuration has no public origin or auth secret, but the same production refusals.
-export function loadWorkerConfig(env: Readonly<Record<string, string | undefined>>): {
-  environment: SeatsEnvironment;
-  databaseUrl: string;
-  sinkUrl: string | null;
-} {
-  const environment = (env.SEATS_ENV ?? "local") as SeatsEnvironment;
-  if (!["local", "test", "production"].includes(environment)) {
-    throw new ConfigError(`SEATS_ENV ${environment} is not local, test or production`);
-  }
+export function loadWorkerConfig(env: Readonly<Record<string, string | undefined>>): WorkerConfig {
+  const environment = environmentOf(env);
   const databaseUrl = required(env, "WORKER_DATABASE_URL");
   const database = parseUrl("WORKER_DATABASE_URL", databaseUrl, ["postgres:", "postgresql:"]);
+  const base = publicBaseUrl(env, environment, false);
   const sinkUrl = env.SINK_URL ?? null;
   if (environment === "production") {
     rejectForProduction("WORKER_DATABASE_URL", databaseUrl, database);
@@ -122,5 +149,5 @@ export function loadWorkerConfig(env: Readonly<Record<string, string | undefined
       throw new ConfigError("SINK_URL is a local mock-delivery sink and is refused in production");
     }
   }
-  return { environment, databaseUrl, sinkUrl };
+  return { environment, databaseUrl, publicBaseUrl: base, sinkUrl };
 }

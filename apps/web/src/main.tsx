@@ -9,7 +9,7 @@ function App() {
   const [health, setHealth] = useState<Health>({ state: "checking" });
   useEffect(() => {
     let live = true;
-    fetch("/v1/health", { headers: { accept: "application/json" } })
+    fetch("/v1/ready", { headers: { accept: "application/json" } })
       .then(async (response) => {
         if (!response.ok) {
           throw new Error(String(response.status));

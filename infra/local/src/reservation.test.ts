@@ -9,6 +9,7 @@ import {
   ReservationError,
   assertLeadReservation,
   assertNoOverlap,
+  assertDownTarget,
   assertRegistry,
   assertResetTarget,
   findEnvironment,
@@ -71,24 +72,44 @@ test("overlapping lead names or ports are rejected", () => {
   assert.throws(() => assertNoOverlap(D01, { ...D01, ports: { web: 3210, api: 3211, sink: 3212, postgres: 5502 } }), ReservationError);
 });
 
-test("reset accepts only this checkout's own project, containers and volume", () => {
-  const ownContainer = { name: "seats-d01-postgres-1", project: "seats-d01", workingDir: localRoot };
-  const ownVolume = { name: "seats-d01-pg", project: "seats-d01" };
-  assert.doesNotThrow(() => assertResetTarget("seats-d01", D01, localRoot, { containers: [ownContainer], volumes: [ownVolume] }));
-  assert.throws(() => assertResetTarget("seats-int", D01, localRoot, { containers: [], volumes: [] }), /not owned/);
-  assert.throws(() => assertResetTarget("seats-d02", D01, localRoot, { containers: [], volumes: [] }), /not owned/);
+test("reset and down accept only this checkout's own containers and volume, running or stopped", () => {
+  // what_bug_this_catches: ownership inferred from running containers only, so a stopped stack or a
+  // bare volume from another checkout could be reset (review F3).
+  const other = "C:\Worktrees\Seats\rv-wp01-env\Seats-Bts\infra\local";
+  const ownContainer = { name: "seats-d01-postgres-1", project: "seats-d01", workingDir: localRoot, ownerRoot: localRoot };
+  const ownVolume = { name: "seats-d01-pg", project: "seats-d01", ownerRoot: localRoot, createdAt: "2026-10-09T16:50:00Z" };
+  assert.doesNotThrow(() => assertResetTarget("seats-d01", D01, localRoot, { containers: [ownContainer], volumes: [ownVolume] }, null));
+  assert.doesNotThrow(() => assertDownTarget("seats-d01", D01, localRoot, { containers: [ownContainer], volumes: [] }));
+  assert.throws(() => assertResetTarget("seats-int", D01, localRoot, { containers: [], volumes: [] }, null), /not owned/);
+  assert.throws(() => assertResetTarget("seats-d02", D01, localRoot, { containers: [], volumes: [] }, null), /not owned/);
+  // A stopped container keeps its ownership label; another checkout's label refuses both commands.
+  const foreignContainer = { ...ownContainer, workingDir: other, ownerRoot: other };
+  assert.throws(() => assertDownTarget("seats-d01", D01, localRoot, { containers: [foreignContainer], volumes: [] }), /was created from/);
+  assert.throws(() => assertResetTarget("seats-d01", D01, localRoot, { containers: [foreignContainer], volumes: [ownVolume] }, null), /was created from/);
+  // No containers at all: the volume label alone decides.
   assert.throws(
-    () =>
-      assertResetTarget("seats-d01", D01, localRoot, {
-        containers: [{ ...ownContainer, workingDir: "C:\\Worktrees\\Seats\\d02\\Seats-Bts\\infra\\local" }],
-        volumes: [ownVolume],
-      }),
-    /was started from/,
+    () => assertResetTarget("seats-d01", D01, localRoot, { containers: [], volumes: [{ ...ownVolume, ownerRoot: other }] }, null),
+    /was created from/,
   );
   assert.throws(
-    () => assertResetTarget("seats-d01", D01, localRoot, { containers: [], volumes: [{ name: "seats-d01-pg", project: "seats-int" }] }),
+    () => assertResetTarget("seats-d01", D01, localRoot, { containers: [], volumes: [{ ...ownVolume, project: "seats-int" }] }, null),
     /labelled for seats-int/,
   );
+  // An unlabelled volume needs this checkout's adoption record for exactly that volume instance.
+  const bare = { ...ownVolume, ownerRoot: undefined };
+  const unrecorded = { ...ownVolume, ownerRoot: "unrecorded" };
+  const record = { project: "seats-d01", volume: "seats-d01-pg", volumeCreatedAt: ownVolume.createdAt, ownerRoot: localRoot };
+  assert.throws(() => assertResetTarget("seats-d01", D01, localRoot, { containers: [], volumes: [bare] }, null), /no ownership record/);
+  assert.throws(() => assertResetTarget("seats-d01", D01, localRoot, { containers: [], volumes: [unrecorded] }, null), /no ownership record/);
+  assert.doesNotThrow(() => assertResetTarget("seats-d01", D01, localRoot, { containers: [], volumes: [bare] }, record));
+  assert.throws(
+    () => assertResetTarget("seats-d01", D01, localRoot, { containers: [], volumes: [{ ...bare, createdAt: "2026-10-10T09:00:00Z" }] }, record),
+    /no ownership record/,
+  );
+  assert.throws(() => assertResetTarget("seats-d01", D01, localRoot, { containers: [], volumes: [bare] }, { ...record, ownerRoot: other }), /no ownership record/);
+  // Legacy containers without the label fall back to the Compose working directory.
+  assert.doesNotThrow(() => assertDownTarget("seats-d01", D01, localRoot, { containers: [{ ...ownContainer, ownerRoot: undefined }], volumes: [] }));
+  assert.throws(() => assertDownTarget("seats-d01", D01, localRoot, { containers: [{ ...ownContainer, ownerRoot: "unrecorded", workingDir: other }], volumes: [] }), /was created from/);
 });
 
 test("junit counting reads failures and skips from the reporter file", () => {

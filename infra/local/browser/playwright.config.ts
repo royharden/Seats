@@ -8,8 +8,10 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, devices } from "@playwright/test";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// SEATS_STACK is an env-file stem in this checkout (default seats-d01) or a path to an env file.
 const stack = process.env.SEATS_STACK ?? "seats-d01";
-const envText = readFileSync(path.join(here, "..", "environments", `${stack}.env`), "utf8");
+const envFile = /[\\/]|\.env$/.test(stack) ? path.resolve(stack) : path.join(here, "..", "environments", `${stack}.env`);
+const envText = readFileSync(envFile, "utf8");
 const webPort = Number(/^WEB_PORT=(\d+)$/m.exec(envText)?.[1]);
 if (!Number.isInteger(webPort) || [3100, 3101, 3102, 5433, 3300].includes(webPort)) {
   throw new Error(`stack ${stack} has no usable lead web port`);

@@ -140,3 +140,22 @@ test("an intent with no queue stays pending and is reported, never dropped", asy
   const jobs = await ownerQuery<{ n: string }>(db.ownerUrl, "SELECT count(*)::text AS n FROM pgboss.job WHERE name = 'unknown.intent'");
   assert.equal(jobs[0]?.n, "0");
 });
+
+test("pending intents with no queue never starve routable intents (head of line)", async () => {
+  // what_bug_this_catches: unknown intents filling the relay batch so valid ones never move (review F8).
+  for (let index = 0; index < 60; index += 1) {
+    await ownerQuery(
+      db.ownerUrl,
+      `INSERT INTO domain_outbox (tenant_id, outbox_id, command_id, intent, payload, created_at)
+       VALUES ($1, gen_random_uuid(), gen_random_uuid(), 'unknown.intent', '{}', '2026-10-01T00:00:00Z')`,
+      [fixture.tenant_id],
+    );
+  }
+  const committed = await command(fixture.tenant_id, fixture.actor_id, "60000000-0000-4000-8000-0000000000c1", 1, "30000000-0000-4000-8000-0000000000c1");
+  assert.equal(committed.family, "committed");
+  const result = await relayOutbox(workerPool, boss, { limit: 50 });
+  assert.equal(result.handed.length, 1);
+  assert.equal(result.unknownIntents.length, 50);
+  const pendingUnknown = await ownerQuery<{ n: string }>(db.ownerUrl, "SELECT count(*)::text AS n FROM domain_outbox WHERE intent = 'unknown.intent' AND handed_off_at IS NULL");
+  assert.equal(pendingUnknown[0]?.n, "61");
+});

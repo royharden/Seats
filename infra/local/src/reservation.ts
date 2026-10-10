@@ -182,41 +182,89 @@ export function findEnvironment(environments: readonly EnvironmentFile[], name: 
   return env;
 }
 
-// What Docker reports about a project's existing objects, gathered by the caller.
+// What Docker reports about a project's existing objects (running or stopped), gathered by the caller.
 export interface ObservedProject {
-  volumes: { name: string; project: string | undefined }[];
-  containers: { name: string; project: string | undefined; workingDir: string | undefined }[];
+  volumes: { name: string; project: string | undefined; ownerRoot: string | undefined; createdAt: string | undefined }[];
+  containers: { name: string; project: string | undefined; workingDir: string | undefined; ownerRoot: string | undefined }[];
 }
 
-// A reset may touch only this checkout's own lead project: never the integrator, never a project
-// whose containers were started from another checkout, never a volume labelled for another project.
+// Written once by `stack.ts adopt` for a volume created before ownership labels existed (for
+// example the kept seats-d01-pg). Gitignored (*.local.*): it never travels to another checkout.
+export interface OwnerRecord {
+  project: string;
+  volume: string;
+  volumeCreatedAt: string;
+  ownerRoot: string;
+}
+
+export const UNRECORDED_OWNER = "unrecorded";
+
+export function sameRoot(left: string, right: string): boolean {
+  const normalize = (value: string) => path.resolve(value).replace(/[\\/]+$/, "").toLowerCase();
+  return normalize(left) === normalize(right);
+}
+
+function assertContainersOwned(own: Reservation, ownRoot: string, observed: ObservedProject): void {
+  for (const container of observed.containers) {
+    if (container.project !== own.project) {
+      throw new ReservationError(`container ${container.name} belongs to ${container.project ?? "no project"}`);
+    }
+    // Ownership label written at create time; containers from before the label fall back to the
+    // Compose working directory.
+    const root = container.ownerRoot && container.ownerRoot !== UNRECORDED_OWNER ? container.ownerRoot : container.workingDir;
+    if (!root || !sameRoot(root, ownRoot)) {
+      throw new ReservationError(`container ${container.name} was created from ${root ?? "an unknown root"}, not ${ownRoot}`);
+    }
+  }
+}
+
+// `down` stops only this checkout's own containers, running or stopped.
+export function assertDownTarget(requestedProject: string, own: Reservation, ownRoot: string, observed: ObservedProject): void {
+  if (requestedProject !== own.project) {
+    throw new ReservationError(`down of ${requestedProject} is not owned by ${own.project}`);
+  }
+  assertLeadReservation(own);
+  assertContainersOwned(own, ownRoot, observed);
+}
+
+// A reset may touch only this checkout's own lead project: never the integrator, never containers
+// created from another checkout (running or stopped), and never a volume whose ownership label or
+// adoption record names another checkout. An unlabelled volume without this checkout's record is
+// refused.
 export function assertResetTarget(
   requestedProject: string,
   own: Reservation,
   ownRoot: string,
   observed: ObservedProject,
+  record: OwnerRecord | null,
 ): void {
   if (requestedProject !== own.project) {
     throw new ReservationError(`reset of ${requestedProject} is not owned by ${own.project}`);
   }
   assertLeadReservation(own);
-  const normalize = (value: string) => path.resolve(value).toLowerCase();
-  for (const container of observed.containers) {
-    if (container.project !== own.project) {
-      throw new ReservationError(`container ${container.name} belongs to ${container.project ?? "no project"}`);
-    }
-    if (!container.workingDir || normalize(container.workingDir) !== normalize(ownRoot)) {
-      throw new ReservationError(
-        `container ${container.name} was started from ${container.workingDir ?? "an unknown root"}, not ${ownRoot}`,
-      );
-    }
-  }
+  assertContainersOwned(own, ownRoot, observed);
   for (const volume of observed.volumes) {
     if (volume.name !== own.volume) {
       throw new ReservationError(`volume ${volume.name} is not ${own.volume}`);
     }
     if (volume.project !== undefined && volume.project !== own.project) {
       throw new ReservationError(`volume ${volume.name} is labelled for ${volume.project}`);
+    }
+    if (volume.ownerRoot && volume.ownerRoot !== UNRECORDED_OWNER) {
+      if (!sameRoot(volume.ownerRoot, ownRoot)) {
+        throw new ReservationError(`volume ${volume.name} was created from ${volume.ownerRoot}, not ${ownRoot}`);
+      }
+      continue;
+    }
+    const adopted =
+      record !== null &&
+      record.project === own.project &&
+      record.volume === volume.name &&
+      volume.createdAt !== undefined &&
+      record.volumeCreatedAt === volume.createdAt &&
+      sameRoot(record.ownerRoot, ownRoot);
+    if (!adopted) {
+      throw new ReservationError(`volume ${volume.name} has no ownership record for ${ownRoot}; refusing`);
     }
   }
 }
