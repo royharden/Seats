@@ -1,0 +1,20 @@
+{
+  "name": "@seats/api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/bootstrap/main.ts"
+  },
+  "dependencies": {
+    "@seats/commands": "workspace:*",
+    "@seats/db": "workspace:*",
+    "@seats/shared": "workspace:*",
+    "better-auth": "1.7.7",
+    "fastify": "5.12.5",
+    "pg": "8.23.1",
+    "tsx": "4.23.15"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
+  }
+}
