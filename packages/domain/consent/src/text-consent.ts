@@ -333,6 +333,60 @@ async function textStatus(tx: Tx, profile: Profile): Promise<{ status: Recipient
   return { status: "receiving", phone: phone.phone };
 }
 
+// ---------------------------------------------------------------------------------------------
+// Read interface for other packages (INT2 I-D14-read-interface-001). Each runs in the caller's
+// transaction with the foundation context set to the ward; another ward's people are invisible (RLS),
+// so they read as absent. No table is exposed: other packages call these instead of querying WP-02.
+
+export type TextConsentState = ConsentState | "absent";
+
+/** (c) The text consent fact for one person on one number in the context ward. */
+export async function textConsentFor(tx: Tx, personId: string, phone: string): Promise<TextConsentState> {
+  return (await consentFor(tx, personId, phone))?.state ?? "absent";
+}
+
+/**
+ * (c) Whether a text to this person would go out now, and to which number: the same status the
+ * assignment notice plan and the leader roster use ("receiving" only with consent on that number and a
+ * message language). An unknown or other-ward person reads as "consent absent" with no phone.
+ */
+export async function recipientStatus(tx: Tx, personId: string): Promise<{ status: RecipientStatus; phone: string | null }> {
+  const profile = (await loadProfiles(tx, [personId])).get(personId);
+  if (!profile) return { status: "consent absent", phone: null };
+  return textStatus(tx, profile);
+}
+
+export interface UsableContact {
+  phone: string;
+  /** Proven by the person (a sign-in or a reply), not only entered by someone else. */
+  verified: boolean;
+  /** The person signs in with it. False for a texting-only number. */
+  signIn: boolean;
+  /** Another person in this ward has the same live number (a shared phone, BL-004 A4); texts must name whom they are for. */
+  shared: boolean;
+}
+
+/**
+ * (d) The person's live phone in the context ward, or null. Retired (old or recycled), abandoned and
+ * pending numbers never count. A number that is someone else's verified sign-in number is that other
+ * person's, so it is reported as shared and not as this person's sign-in.
+ */
+export async function usableContact(tx: Tx, personId: string): Promise<UsableContact | null> {
+  const found = await textPhone(tx, personId);
+  if (!found) return null;
+  const rows = await tx.query<{ sign_in: boolean; shared: boolean }>(
+    `SELECT c.sign_in,
+            EXISTS (SELECT 1 FROM contact_point o WHERE o.tenant_id = c.tenant_id AND o.kind = 'phone' AND o.value = c.value
+                      AND o.person_id <> c.person_id AND o.state IN ('verified', 'unverified')) AS shared
+     FROM contact_point c
+     WHERE c.tenant_id = ${TENANT} AND c.person_id = $1::uuid AND c.kind = 'phone' AND c.value = $2 AND c.state IN ('verified', 'unverified')
+     ORDER BY (c.state = 'verified') DESC, c.sign_in DESC LIMIT 1`,
+    [personId, found.phone],
+  );
+  const row = rows[0];
+  return { phone: found.phone, verified: found.verified, signIn: row?.sign_in === true && found.verified, shared: row?.shared === true };
+}
+
 /**
  * Who would receive an assignment notice about these riders on `on`, and why anyone would not.
  * Riders 14 or older get their own; adults in a rider's household get the household notice unless they

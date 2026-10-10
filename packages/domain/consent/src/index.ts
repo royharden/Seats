@@ -12,9 +12,12 @@ export {
   recordReplyYes,
   recordStop,
   recordVerbalOk,
+  recipientStatus,
   renderLanguage,
   requestConsentPrompt,
   setHouseholdNotices,
+  textConsentFor,
   textPhone,
+  usableContact,
 } from "./text-consent.ts";
-export type { PlannedRecipient, PromptTrigger, RecipientStatus, TextPhone } from "./text-consent.ts";
+export type { PlannedRecipient, PromptTrigger, RecipientStatus, TextConsentState, TextPhone, UsableContact } from "./text-consent.ts";
