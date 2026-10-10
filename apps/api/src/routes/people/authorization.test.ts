@@ -63,7 +63,7 @@ test("signed-out requests get one neutral 401 everywhere; a forged cookie or a b
 
 test("ruling T2-009 item 4: a missing, malformed, unknown or not-yours ward header gets the same neutral 403", async () => {
   const lia = await member("Lia", "+15550112091");
-  const bodies = [];
+  const bodies: Array<Record<string, unknown>> = [];
   for (const ward of [null, "not-a-uuid", "10000000-0000-4000-8000-0000000000ff", "10000000-0000-4000-8000-000000000002"]) {
     const response = await t.call("GET", "/v1/me", { cookie: lia.session.cookie, ward });
     assert.equal(response.status, 403, String(ward));
