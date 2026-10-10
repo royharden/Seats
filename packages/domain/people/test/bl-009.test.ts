@@ -70,7 +70,7 @@ test("BL-009.A2 the coordinator records the standing arrangement under her name;
   ] as const) {
     assert.equal((await ownerRows(h, `SELECT 1 FROM ${table} WHERE ${column} = $1::uuid`, [hale])).length, 0, `no ${table}`);
   }
-  assert.equal((await ownerRows(h, "SELECT 1 FROM sign_in_challenge WHERE person_id = $1::uuid", [hale])).length, 0, "no code was ever issued");
+  assert.equal((await ownerRows(h, "SELECT 1 FROM person_auth_link WHERE person_id = $1::uuid", [hale])).length, 0, "no sign-in identity is linked to her");
   assert.equal((await ownerRows(h, "SELECT 1 FROM domain_outbox WHERE payload::text LIKE $1", [`%${hale}%`])).length, 0, "nothing texted to her");
   assert.deepEqual(await ownerRows(h, "SELECT capabilities FROM membership WHERE person_id = $1::uuid", [hale]), [{ capabilities: ["member"] }]);
 });

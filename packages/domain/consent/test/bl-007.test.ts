@@ -1,28 +1,24 @@
 /**
  * BL-007 v1 domain contract checks on real PostgreSQL as seats_app under RLS. Fixture: Brother Alvarez
  * (clerk) prepares Priya Anand's entry on Friday 2026-10-09; Priya opens it at 17:30; leader Ivo's seat
- * only edits assignments. Codes go to a mock delivery sink. Fictional data.
+ * only edits assignments. Each person first signs in with the foundation's phone code (a verified-identity
+ * fixture here; ruling decisions.T2-009). Fictional data.
  */
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { FakeVerifySink, NUMBER_TAKEN, completeInvitedJoin, startInvitedJoin, type Issued } from "@seats/auth";
+import { NUMBER_TAKEN, joinFromInvitation } from "@seats/auth";
 import { ASK_COORDINATOR, entryForPreparer, must, prepareEntry } from "@seats/people";
-import { OTHER_WARD, anonymous, asActor, openHarness, ownerRows, seedMember, type Harness } from "@seats/people/test-harness";
+import { OTHER_WARD, anonymous, asActor, identityOf, openHarness, ownerRows, seedMember, signedInIdentity, type Harness } from "@seats/people/test-harness";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
 import { consentRecordFor, giveWebConsent, recordVerbalOk } from "../src/index.ts";
 
 const friday = fixedClock("2026-10-09T16:00:00.000Z");
 const fridayEvening = fixedClock("2026-10-09T21:30:00.000Z");
-const sink = new FakeVerifySink();
 
 let h: Harness;
 let alvarez: AuthorizedContext;
 let ivo: AuthorizedContext;
 let priyaEntry: { entryId: string; personId: string; token: string } = { entryId: "", personId: "", token: "" };
-
-async function deliver(issued: Issued): Promise<void> {
-  if (issued.delivery) await sink.deliver(issued.delivery);
-}
 
 before(async () => {
   h = await openHarness();
@@ -49,12 +45,9 @@ test("BL-007.A1 a prepared entry reads 'entry pending' with its preparer; no acc
 });
 
 test("BL-007.A2 Priya accepts membership and agrees to texts as her own acts; the clerk then reads only 'entry accepted'", async () => {
-  const started = must(await anonymous(h, (tx) => startInvitedJoin(tx, fridayEvening, { token: priyaEntry.token, phone: "+15550107001" })));
-  await deliver(started);
+  const priyaPhone = await signedInIdentity(h, "+15550107001");
   const joined = must(
-    await anonymous(h, (tx) =>
-      completeInvitedJoin(tx, fridayEvening, { token: priyaEntry.token, challengeId: started.challengeId, code: sink.lastCode("+15550107001") ?? "", roles: { rider: true, driver: false }, messageLanguage: "en" }),
-    ),
+    await anonymous(h, (tx) => joinFromInvitation(tx, priyaPhone, fridayEvening, { token: priyaEntry.token, roles: { rider: true, driver: false }, messageLanguage: "en" })),
   );
   assert.equal(joined.personId, priyaEntry.personId, "the person the clerk prepared");
   assert.equal((await ownerRows(h, "SELECT 1 FROM text_consent WHERE person_id = $1::uuid", [joined.personId])).length, 0, "membership and consent are separate acts");
@@ -88,11 +81,8 @@ test("BL-007.A4 a suspected duplicate shows only a flag, never another community
   const view = must(await asActor(h, alvarez, (tx) => entryForPreparer(tx, alvarez, prepared.entryId)));
   assert.equal(JSON.stringify(view).includes(meera.actorId), false, "the flag names nobody");
   // Meera proves who she is the ordinary way: her number already signs in her own account.
-  const started = must(await anonymous(h, (tx) => startInvitedJoin(tx, fridayEvening, { token: prepared.token, phone: "+15550107020" })));
-  await deliver(started);
-  const tried = await anonymous(h, (tx) =>
-    completeInvitedJoin(tx, fridayEvening, { token: prepared.token, challengeId: started.challengeId, code: sink.lastCode("+15550107020") ?? "", roles: { rider: true, driver: false } }),
-  );
+  const meeraSignIn = (await identityOf(h, meera.actorId)) ?? { authUserId: "" };
+  const tried = await anonymous(h, (tx) => joinFromInvitation(tx, meeraSignIn, fridayEvening, { token: prepared.token, roles: { rider: true, driver: false } }));
   assert.equal(tried.ok ? "" : tried.message, NUMBER_TAKEN);
   assert.deepEqual(await ownerRows(h, "SELECT state FROM enrollment_entry WHERE entry_id = $1::uuid", [prepared.entryId]), [{ state: "pending" }]);
   assert.deepEqual(

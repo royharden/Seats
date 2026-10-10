@@ -1,34 +1,38 @@
 /**
- * Regression tests for review RV0137 of slice A (findings F1, F2, F9) and INT2 ruling
- * decisions.T2-005, on real PostgreSQL as seats_app. Each refusal has a control that succeeds.
+ * Regression tests for review RV0137 of slice A (F1, F2, F9), carried onto the integrated foundation:
+ * INT2 ruling decisions.T2-009 item 2 (claim is an explicit link step after sign-in, replacing T2-005's
+ * claim at sign-in). Real PostgreSQL as seats_app. Each refusal has a control that succeeds.
  * Fixture date Thursday 2026-10-08; fictional Riverside and Lakeside wards.
  */
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { addHouseholdPerson, must } from "@seats/people";
-import { OTHER_WARD, anonymous, asActor, openHarness, ownerRows, seedMember, type Harness } from "@seats/people/test-harness";
+import { OTHER_WARD, anonymous, asActor, openHarness, ownerRows, seedMember, signedInIdentity, type Harness } from "@seats/people/test-harness";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
-import { FakeVerifySink, NEUTRAL_SIGN_IN, requestSignInCode, verifySignIn, type Issued } from "../src/index.ts";
+import { NOT_CLAIMABLE, claimRecord, claimableRecords } from "../src/index.ts";
 
 const clock = fixedClock("2026-10-08T15:00:00.000Z");
 const THURSDAY = "2026-10-08";
-const sink = new FakeVerifySink();
 
 let h: Harness;
 let parent: AuthorizedContext;
 let lakeside: AuthorizedContext;
-
-async function ask(value: string): Promise<Issued> {
-  const issued = await anonymous(h, (tx) => requestSignInCode(tx, clock, { kind: "phone", value }));
-  if (issued.delivery) await sink.deliver(issued.delivery);
-  return issued;
-}
 
 async function addRecord(name: string, birthDate: string | null, phone: string): Promise<string> {
   return must(
     await asActor(h, parent, (tx) => addHouseholdPerson(tx, parent, clock, { givenName: name, birthDate, sex: "female", carSeatNeed: "none", phone }, THURSDAY)),
   ).personId;
 }
+
+async function tryClaim(personId: string, phone: string) {
+  const identity = await signedInIdentity(h, phone);
+  const offered = await anonymous(h, (tx) => claimableRecords(tx, identity, clock));
+  const claimed = await anonymous(h, (tx) => claimRecord(tx, identity, clock, { tenantId: parent.tenantId, personId }));
+  return { offered, claimed };
+}
+
+const stateOf = async (personId: string) => ownerRows<{ account_state: string }>(h, "SELECT account_state FROM people_profile WHERE person_id = $1::uuid", [personId]);
+const linksOf = async (personId: string) => ownerRows(h, "SELECT 1 FROM person_auth_link WHERE person_id = $1::uuid", [personId]);
 
 before(async () => {
   h = await openHarness();
@@ -40,7 +44,7 @@ after(async () => {
   await h.close();
 });
 
-test("F1 / T2-005 condition 1: a record under 18 (12, 13 or 15) is never claimed and gets no code at sign-in", async () => {
+test("F1 / T2-009 adult condition: a record under 18 (12, 13 or 15) is never claimed, even signed in with its number", async () => {
   for (const [name, born, phone] of [
     ["Twelve", "2014-03-03", "+15550199012"],
     ["Thirteen", "2013-01-01", "+15550199013"],
@@ -51,29 +55,26 @@ test("F1 / T2-005 condition 1: a record under 18 (12, 13 or 15) is never claimed
     assert.deepEqual(stored, [{ sign_in: false }], `${name}: the number is kept for texts only`);
     // Even data that marked the number as a sign-in number cannot make a minor claimable.
     await ownerRows(h, "UPDATE contact_point SET sign_in = true WHERE person_id = $1::uuid", [id]);
-    const asked = await ask(phone);
-    assert.equal(asked.message, NEUTRAL_SIGN_IN);
-    assert.equal(sink.to(phone).length, 0, `${name}: no code sent`);
-    const tried = await anonymous(h, (tx) => verifySignIn(tx, clock, { challengeId: asked.challengeId, code: "000000" }));
-    assert.equal(tried.ok, false);
-    const state = await ownerRows<{ account_state: string }>(h, "SELECT account_state FROM people_profile WHERE person_id = $1::uuid", [id]);
-    assert.deepEqual(state, [{ account_state: "record" }]);
+    const { offered, claimed } = await tryClaim(id, phone);
+    assert.deepEqual(offered, []);
+    assert.equal(claimed.ok ? "" : claimed.message, NOT_CLAIMABLE, name);
+    assert.deepEqual(await stateOf(id), [{ account_state: "record" }]);
+    assert.equal((await linksOf(id)).length, 0);
     assert.equal((await ownerRows(h, "SELECT 1 FROM membership WHERE person_id = $1::uuid", [id])).length, 0);
   }
 });
 
-test("F1 / T2-005 control: an adult record entered by a household member is claimable", async () => {
+test("F1 / T2-009 control: an adult record entered by a household member is claimed, with no membership and no consent", async () => {
   const id = await addRecord("Grown", "1990-02-02", "+15550199020");
-  const asked = await ask("+15550199020");
-  assert.equal(sink.to("+15550199020").length, 1);
-  const claimed = must(await anonymous(h, (tx) => verifySignIn(tx, clock, { challengeId: asked.challengeId, code: sink.lastCode("+15550199020") ?? "" })));
-  assert.equal(claimed.personId, id);
-  assert.equal(claimed.sessionToken, null, "condition 3: no membership is created, so no session");
-  assert.equal((await ownerRows(h, "SELECT 1 FROM membership WHERE person_id = $1::uuid", [id])).length, 0);
-  assert.equal((await ownerRows(h, "SELECT 1 FROM text_consent WHERE person_id = $1::uuid", [id])).length, 0, "condition 4: no consent");
+  const { offered, claimed } = await tryClaim(id, "+15550199020");
+  assert.deepEqual(offered, [{ tenantId: parent.tenantId, personId: id }]);
+  assert.deepEqual(must(claimed), { tenantId: parent.tenantId, personId: id, member: false });
+  assert.equal((await linksOf(id)).length, 1);
+  assert.equal((await ownerRows(h, "SELECT 1 FROM membership WHERE person_id = $1::uuid", [id])).length, 0, "no membership is created");
+  assert.equal((await ownerRows(h, "SELECT 1 FROM text_consent WHERE person_id = $1::uuid", [id])).length, 0, "no consent");
 });
 
-test("F1 / T2-005 condition 2: no birth date, an adder outside the household, a recycled number or a texting-only number all block the claim", async () => {
+test("F1 / T2-009 other conditions: no birth date, an adder outside the household, a recycled number, a texting-only number or another phone all block the claim", async () => {
   const undated = await addRecord("Undated", null, "+15550199030");
   await ownerRows(h, "UPDATE contact_point SET sign_in = true WHERE person_id = $1::uuid", [undated]);
   const outsider = await seedMember(h, { givenName: "Olga", birthDate: "1970-01-01", sex: "female" });
@@ -93,56 +94,77 @@ test("F1 / T2-005 condition 2: no birth date, an adder outside the household, a 
      VALUES ($1::uuid, gen_random_uuid(), $2::uuid, 'phone', '+15550199033', 'verified', false, $2::uuid, '2026-09-01T00:00:00Z', '2026-09-01T00:00:00Z')`,
     [parent.tenantId, outsider.actorId],
   );
+  const otherPhone = await addRecord("Elsewhere", "1994-01-01", "+15550199034");
   for (const [id, phone] of [
     [undated, "+15550199030"],
     [strangerAdded, "+15550199031"],
     [recycled, "+15550199032"],
     [shared, "+15550199033"],
+    [otherPhone, "+15550199035"],
   ] as const) {
-    const asked = await ask(phone);
-    assert.equal(asked.message, NEUTRAL_SIGN_IN);
-    assert.equal(sink.to(phone).length, 0, phone);
-    assert.deepEqual(await ownerRows(h, "SELECT account_state FROM people_profile WHERE person_id = $1::uuid", [id]), [{ account_state: "record" }]);
+    const { offered, claimed } = await tryClaim(id, phone);
+    assert.deepEqual(offered, [], phone);
+    assert.equal(claimed.ok ? "" : claimed.message, NOT_CLAIMABLE, phone);
+    assert.deepEqual(await stateOf(id), [{ account_state: "record" }]);
+    assert.equal((await linksOf(id)).length, 0, phone);
   }
 });
 
-test("F1 / T2-005 condition 3: a claimed person who already holds a membership signs in with it, unchanged", async () => {
-  const id = await addRecord("Member", "1988-08-08", "+15550199040");
-  await ownerRows(h, "INSERT INTO membership (tenant_id, person_id, capabilities) VALUES ($1::uuid, $2::uuid, ARRAY['member'])", [parent.tenantId, id]);
-  const asked = await ask("+15550199040");
-  const signedIn = must(await anonymous(h, (tx) => verifySignIn(tx, clock, { challengeId: asked.challengeId, code: sink.lastCode("+15550199040") ?? "" })));
-  assert.ok(signedIn.sessionToken);
-  assert.deepEqual(await ownerRows(h, "SELECT capabilities FROM membership WHERE person_id = $1::uuid", [id]), [{ capabilities: ["member"] }]);
+test("T2-009: an unverified phone claims nothing; an identity already linked claims no second person", async () => {
+  const id = await addRecord("Pending", "1989-09-09", "+15550199050");
+  const identity = await signedInIdentity(h, "+15550199050");
+  await ownerRows(h, "UPDATE identity_user SET phone_number_verified = false WHERE id = $1::uuid", [identity.authUserId]);
+  const unverified = await anonymous(h, (tx) => claimRecord(tx, identity, clock, { tenantId: parent.tenantId, personId: id }));
+  assert.equal(unverified.ok, false);
+  await ownerRows(h, "UPDATE identity_user SET phone_number_verified = true WHERE id = $1::uuid", [identity.authUserId]);
+  must(await anonymous(h, (tx) => claimRecord(tx, identity, clock, { tenantId: parent.tenantId, personId: id })));
+  const second = await addRecord("Second", "1989-10-10", "+15550199050");
+  // Isolate the identity half: the first person's number is made unverified again, so only the
+  // existing link can refuse.
+  await ownerRows(h, "UPDATE contact_point SET state = 'unverified' WHERE person_id = $1::uuid", [id]);
+  const again = await anonymous(h, (tx) => claimRecord(tx, identity, clock, { tenantId: parent.tenantId, personId: second }));
+  assert.equal(again.ok ? "" : again.message, NOT_CLAIMABLE, "one identity, one person");
+  assert.equal((await linksOf(second)).length, 0);
 });
 
-test("F2: seats_app cannot write membership, sessions or people directly, from any ward", async () => {
+test("T2-009: a claim named in another ward's context finds nothing", async () => {
+  const id = await addRecord("Wardbound", "1987-07-07", "+15550199060");
+  const identity = await signedInIdentity(h, "+15550199060");
+  const wrongWard = await anonymous(h, (tx) => claimRecord(tx, identity, clock, { tenantId: OTHER_WARD, personId: id }));
+  assert.equal(wrongWard.ok ? "" : wrongWard.message, NOT_CLAIMABLE);
+  assert.equal((await linksOf(id)).length, 0);
+  must(await anonymous(h, (tx) => claimRecord(tx, identity, clock, { tenantId: parent.tenantId, personId: id })));
+});
+
+test("F2: seats_app cannot write membership, people or identity links directly, from any ward", async () => {
   for (const sql of [
     ["UPDATE membership SET capabilities = ARRAY['member','bishop'] WHERE person_id = $1::uuid", [parent.actorId]],
     ["INSERT INTO membership (tenant_id, person_id, capabilities) VALUES ($1::uuid, $2::uuid, ARRAY['super-leader'])", [parent.tenantId, lakeside.actorId]],
-    ["INSERT INTO auth_session (session_id, person_id, tenant_id, token_hash, expires_at) VALUES (gen_random_uuid(), $1::uuid, $2::uuid, 'x', now())", [parent.actorId, parent.tenantId]],
-    ["DELETE FROM auth_session WHERE person_id = $1::uuid", [parent.actorId]],
     ["INSERT INTO person (person_id, display_name, created_at) VALUES (gen_random_uuid(), $1, now())", ["Forged"]],
+    ["INSERT INTO person_auth_link (person_id, auth_user_id, linked_at) SELECT $1::uuid, id, now() FROM identity_user LIMIT 1", [parent.actorId]],
+    ["SELECT * FROM person_auth_link", []],
   ] as const) {
     await assert.rejects(asActor(h, lakeside, (tx) => tx.query(sql[0], [...sql[1]])), /permission denied/, sql[0]);
   }
   const capabilities = await ownerRows(h, "SELECT capabilities FROM membership WHERE person_id = $1::uuid", [parent.actorId]);
   assert.deepEqual(capabilities, [{ capabilities: ["member"] }]);
   const control = await asActor(h, parent, (tx) => tx.query<{ capabilities: string[] }>("SELECT capabilities FROM membership WHERE person_id = $1::uuid", [parent.actorId]));
-  assert.equal(control.length, 1, "control: reading membership is still allowed");
+  assert.equal(control.length, 1, "control: reading one's own ward's membership is still allowed");
 });
 
-test("F2: the membership function grants nothing without a verified basis", async () => {
-  const granted = await asActor(h, lakeside, (tx) =>
-    tx.query<{ granted: boolean }>("SELECT seats_people_grant_membership($1::uuid, 'invitation', gen_random_uuid()) AS granted", [lakeside.actorId]),
-  );
-  assert.deepEqual(granted, [{ granted: false }]);
-  const other = await asActor(h, lakeside, (tx) =>
-    tx.query<{ granted: boolean }>("SELECT seats_people_grant_membership($1::uuid, 'sign-in', gen_random_uuid()) AS granted", [lakeside.actorId]),
-  );
-  assert.deepEqual(other, [{ granted: false }]);
+test("F2: the membership function grants nothing without a verified basis, and claiming is never a basis", async () => {
+  for (const basis of ["invitation", "sign-in", "household-entered"]) {
+    const granted = await asActor(h, lakeside, (tx) =>
+      tx.query<{ granted: boolean }>("SELECT seats_people_grant_membership($1::uuid, $2, gen_random_uuid()) AS granted", [lakeside.actorId, basis]),
+    );
+    assert.deepEqual(granted, [{ granted: false }], basis);
+  }
 });
 
 test("F9: there is no free-standing sign-in ownership lookup for seats_app", async () => {
-  await assert.rejects(anonymous(h, (tx) => tx.query("SELECT * FROM seats_auth_sign_in_owner('phone', '+15550199001')")), /does not exist/);
-  await assert.rejects(anonymous(h, (tx) => tx.query("SELECT * FROM seats_auth_claimable('phone', '+15550199001', '2026-10-08')")), /permission denied/);
+  for (const name of ["seats_auth_sign_in_owner", "seats_auth_claimable", "seats_auth_issue_sign_in"]) {
+    await assert.rejects(anonymous(h, (tx) => tx.query(`SELECT * FROM ${name}('phone', '+15550199001')`)), /does not exist/, name);
+  }
+  const stranger = await signedInIdentity(h, "+15550199070");
+  assert.deepEqual(await anonymous(h, (tx) => claimableRecords(tx, stranger, clock)), [], "the claim list is keyed to the caller's own verified phone");
 });

@@ -55,8 +55,8 @@ test("another ward cannot write into Riverside rows", async () => {
   assert.equal((await asActor(h, dana, (tx) => loadProfile(tx, ella)))?.givenName, "Ella");
 });
 
-test("without a tenant context seats_app sees no profiles and cannot read code challenges at all", async () => {
+test("without a tenant context seats_app sees no profiles and cannot read identity links at all", async () => {
   const rows = await anonymous(h, (tx) => tx.query("SELECT person_id FROM people_profile"));
   assert.equal(rows.length, 0);
-  await assert.rejects(anonymous(h, (tx) => tx.query("SELECT * FROM sign_in_challenge")), /permission denied/);
+  await assert.rejects(anonymous(h, (tx) => tx.query("SELECT * FROM person_auth_link")), /permission denied/);
 });

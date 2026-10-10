@@ -7,7 +7,7 @@
 --
 -- Every tenant-owned table has tenant_id, composite keys and FORCE ROW LEVEL SECURITY
 -- on the foundation's seats.tenant_id setting. The only cross-tenant reads are the
--- two SECURITY DEFINER sign-in functions at the end, which return a person id and nothing else.
+-- SECURITY DEFINER claim, number-owner, invitation and join functions at the end, which return ids only.
 
 -- People facts inside one community. person (foundation) stays the global identity.
 CREATE TABLE people_profile (
@@ -320,8 +320,8 @@ END
 $body$;
 GRANT DELETE ON spoken_language TO seats_app;
 
--- The foundation tables person, membership and auth_session have no RLS, so seats_app gets no write
--- grant on them (review F2). WP-02 writes them only through the SECURITY DEFINER functions below,
+-- seats_app gets no write grant on the foundation tables person and membership (review F2; both are
+-- under forced RLS since migration 0003). WP-02 writes them only through the SECURITY DEFINER functions below,
 -- each of which checks its own narrow precondition and never upgrades capabilities.
 
 -- A new global person with a server-generated id, only inside a tenant context.
@@ -409,290 +409,189 @@ REVOKE ALL ON FUNCTION seats_people_grant_membership(uuid, text, uuid) FROM PUBL
 GRANT EXECUTE ON FUNCTION seats_people_new_person(text, timestamptz) TO seats_app;
 GRANT EXECUTE ON FUNCTION seats_people_grant_membership(uuid, text, uuid) TO seats_app;
 
--- One-time code challenges, outside any tenant. seats_app has no grant on this table and
--- RLS has no policy for it: it is reached only through the SECURITY DEFINER functions below,
--- which never tell the caller whether a value belongs to an account.
--- PLACEHOLDER seats-d02-verify-adapter: stands in for the Better Auth / Twilio Verify adapter.
--- Note for D13: these functions rely on an owner that bypasses RLS (superuser locally).
-CREATE TABLE sign_in_challenge (
-  challenge_id uuid PRIMARY KEY,
-  purpose text NOT NULL CHECK (purpose IN ('sign-in', 'sign-up', 'number-change')),
-  kind text NOT NULL CHECK (kind IN ('phone', 'email')),
-  value text NOT NULL,
-  tenant_id uuid,
-  person_id uuid,
-  contact_id uuid,
-  code_hash text NOT NULL,
-  created_at timestamptz NOT NULL,
-  expires_at timestamptz NOT NULL,
-  consumed_at timestamptz,
-  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0)
-);
-CREATE INDEX sign_in_challenge_by_value ON sign_in_challenge (kind, value, created_at);
-ALTER TABLE sign_in_challenge ENABLE ROW LEVEL SECURITY;
-ALTER TABLE sign_in_challenge FORCE ROW LEVEL SECURITY;
+-- Signing in belongs to the foundation (Better Auth, phone one-time codes; INT2 ruling decisions.T2-009
+-- item 1). A signed-in identity holds no ward authority until person_auth_link joins it to a person, and
+-- seats_app has no grant on that table (migration 0003). WP-02 writes it only through the function below.
+-- Note for D13: like the two functions above, these rely on an owner that bypasses RLS (superuser locally);
+-- person and membership are now under forced RLS.
 
--- An unclaimed record that sign-in by code may claim, under INT2 ruling decisions.T2-005: the person
--- is 18 or older on p_today with a birth date on record; the record is unclaimed; the number is on
--- the record as entered by someone who is a current member of the record's household; and the value
--- is neither retired from anyone (recycled, BL-004 A3) nor verified for anyone (an account, or a
--- shared texting-only number, BL-004 A4). Minors are activated only by guardian invitation (BL-003).
-CREATE FUNCTION seats_auth_claimable(p_kind text, p_value text, p_today date)
-RETURNS TABLE (tenant_id uuid, person_id uuid, contact_id uuid)
+-- Claiming a record: an explicit "this is me" step after sign-in (ruling T2-009 item 2, replacing T2-005's
+-- claim at sign-in). Links the identity to the person only when every condition holds:
+--  * the identity's phone is verified by the foundation and equals the number on the person's record that
+--    the basis names;
+--  * the person is 18 or older on p_today, with a birth date on record (a teen-activation invitation:
+--    14 to 17, BL-003);
+--  * the person is unclaimed and has no link, and the identity is linked to nobody;
+--  * the number is neither retired from anyone (recycled, BL-004 A3) nor verified for someone else (an
+--    account or a shared texting-only number, BL-004 A4);
+--  * one basis: (a) 'invitation': an open invitation in this ward naming the person, directly or through
+--    its pending entry, with the number pending on the record; or 'join-request': an approved join
+--    request bound to the person, for that number; (b) 'household-entered' (BL-002 A1): a current member
+--    of the person's household entered the number on the record.
+-- The ward is the transaction's context. Returns the matched contact, or NULL. It never creates or
+-- upgrades a membership and never creates consent.
+CREATE FUNCTION seats_people_link_identity(p_auth_user uuid, p_person uuid, p_basis text, p_ref uuid, p_today date, p_now timestamptz)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $body$
+DECLARE
+  v_tenant uuid := NULLIF(current_setting('seats.tenant_id', true), '')::uuid;
+  v_phone text;
+  v_birth date;
+  v_state text;
+  v_age integer;
+  v_teen boolean := false;
+  v_contact uuid;
+BEGIN
+  IF v_tenant IS NULL THEN
+    RETURN NULL;
+  END IF;
+  SELECT u.phone_number INTO v_phone FROM identity_user u WHERE u.id = p_auth_user AND u.phone_number_verified;
+  IF v_phone IS NULL THEN
+    RETURN NULL;
+  END IF;
+  SELECT p.birth_date, p.account_state INTO v_birth, v_state
+  FROM people_profile p WHERE p.tenant_id = v_tenant AND p.person_id = p_person FOR UPDATE;
+  IF NOT FOUND OR v_state <> 'record' OR v_birth IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF EXISTS (SELECT 1 FROM person_auth_link l WHERE l.person_id = p_person OR l.auth_user_id = p_auth_user) THEN
+    RETURN NULL;
+  END IF;
+  IF EXISTS (SELECT 1 FROM contact_point o WHERE o.kind = 'phone' AND o.value = v_phone
+               AND (o.state = 'retired' OR (o.state = 'verified' AND o.person_id <> p_person))) THEN
+    RETURN NULL;
+  END IF;
+  IF p_basis = 'invitation' THEN
+    SELECT i.purpose = 'teen-activation' INTO v_teen FROM invitation i
+    WHERE i.tenant_id = v_tenant AND i.invitation_id = p_ref AND i.state = 'open' AND i.expires_at > p_now
+      AND (i.subject_person_id = p_person
+           OR EXISTS (SELECT 1 FROM enrollment_entry e WHERE e.tenant_id = v_tenant AND e.invitation_id = p_ref
+                        AND e.subject_person_id = p_person AND e.state = 'pending'));
+    IF NOT FOUND THEN
+      RETURN NULL;
+    END IF;
+    SELECT c.contact_id INTO v_contact FROM contact_point c
+    WHERE c.tenant_id = v_tenant AND c.person_id = p_person AND c.kind = 'phone' AND c.value = v_phone AND c.state = 'pending';
+  ELSIF p_basis = 'join-request' THEN
+    SELECT c.contact_id INTO v_contact FROM contact_point c
+    JOIN join_request r ON r.tenant_id = c.tenant_id AND r.person_id = c.person_id AND r.phone = c.value
+    WHERE c.tenant_id = v_tenant AND c.person_id = p_person AND c.kind = 'phone' AND c.value = v_phone AND c.state = 'pending'
+      AND r.request_id = p_ref AND r.state = 'approved';
+  ELSIF p_basis = 'household-entered' THEN
+    SELECT c.contact_id INTO v_contact FROM contact_point c
+    JOIN household_member subject_home ON subject_home.tenant_id = c.tenant_id
+      AND subject_home.person_id = c.person_id AND subject_home.left_on IS NULL
+    JOIN household_member adder_home ON adder_home.tenant_id = c.tenant_id
+      AND adder_home.household_id = subject_home.household_id AND adder_home.person_id = c.added_by
+      AND adder_home.left_on IS NULL AND adder_home.person_id <> c.person_id
+    WHERE c.tenant_id = v_tenant AND c.person_id = p_person AND c.kind = 'phone' AND c.value = v_phone
+      AND c.state = 'unverified' AND c.sign_in
+    LIMIT 1;
+  END IF;
+  IF v_contact IS NULL THEN
+    RETURN NULL;
+  END IF;
+  v_age := extract(year FROM age(p_today, v_birth))::integer;
+  IF (v_teen AND (v_age < 14 OR v_age > 17)) OR (NOT v_teen AND v_age < 18) THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO person_auth_link (person_id, auth_user_id, linked_at) VALUES (p_person, p_auth_user, p_now);
+  RETURN v_contact;
+END;
+$body$;
+REVOKE ALL ON FUNCTION seats_people_link_identity(uuid, uuid, text, uuid, date, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION seats_people_link_identity(uuid, uuid, text, uuid, date, timestamptz) TO seats_app;
+
+-- The records an identity may claim on basis (b), for the "this is me" screen: unclaimed adult records,
+-- in any ward, whose number a current household member entered and which equals the identity's verified
+-- phone. Returns ward and person ids only; seats_people_link_identity repeats every check.
+CREATE FUNCTION seats_people_claimable(p_auth_user uuid, p_today date)
+RETURNS TABLE (tenant_id uuid, person_id uuid)
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $body$
-  SELECT c.tenant_id, c.person_id, c.contact_id
-  FROM contact_point c
+  SELECT c.tenant_id, c.person_id
+  FROM identity_user u
+  JOIN contact_point c ON c.kind = 'phone' AND c.value = u.phone_number AND c.state = 'unverified' AND c.sign_in
   JOIN people_profile p ON p.tenant_id = c.tenant_id AND p.person_id = c.person_id
   JOIN household_member subject_home ON subject_home.tenant_id = c.tenant_id
     AND subject_home.person_id = c.person_id AND subject_home.left_on IS NULL
   JOIN household_member adder_home ON adder_home.tenant_id = c.tenant_id
     AND adder_home.household_id = subject_home.household_id AND adder_home.person_id = c.added_by
     AND adder_home.left_on IS NULL AND adder_home.person_id <> c.person_id
-  WHERE c.kind = p_kind AND c.value = p_value AND c.state = 'unverified' AND c.sign_in
+  WHERE u.id = p_auth_user AND u.phone_number_verified
     AND p.account_state = 'record' AND p.birth_date IS NOT NULL
     AND p.birth_date <= (p_today - interval '18 years')::date
-    AND NOT EXISTS (
-      SELECT 1 FROM contact_point other
-      WHERE other.kind = p_kind AND other.value = p_value AND other.state IN ('retired', 'verified')
-    )
+    AND NOT EXISTS (SELECT 1 FROM person_auth_link l WHERE l.person_id = c.person_id OR l.auth_user_id = p_auth_user)
+    AND NOT EXISTS (SELECT 1 FROM contact_point o WHERE o.kind = 'phone' AND o.value = u.phone_number
+                      AND (o.state = 'retired' OR (o.state = 'verified' AND o.person_id <> c.person_id)))
 $body$;
+REVOKE ALL ON FUNCTION seats_people_claimable(uuid, date) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION seats_people_claimable(uuid, date) TO seats_app;
 
--- Issue a sign-in challenge. deliver = false means no code may be sent; the caller still gives
--- the same neutral reply. A verified sign-in value opens its owner; otherwise exactly one claimable
--- record (seats_auth_claimable) may be claimed. Retired, pending and abandoned values never match.
--- More than p_limit challenges for one value inside p_window deliver nothing.
-CREATE FUNCTION seats_auth_issue_sign_in(
-  p_challenge uuid, p_kind text, p_value text, p_code_hash text,
-  p_now timestamptz, p_ttl interval, p_limit integer, p_window interval, p_today date
-) RETURNS boolean
-LANGUAGE plpgsql
+-- Number change (ruling T2-009 item 3, BL-004 A1): the foundation verifies the new number on the
+-- session's own identity; this returns that verified phone only when the identity is linked to the
+-- transaction's own person. Anyone else's identity gives NULL.
+CREATE FUNCTION seats_people_session_phone(p_auth_user uuid)
+RETURNS text
+LANGUAGE sql
+STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $body$
-DECLARE
-  v_tenant uuid;
-  v_person uuid;
-  v_contact uuid;
-  v_count integer;
-  v_recent integer;
-BEGIN
-  SELECT count(*) INTO v_recent FROM sign_in_challenge
-  WHERE kind = p_kind AND value = p_value AND created_at > p_now - p_window;
-  SELECT c.tenant_id, c.person_id, c.contact_id INTO v_tenant, v_person, v_contact
-  FROM contact_point c
-  WHERE c.kind = p_kind AND c.value = p_value AND c.state = 'verified' AND c.sign_in;
-  IF v_person IS NULL THEN
-    SELECT count(*) INTO v_count FROM seats_auth_claimable(p_kind, p_value, p_today);
-    IF v_count = 1 THEN
-      SELECT x.tenant_id, x.person_id, x.contact_id INTO v_tenant, v_person, v_contact
-      FROM seats_auth_claimable(p_kind, p_value, p_today) x;
-    END IF;
-  END IF;
-  IF v_recent >= p_limit THEN
-    v_person := NULL;
-  END IF;
-  INSERT INTO sign_in_challenge
-    (challenge_id, purpose, kind, value, tenant_id, person_id, contact_id, code_hash, created_at, expires_at)
-  VALUES
-    (p_challenge, 'sign-in', p_kind, p_value, v_tenant, v_person, v_contact, p_code_hash, p_now, p_now + p_ttl);
-  RETURN v_person IS NOT NULL;
-END;
+  SELECT u.phone_number FROM identity_user u
+  JOIN person_auth_link l ON l.auth_user_id = u.id AND l.revoked_at IS NULL
+  WHERE u.id = p_auth_user AND u.phone_number_verified
+    AND l.person_id = NULLIF(current_setting('seats.actor_id', true), '')::uuid
 $body$;
+REVOKE ALL ON FUNCTION seats_people_session_phone(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION seats_people_session_phone(uuid) TO seats_app;
 
--- Issue a challenge bound to a known tenant and person: a signed-in number change, or a sign-up
--- started from an invitation or join code. The value's current owner is not consulted here;
--- verification decides what the proven value may become. Review F11: the ward and person must be the
--- transaction's own context (set by the caller from its authenticated or link-derived result), and
--- the contact must be that person's pending number; a caller-chosen ward or person is refused.
-CREATE FUNCTION seats_auth_issue_bound(
-  p_challenge uuid, p_purpose text, p_kind text, p_value text, p_tenant uuid, p_person uuid,
-  p_contact uuid, p_code_hash text, p_now timestamptz, p_ttl interval, p_limit integer, p_window interval
-) RETURNS boolean
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $body$
-DECLARE
-  v_recent integer;
-BEGIN
-  IF p_purpose NOT IN ('sign-up', 'number-change') THEN
-    RAISE EXCEPTION 'unsupported bound purpose %', p_purpose;
-  END IF;
-  IF p_tenant IS DISTINCT FROM NULLIF(current_setting('seats.tenant_id', true), '')::uuid
-     OR p_person IS DISTINCT FROM NULLIF(current_setting('seats.actor_id', true), '')::uuid THEN
-    RAISE EXCEPTION 'challenge ward or person does not match the transaction context';
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM contact_point c
-    WHERE c.tenant_id = p_tenant AND c.contact_id = p_contact AND c.person_id = p_person
-      AND c.kind = p_kind AND c.value = p_value AND c.state = 'pending'
-  ) THEN
-    RAISE EXCEPTION 'challenge contact is not this person''s pending number';
-  END IF;
-  SELECT count(*) INTO v_recent FROM sign_in_challenge
-  WHERE kind = p_kind AND value = p_value AND created_at > p_now - p_window;
-  INSERT INTO sign_in_challenge
-    (challenge_id, purpose, kind, value, tenant_id, person_id, contact_id, code_hash, created_at, expires_at)
-  VALUES
-    (p_challenge, p_purpose, p_kind, p_value, p_tenant, p_person, p_contact, p_code_hash, p_now, p_now + p_ttl);
-  RETURN v_recent < p_limit;
-END;
-$body$;
-
--- Check a code. Consumes the challenge on success; counts every attempt; at most five attempts.
--- A challenge that opened nobody never succeeds.
-CREATE FUNCTION seats_auth_verify(p_challenge uuid, p_code_hash text, p_now timestamptz)
-RETURNS TABLE (purpose text, kind text, value text, tenant_id uuid, person_id uuid, contact_id uuid, value_taken boolean)
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $body$
-DECLARE
-  v sign_in_challenge%ROWTYPE;
-BEGIN
-  SELECT * INTO v FROM sign_in_challenge c WHERE c.challenge_id = p_challenge FOR UPDATE;
-  IF NOT FOUND THEN
-    RETURN;
-  END IF;
-  UPDATE sign_in_challenge c SET attempts = c.attempts + 1 WHERE c.challenge_id = p_challenge;
-  IF v.consumed_at IS NOT NULL OR v.expires_at <= p_now OR v.attempts >= 5
-     OR v.person_id IS NULL OR v.code_hash <> p_code_hash THEN
-    RETURN;
-  END IF;
-  UPDATE sign_in_challenge c SET consumed_at = p_now WHERE c.challenge_id = p_challenge;
-  -- Only whether the proven value already signs in someone else; never who (review F9, F11).
-  RETURN QUERY SELECT v.purpose, v.kind, v.value, v.tenant_id, v.person_id, v.contact_id,
-    EXISTS (SELECT 1 FROM contact_point owner_contact
-            WHERE owner_contact.kind = v.kind AND owner_contact.value = v.value
-              AND owner_contact.state = 'verified' AND owner_contact.sign_in
-              AND owner_contact.person_id <> v.person_id);
-END;
-$body$;
-
--- BL-007 A4: when someone joining from a prepared entry proves a number that already signs in an
--- account in the same ward, record a link candidate for both sides. The owner's identity never leaves
--- the database; nothing is merged. Requires the just-consumed sign-up challenge for the context person.
-CREATE FUNCTION seats_people_note_number_owner(p_challenge uuid, p_now timestamptz)
+-- BL-007 A4: someone joining from a prepared entry signs in with a number that already belongs to an
+-- account. When that account is a claimed member of this ward, record a link candidate for both sides.
+-- The owner's identity never leaves the database; nothing is merged. The record must be the subject of a
+-- pending prepared entry in the transaction's ward.
+CREATE FUNCTION seats_people_note_number_owner(p_auth_user uuid, p_record uuid, p_now timestamptz)
 RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $body$
 DECLARE
-  v sign_in_challenge%ROWTYPE;
+  v_tenant uuid := NULLIF(current_setting('seats.tenant_id', true), '')::uuid;
   v_owner uuid;
   v_link uuid := gen_random_uuid();
 BEGIN
-  SELECT * INTO v FROM sign_in_challenge c WHERE c.challenge_id = p_challenge;
-  IF NOT FOUND OR v.purpose <> 'sign-up' OR v.consumed_at IS NULL OR v.consumed_at < p_now - interval '5 minutes'
-     OR v.tenant_id IS DISTINCT FROM NULLIF(current_setting('seats.tenant_id', true), '')::uuid
-     OR v.person_id IS DISTINCT FROM NULLIF(current_setting('seats.actor_id', true), '')::uuid THEN
+  IF v_tenant IS NULL OR NOT EXISTS (
+    SELECT 1 FROM enrollment_entry e JOIN invitation i ON i.tenant_id = e.tenant_id AND i.invitation_id = e.invitation_id
+    WHERE e.tenant_id = v_tenant AND e.subject_person_id = p_record AND e.state = 'pending' AND i.purpose = 'prepared-entry'
+  ) THEN
     RETURN false;
   END IF;
-  SELECT o.person_id INTO v_owner FROM contact_point o
-  JOIN people_profile p ON p.tenant_id = o.tenant_id AND p.person_id = o.person_id AND p.account_state = 'claimed'
-  WHERE o.tenant_id = v.tenant_id AND o.kind = v.kind AND o.value = v.value AND o.state = 'verified' AND o.sign_in
-    AND o.person_id <> v.person_id;
+  SELECT l.person_id INTO v_owner FROM person_auth_link l
+  JOIN membership m ON m.tenant_id = v_tenant AND m.person_id = l.person_id
+  JOIN people_profile p ON p.tenant_id = v_tenant AND p.person_id = l.person_id AND p.account_state = 'claimed'
+  WHERE l.auth_user_id = p_auth_user AND l.revoked_at IS NULL AND l.person_id <> p_record;
   IF v_owner IS NULL THEN
     RETURN false;
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM identity_link l WHERE l.tenant_id = v.tenant_id AND l.record_person_id = v.person_id
+  IF NOT EXISTS (SELECT 1 FROM identity_link l WHERE l.tenant_id = v_tenant AND l.record_person_id = p_record
                    AND l.account_person_id = v_owner AND l.state IN ('proposed', 'subject-accepted')) THEN
     INSERT INTO identity_link (tenant_id, link_id, record_person_id, account_person_id, state, proposed_at)
-    VALUES (v.tenant_id, v_link, v.person_id, v_owner, 'proposed', p_now);
+    VALUES (v_tenant, v_link, p_record, v_owner, 'proposed', p_now);
     INSERT INTO account_notice (tenant_id, notice_id, person_id, kind, detail, created_at)
-    VALUES (v.tenant_id, gen_random_uuid(), v_owner, 'link-candidate', jsonb_build_object('link_id', v_link::text), p_now);
+    VALUES (v_tenant, gen_random_uuid(), v_owner, 'link-candidate', jsonb_build_object('link_id', v_link::text), p_now);
   END IF;
   RETURN true;
 END;
 $body$;
-REVOKE ALL ON FUNCTION seats_people_note_number_owner(uuid, timestamptz) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION seats_people_note_number_owner(uuid, timestamptz) TO seats_app;
-
--- A session for the person a just-consumed challenge proved, only when that person already holds a
--- membership in the challenge's tenant and the challenge belongs to this transaction's context.
--- Review F11: purpose 'sign-in'; or 'sign-up' only when the membership came from a consumed
--- invitation naming that person (teen activation, membership invitation, prepared entry) or an
--- accepted join request bound to them. Never a number-change challenge. Sign-in never creates
--- membership (decisions.T2-005).
-CREATE FUNCTION seats_auth_open_session(p_challenge uuid, p_token_hash text, p_expires timestamptz, p_now timestamptz)
-RETURNS boolean
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $body$
-DECLARE
-  v sign_in_challenge%ROWTYPE;
-BEGIN
-  SELECT * INTO v FROM sign_in_challenge c WHERE c.challenge_id = p_challenge;
-  IF NOT FOUND OR v.person_id IS NULL OR v.consumed_at IS NULL OR v.consumed_at < p_now - interval '5 minutes' THEN
-    RETURN false;
-  END IF;
-  IF v.tenant_id IS DISTINCT FROM NULLIF(current_setting('seats.tenant_id', true), '')::uuid
-     OR v.person_id IS DISTINCT FROM NULLIF(current_setting('seats.actor_id', true), '')::uuid THEN
-    RETURN false;
-  END IF;
-  IF v.purpose = 'sign-up' THEN
-    IF NOT (
-      EXISTS (SELECT 1 FROM invitation i WHERE i.tenant_id = v.tenant_id AND i.state = 'consumed'
-                AND (i.subject_person_id = v.person_id
-                     OR EXISTS (SELECT 1 FROM enrollment_entry e WHERE e.tenant_id = v.tenant_id AND e.invitation_id = i.invitation_id
-                                  AND e.subject_person_id = v.person_id AND e.state = 'accepted')))
-      OR EXISTS (SELECT 1 FROM join_request r WHERE r.tenant_id = v.tenant_id AND r.person_id = v.person_id AND r.state = 'accepted')
-    ) THEN
-      RETURN false;
-    END IF;
-  ELSIF v.purpose <> 'sign-in' THEN
-    RETURN false;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM membership m WHERE m.tenant_id = v.tenant_id AND m.person_id = v.person_id) THEN
-    RETURN false;
-  END IF;
-  INSERT INTO auth_session (session_id, person_id, tenant_id, token_hash, expires_at)
-  VALUES (gen_random_uuid(), v.person_id, v.tenant_id, p_token_hash, p_expires);
-  RETURN true;
-END;
-$body$;
-
--- Sign-out (BL-004 G2): ends exactly the session whose raw token the caller presents. Review F20: the
--- token is hashed here (a stored hash, readable by the app role today, is not enough), and the session
--- must belong to the transaction's own ward and person, which the route sets from authenticating that
--- same token. The app role has no DELETE grant on auth_session (review F2).
--- Note for D13: seats_app can still SELECT auth_session.token_hash through the foundation grant; with
--- authentication behind a definer function that grant could be dropped.
-CREATE FUNCTION seats_auth_end_session(p_token text)
-RETURNS boolean
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $body$
-DECLARE
-  v_count integer;
-BEGIN
-  DELETE FROM auth_session s
-  WHERE s.token_hash = encode(digest(p_token, 'sha256'), 'hex')
-    AND s.tenant_id = NULLIF(current_setting('seats.tenant_id', true), '')::uuid
-    AND s.person_id = NULLIF(current_setting('seats.actor_id', true), '')::uuid;
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  RETURN v_count = 1;
-END;
-$body$;
-REVOKE ALL ON FUNCTION seats_auth_end_session(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION seats_auth_end_session(text) TO seats_app;
-
-REVOKE ALL ON FUNCTION seats_auth_claimable(text, text, date) FROM PUBLIC;
-REVOKE ALL ON FUNCTION seats_auth_issue_sign_in(uuid, text, text, text, timestamptz, interval, integer, interval, date) FROM PUBLIC;
-REVOKE ALL ON FUNCTION seats_auth_issue_bound(uuid, text, text, text, uuid, uuid, uuid, text, timestamptz, interval, integer, interval) FROM PUBLIC;
-REVOKE ALL ON FUNCTION seats_auth_verify(uuid, text, timestamptz) FROM PUBLIC;
-REVOKE ALL ON FUNCTION seats_auth_open_session(uuid, text, timestamptz, timestamptz) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION seats_auth_issue_sign_in(uuid, text, text, text, timestamptz, interval, integer, interval, date) TO seats_app;
-GRANT EXECUTE ON FUNCTION seats_auth_issue_bound(uuid, text, text, text, uuid, uuid, uuid, text, timestamptz, interval, integer, interval) TO seats_app;
-GRANT EXECUTE ON FUNCTION seats_auth_verify(uuid, text, timestamptz) TO seats_app;
-GRANT EXECUTE ON FUNCTION seats_auth_open_session(uuid, text, timestamptz, timestamptz) TO seats_app;
+REVOKE ALL ON FUNCTION seats_people_note_number_owner(uuid, uuid, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION seats_people_note_number_owner(uuid, uuid, timestamptz) TO seats_app;
 
 -- Open an invitation by its token before any tenant context exists. Returns routing metadata only:
 -- no inviter or subject names. Every unusable outcome looks the same to the caller.

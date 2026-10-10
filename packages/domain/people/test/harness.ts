@@ -12,7 +12,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { migrate, setTransactionContext, withTransaction, type Tx } from "@seats/db";
+import { GLOBAL_IDENTITY_TABLES, assertWritableTablesForceRls, migrate, setTransactionContext, withTransaction, type Tx } from "@seats/db";
 import type { AuthorizedContext } from "@seats/shared";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -87,12 +87,17 @@ export async function openHarness(): Promise<Harness> {
     const identity = await owner.query("SELECT current_database() AS db, inet_server_port() AS port");
     const row = identity.rows[0] as { db: string; port: number } | undefined;
     if (row?.db !== target.database) throw new Error(`connected to ${row?.db}, not ${target.database}`);
+    // Migration 0002 creates pg-boss's schema outside public; a rebuild starts without either.
+    await owner.query("DROP SCHEMA IF EXISTS pgboss CASCADE");
     await owner.query("DROP SCHEMA public CASCADE");
     await owner.query("CREATE SCHEMA public");
   } finally {
     await owner.end();
   }
-  await migrate(ownerUrl, FOUNDATION_MIGRATIONS, envValue(text, "APP_PASSWORD", target.envFile));
+  await migrate(ownerUrl, FOUNDATION_MIGRATIONS, {
+    app: envValue(text, "APP_PASSWORD", target.envFile),
+    worker: envValue(text, "WORKER_PASSWORD", target.envFile),
+  });
   const proposed = await readFile(PROPOSED_SCHEMA, "utf8");
   const apply = new pg.Client({ connectionString: ownerUrl });
   await apply.connect();
@@ -112,6 +117,9 @@ export async function openHarness(): Promise<Harness> {
   } finally {
     await apply.end();
   }
+  // The shared catalog check (I-all-integration-001): every table seats_app can write has forced RLS
+  // keyed on the ward context; only Better Auth's global identity tables are exempt.
+  await assertWritableTablesForceRls(ownerUrl, { allowGlobal: GLOBAL_IDENTITY_TABLES });
   const appPool = new pg.Pool({ connectionString: appUrl, max: 6 });
   return {
     ownerUrl,
@@ -180,6 +188,15 @@ export async function seedMember(h: Harness, input: SeedPerson): Promise<Authori
         [tenantId, personId, kind, value],
       );
     }
+    if (input.phone) {
+      // A claimed member with a phone signs in through the foundation: a verified identity and its link.
+      const identity = await client.query<{ id: string }>(`SELECT id::text FROM identity_user WHERE phone_number = $1`, [input.phone]);
+      const authUserId = identity.rows[0]?.id ?? (await insertIdentity(client, input.phone));
+      await client.query(`INSERT INTO person_auth_link (person_id, auth_user_id, linked_at) VALUES ($1::uuid, $2::uuid, '2026-10-01T12:00:00Z')`, [
+        personId,
+        authUserId,
+      ]);
+    }
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -188,6 +205,39 @@ export async function seedMember(h: Harness, input: SeedPerson): Promise<Authori
     await client.end();
   }
   return { tenantId, actorId: personId, capabilities };
+}
+
+async function insertIdentity(client: pg.Client, phone: string): Promise<string> {
+  const rows = await client.query<{ id: string }>(
+    `INSERT INTO identity_user (id, name, email, email_verified, created_at, updated_at, phone_number, phone_number_verified)
+     VALUES (gen_random_uuid(), 'Unlinked phone sign-in', gen_random_uuid()::text || '@phone.seats.invalid', false, now(), now(), $1, true)
+     RETURNING id::text`,
+    [phone],
+  );
+  return rows.rows[0]?.id ?? "";
+}
+
+/**
+ * Fixture setup standing for "has just signed in with this phone through the foundation": a verified
+ * Better Auth identity (created if the phone has none) with no ward authority. Test-only; the API tests
+ * use the real phone-code flow.
+ */
+export async function signedInIdentity(h: Harness, phone: string): Promise<{ authUserId: string }> {
+  const existing = await ownerRows<{ id: string }>(h, `SELECT id::text FROM identity_user WHERE phone_number = $1`, [phone]);
+  if (existing[0]) return { authUserId: existing[0].id };
+  const client = new pg.Client({ connectionString: h.ownerUrl });
+  await client.connect();
+  try {
+    return { authUserId: await insertIdentity(client, phone) };
+  } finally {
+    await client.end();
+  }
+}
+
+/** Fixture read: the foundation identity linked to a person, if any. */
+export async function identityOf(h: Harness, personId: string): Promise<{ authUserId: string } | null> {
+  const rows = await ownerRows<{ id: string }>(h, `SELECT auth_user_id::text AS id FROM person_auth_link WHERE person_id = $1::uuid`, [personId]);
+  return rows[0] ? { authUserId: rows[0].id } : null;
 }
 
 /** Fixture setup: one current household holding these people (owner connection). */

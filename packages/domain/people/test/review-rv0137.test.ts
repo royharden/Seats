@@ -5,6 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { GLOBAL_IDENTITY_TABLES, auditWritableTablesRls } from "@seats/db";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
 import { PLACEHOLDER_COMMAND_RUNNER, ok, refuse, runCommand } from "../src/index.ts";
 import { asActor, openHarness, ownerRows, seedMember, type Harness } from "./harness.ts";
@@ -22,27 +23,24 @@ after(async () => {
   await h.close();
 });
 
-const WRITABLE_WITHOUT_FORCE = `
-  SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = 'public' AND c.relkind = 'r'
-    AND (has_table_privilege('seats_app', c.oid, 'INSERT') OR has_table_privilege('seats_app', c.oid, 'UPDATE')
-         OR has_table_privilege('seats_app', c.oid, 'DELETE'))
-    AND NOT (c.relrowsecurity AND c.relforcerowsecurity)
-  ORDER BY c.relname`;
+// The shared foundation catalog check (I-all-integration-001). Only Better Auth's global identity
+// tables are exempt, each with its stated reason.
+const audit = () => auditWritableTablesRls(h.ownerUrl, { allowGlobal: GLOBAL_IDENTITY_TABLES });
 
 test("F8: every table seats_app may write has ENABLE and FORCE row-level security", async () => {
   await ownerRows(h, "CREATE TABLE f8_control (tenant_id uuid)");
   await ownerRows(h, "ALTER TABLE f8_control ENABLE ROW LEVEL SECURITY");
   await ownerRows(h, "GRANT INSERT ON f8_control TO seats_app");
-  assert.deepEqual(await ownerRows(h, WRITABLE_WITHOUT_FORCE), [{ relname: "f8_control" }], "control: ENABLE without FORCE is detected");
-  await ownerRows(h, "DROP TABLE f8_control");
-  assert.deepEqual(await ownerRows(h, WRITABLE_WITHOUT_FORCE), []);
-  const writable = await ownerRows<{ n: number }>(
-    h,
-    `SELECT count(*)::int AS n FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'public' AND c.relkind = 'r' AND has_table_privilege('seats_app', c.oid, 'INSERT')`,
+  const control = await audit();
+  assert.deepEqual(
+    control.findings.filter((finding) => finding.table.endsWith("f8_control")).map((finding) => finding.problem),
+    ["rls_not_forced"],
+    "control: ENABLE without FORCE is detected",
   );
-  assert.ok((writable[0]?.n ?? 0) >= 20, "the check covered the WP-02 and foundation tables");
+  await ownerRows(h, "DROP TABLE f8_control");
+  const clean = await audit();
+  assert.deepEqual(clean.findings, []);
+  assert.ok(clean.writable.length >= 20, "the check covered the WP-02 and foundation tables");
 });
 
 test("F6: the command runner is a labelled placeholder", () => {

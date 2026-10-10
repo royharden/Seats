@@ -2,7 +2,8 @@
  * BL-003 v1 domain contract checks (A1, A2, A4, A5, A6, G1 partly; A3 and G1's notices are in
  * @seats/consent) on real PostgreSQL as seats_app under RLS. Fixture: Mateo Salazar turned 14 on
  * Wednesday 2026-10-07; Elena Salazar his guardian; Daniela Reyes (15) and her father Marco; a
- * 13-year-old; Sofia Barros turns 18 on Tuesday 2026-10-20. Codes go to a mock delivery sink.
+ * 13-year-old; Sofia Barros turns 18 on Tuesday 2026-10-20. "Signed in" is the foundation's verified
+ * identity (a fixture here; the API tests use the real phone-code flow, ruling decisions.T2-009).
  */
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
@@ -25,14 +26,14 @@ import {
   signInOptions,
   teenHome,
 } from "@seats/people";
-import { anonymous, asActor, openHarness, ownerRows, seedMember, type Harness } from "@seats/people/test-harness";
+import { anonymous, asActor, openHarness, ownerRows, seedMember, signedInIdentity, type Harness } from "@seats/people/test-harness";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
-import { FakeVerifySink, TEEN_AGE_ONLY, completeActivation, startActivation } from "../src/index.ts";
+import { authorizeActor } from "@seats/db";
+import { TEEN_AGE_ONLY, activate } from "../src/index.ts";
 
 const thursday = fixedClock("2026-10-08T15:00:00.000Z");
 const THURSDAY = "2026-10-08";
 const SUNDAY = "2026-10-11";
-const sink = new FakeVerifySink();
 
 let h: Harness;
 let elena: AuthorizedContext;
@@ -54,14 +55,10 @@ after(async () => {
 
 test("BL-003.A1 the invited teen activates the existing person, gets no text before consent, and Elena keeps requests but not his settings", async () => {
   const invite = must(await asActor(h, elena, (tx) => inviteTeen(tx, elena, thursday, mateo)));
-  const started = must(await anonymous(h, (tx) => startActivation(tx, thursday, { token: invite.token, phone: "+15550103002" })));
-  if (started.delivery) await sink.deliver(started.delivery);
-  assert.equal(sink.to("+15550103002").length, 1, "mock delivery of the code he asked for");
-  const signedIn = must(
-    await anonymous(h, (tx) => completeActivation(tx, thursday, { token: invite.token, challengeId: started.challengeId, code: sink.lastCode("+15550103002") ?? "" })),
-  );
+  const phone = await signedInIdentity(h, "+15550103002");
+  const signedIn = must(await anonymous(h, (tx) => activate(tx, phone, thursday, { token: invite.token })));
   assert.equal(signedIn.personId, mateo, "his account is the person Elena made, so history stays");
-  assert.ok(signedIn.sessionToken);
+  assert.equal((await anonymous(h, (tx) => authorizeActor(tx, phone.authUserId, elena.tenantId)))?.actorId, mateo, "his sign-in now acts as Mateo");
   const people = await ownerRows<{ n: number }>(h, "SELECT count(*)::int AS n FROM people_profile WHERE given_name = 'Mateo'");
   assert.equal(people[0]?.n, 1);
   assert.equal((await ownerRows(h, "SELECT 1 FROM text_consent WHERE person_id = $1::uuid", [mateo])).length, 0);
@@ -87,11 +84,11 @@ test("BL-003.A1 a link revoked before activation completes refuses neutrally and
     ),
   ).personId;
   const invite = must(await asActor(h, elena, (tx) => inviteTeen(tx, elena, thursday, sib)));
-  const started = must(await anonymous(h, (tx) => startActivation(tx, thursday, { token: invite.token, phone: "+15550103004" })));
-  if (started.delivery) await sink.deliver(started.delivery);
+  const phone = await signedInIdentity(h, "+15550103004");
   must(await asActor(h, elena, (tx) => revokeInvitation(tx, elena, thursday, invite.invitationId)));
-  const done = await anonymous(h, (tx) => completeActivation(tx, thursday, { token: invite.token, challengeId: started.challengeId, code: sink.lastCode("+15550103004") ?? "" }));
+  const done = await anonymous(h, (tx) => activate(tx, phone, thursday, { token: invite.token }));
   assert.equal(done.ok ? "" : done.message, UNUSABLE_LINK);
+  assert.equal((await ownerRows(h, "SELECT 1 FROM person_auth_link WHERE person_id = $1::uuid", [sib])).length, 0, "nothing is linked");
   assert.equal((await ownerRows<{ account_state: string }>(h, "SELECT account_state FROM people_profile WHERE person_id = $1::uuid", [sib]))[0]?.account_state, "record");
 });
 
@@ -136,8 +133,10 @@ test("BL-003.A6 a 13-year-old sees the invite path and no login, and cannot acti
     ),
   ).personId;
   const invite = must(await asActor(h, elena, (tx) => inviteTeen(tx, elena, thursday, young)));
-  const refused = await anonymous(h, (tx) => startActivation(tx, thursday, { token: invite.token, phone: "+15550103030" }));
+  const phone = await signedInIdentity(h, "+15550103030");
+  const refused = await anonymous(h, (tx) => activate(tx, phone, thursday, { token: invite.token }));
   assert.equal(refused.ok ? "" : refused.message, TEEN_AGE_ONLY);
+  assert.equal((await ownerRows(h, "SELECT 1 FROM person_auth_link WHERE person_id = $1::uuid", [young])).length, 0);
 });
 
 test("BL-003.G1 (WP-02 part) after the 18th birthday the guardian record has ended", async () => {

@@ -2,11 +2,12 @@
  * Regression tests for the third review of WP-02 (RV0137 at e6f3d8d), slice C: F16 (join-code attempts
  * limited per contact and origin, wrong codes counted, one source cannot block another), F17 (no-phone
  * membership only for an adult who asked and has no phone), F18 (super-leader decision enforced in the
- * database rule) and N5 (a stale challenge cannot verify a replaced number). Real PostgreSQL.
+ * database rule) and N5 (carried onto ruling decisions.T2-009: a refused join leaves no pending number that
+ * a later sign-in could prove). Real PostgreSQL.
  */
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { FakeVerifySink, completeInvitedJoin, startInvitedJoin } from "@seats/auth";
+import { NUMBER_TAKEN, joinFromInvitation } from "@seats/auth";
 import {
   JOIN_LIMIT_PER_CONTACT,
   JOIN_LIMIT_PER_ORIGIN,
@@ -21,11 +22,10 @@ import {
   setJoinCode,
   submitJoinCode,
 } from "@seats/people";
-import { anonymous, asActor, openHarness, ownerRows, seedMember, type Harness } from "@seats/people/test-harness";
+import { anonymous, asActor, identityOf, openHarness, ownerRows, seedMember, signedInIdentity, type Harness } from "@seats/people/test-harness";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
 
 const clock = fixedClock("2026-10-08T15:00:00.000Z");
-const sink = new FakeVerifySink();
 let h: Harness;
 let sam: AuthorizedContext;
 let nolan: AuthorizedContext;
@@ -167,19 +167,19 @@ test("F18: bishop, clerk and coordinator are refused at join-request approval; t
   assert.deepEqual(viaSam, [{ granted: true }], "control: the same basis decided by a super-leader is accepted");
 });
 
-test("N5: a challenge whose number a later start replaced cannot verify it", async () => {
+test("N5: a refused join leaves no record, entry or pending number that a later sign-in could prove", async () => {
   const link = must(await asActor(h, parent, (tx) => createInvitation(tx, parent, clock, "membership", null)));
-  const first = must(await anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: link.token, phone: "+15550124500", givenName: "Iris", birthDate: "1988-01-01" })));
-  if (first.delivery) await sink.deliver(first.delivery);
-  const firstCode = sink.lastCode("+15550124500") ?? "";
-  const second = must(await anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: link.token, phone: "+15550124501" })));
-  if (second.delivery) await sink.deliver(second.delivery);
-  const stale = await anonymous(h, (tx) => completeInvitedJoin(tx, clock, { token: link.token, challengeId: first.challengeId, code: firstCode, roles: { rider: true, driver: false } }));
-  assert.equal(stale.ok, false);
-  assert.equal((await ownerRows(h, "SELECT 1 FROM contact_point WHERE value = '+15550124500' AND state = 'verified'")).length, 0);
-  must(
-    await anonymous(h, (tx) =>
-      completeInvitedJoin(tx, clock, { token: link.token, challengeId: second.challengeId, code: sink.lastCode("+15550124501") ?? "", roles: { rider: true, driver: false } }),
-    ),
+  const parentSignIn = (await identityOf(h, parent.actorId)) ?? { authUserId: "" };
+  const taken = await anonymous(h, (tx) => joinFromInvitation(tx, parentSignIn, clock, { token: link.token, givenName: "Iris", birthDate: "1988-01-01", roles: { rider: true, driver: false } }));
+  assert.equal(taken.ok ? "" : taken.message, NUMBER_TAKEN);
+  assert.equal((await ownerRows(h, "SELECT 1 FROM people_profile WHERE given_name = 'Iris'")).length, 0, "no record");
+  assert.equal((await ownerRows(h, "SELECT 1 FROM enrollment_entry WHERE invitation_id = $1::uuid", [link.invitationId])).length, 0, "no entry");
+  assert.equal((await ownerRows(h, "SELECT 1 FROM contact_point WHERE state = 'pending'")).length, 0, "no pending number");
+  const iris = await signedInIdentity(h, "+15550124501");
+  const joined = must(await anonymous(h, (tx) => joinFromInvitation(tx, iris, clock, { token: link.token, givenName: "Iris", birthDate: "1988-01-01", roles: { rider: true, driver: false } })));
+  assert.deepEqual(
+    await ownerRows(h, "SELECT value, state FROM contact_point WHERE person_id = $1::uuid", [joined.personId]),
+    [{ value: "+15550124501", state: "verified" }],
+    "control: her own sign-in proves only her own number",
   );
 });

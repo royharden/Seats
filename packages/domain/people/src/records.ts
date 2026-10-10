@@ -125,10 +125,15 @@ export async function liveGuardianLink(tx: Tx, adultId: string, minorId: string)
   return row ? { linkId: row.link_id, noticesOn: row.notices_on } : null;
 }
 
-/** The ward-local calendar date of now, from the tenant's IANA timezone. */
+/**
+ * The ward-local calendar date of now, from the tenant's IANA timezone. The tenant row is under forced
+ * RLS (migration 0003), so it is visible only inside that ward's context; anything else is a programming
+ * error, never a silent fallback to another calendar.
+ */
 export async function wardToday(tx: Tx, tenantId: string, now: Date): Promise<IsoDate> {
   const rows = await tx.query<{ timezone: string }>(`SELECT timezone FROM tenant WHERE tenant_id = $1::uuid`, [tenantId]);
-  const zone = rows[0]?.timezone ?? "UTC";
+  const zone = rows[0]?.timezone;
+  if (!zone) throw new Error("wardToday: the ward is not this transaction's context");
   const parts = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
   const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
   return `${get("year")}-${get("month")}-${get("day")}`;

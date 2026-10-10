@@ -1,12 +1,13 @@
 /**
  * BL-006 v1 domain contract checks on real PostgreSQL as seats_app under RLS. Fixture: Ana Lopez joins
  * on 2026-10-07 for Sunday 2026-10-11 at 11:00; Daniel Kim; Marisol Vega with the join code; inviter
- * Irene; super-leader Sam; enrollment coordinator Nolan. Codes go to a mock delivery sink; no consent is
- * created by joining. Fictional data.
+ * Irene; super-leader Sam; enrollment coordinator Nolan. Each joiner first signs in with the foundation's
+ * phone code (a verified-identity fixture here; ruling decisions.T2-009); no consent is created by joining.
+ * Fictional data.
  */
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { FakeVerifySink, completeApprovedJoin, completeInvitedJoin, startApprovedJoin, startInvitedJoin, ADULTS_ONLY, type Issued } from "@seats/auth";
+import { ADULTS_ONLY, OTHER_NUMBER, joinFromApprovedRequest, joinFromInvitation } from "@seats/auth";
 import {
   JOIN_CODE_LIMIT_PER_HOUR,
   PARTICIPATION_NOTICE,
@@ -22,24 +23,26 @@ import {
   setJoinCode,
   submitJoinCode,
 } from "@seats/people";
-import { OTHER_WARD, anonymous, asActor, openHarness, ownerRows, seedMember, type Harness } from "@seats/people/test-harness";
+import { OTHER_WARD, anonymous, asActor, openHarness, ownerRows, seedMember, signedInIdentity, type Harness } from "@seats/people/test-harness";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
 
 const clock = fixedClock("2026-10-07T18:00:00.000Z");
 const SUNDAY = "2026-10-11";
-const sink = new FakeVerifySink();
+const RIDER = { rider: true, driver: false };
 
 let h: Harness;
 let irene: AuthorizedContext;
 let sam: AuthorizedContext;
 let nolan: AuthorizedContext;
 
-async function deliver(issued: Issued): Promise<void> {
-  if (issued.delivery) await sink.deliver(issued.delivery);
-}
-
 async function invite(by: AuthorizedContext = irene): Promise<{ invitationId: string; token: string }> {
   return must(await asActor(h, by, (tx) => createInvitation(tx, by, clock, "membership", null)));
+}
+
+/** Signs in with the phone (the foundation's verified identity) and joins from the link. */
+async function join(token: string, phone: string, input: Partial<Parameters<typeof joinFromInvitation>[3]> = {}, at = clock) {
+  const identity = await signedInIdentity(h, phone);
+  return anonymous(h, (tx) => joinFromInvitation(tx, identity, at, { token, roles: RIDER, ...input }));
 }
 
 async function nothingFor(personId: string): Promise<void> {
@@ -60,14 +63,8 @@ after(async () => {
 
 test("BL-006.A1 rider-only entry: membership and a rider role, her message language, no driver enrollment and no consent", async () => {
   const link = await invite();
-  const started = must(await anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: link.token, phone: "+15550106010", givenName: "Ana", birthDate: "1993-06-06" })));
-  await deliver(started);
-  const joined = must(
-    await anonymous(h, (tx) =>
-      completeInvitedJoin(tx, clock, { token: link.token, challengeId: started.challengeId, code: sink.lastCode("+15550106010") ?? "", roles: { rider: true, driver: false }, messageLanguage: "es" }),
-    ),
-  );
-  assert.ok(joined.sessionToken);
+  const joined = must(await join(link.token, "+15550106010", { givenName: "Ana", birthDate: "1993-06-06", messageLanguage: "es" }));
+  assert.equal(joined.member, true);
   assert.deepEqual(await ownerRows(h, "SELECT capabilities FROM membership WHERE person_id = $1::uuid", [joined.personId]), [{ capabilities: ["member"] }]);
   assert.deepEqual(await ownerRows(h, "SELECT rider, driver FROM role_choice WHERE person_id = $1::uuid", [joined.personId]), [{ rider: true, driver: false }]);
   assert.deepEqual(await ownerRows(h, "SELECT message_language FROM people_profile WHERE person_id = $1::uuid", [joined.personId]), [{ message_language: "es" }]);
@@ -78,13 +75,7 @@ test("BL-006.A1 rider-only entry: membership and a rider role, her message langu
 
 test("BL-006.A2 rider and driver: both roles, but no driver ask until 18+, a license attestation and vehicle details", async () => {
   const link = await invite();
-  const started = must(await anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: link.token, phone: "+15550106020", givenName: "Daniel", birthDate: "1990-02-02" })));
-  await deliver(started);
-  const joined = must(
-    await anonymous(h, (tx) =>
-      completeInvitedJoin(tx, clock, { token: link.token, challengeId: started.challengeId, code: sink.lastCode("+15550106020") ?? "", roles: { rider: true, driver: true } }),
-    ),
-  );
+  const joined = must(await join(link.token, "+15550106020", { givenName: "Daniel", birthDate: "1990-02-02", roles: { rider: true, driver: true } }));
   assert.deepEqual(await ownerRows(h, "SELECT rider, driver FROM role_choice WHERE person_id = $1::uuid", [joined.personId]), [{ rider: true, driver: true }]);
   const notYet = await asActor(h, irene, (tx) => driverAskReady(tx, joined.personId, SUNDAY, { licenseAttested: false, vehicleDeclared: false }));
   assert.deepEqual(notYet, { ready: false, missing: ["license-attestation", "vehicle-details"] });
@@ -104,58 +95,37 @@ test("BL-006.A3 a join code waits for a super-leader; no person, membership or t
   assert.equal(coordinatorView.ok, false, "the enrollment coordinator seat does not approve join codes");
   const list = must(await asActor(h, sam, (tx) => pendingJoinRequests(tx, sam)));
   assert.deepEqual(list.map((row) => row.givenName), ["Marisol"]);
-  const early = await anonymous(h, (tx) => startApprovedJoin(tx, clock, { statusToken: submitted.statusToken }));
-  assert.equal(early.ok, false, "nothing to confirm before approval");
+  const marisol = await signedInIdentity(h, "+15550106030");
+  const early = await anonymous(h, (tx) => joinFromApprovedRequest(tx, marisol, clock, { statusToken: submitted.statusToken, roles: RIDER }));
+  assert.equal(early.ok, false, "nothing to accept before approval");
   must(await asActor(h, sam, (tx) => decideJoinRequest(tx, sam, clock, list[0]?.requestId ?? "", true)));
   assert.equal((await ownerRows(h, "SELECT 1 FROM membership m JOIN people_profile p ON p.person_id = m.person_id WHERE p.given_name = 'Marisol'")).length, 0, "approval alone is no membership");
-  const started = must(await anonymous(h, (tx) => startApprovedJoin(tx, clock, { statusToken: submitted.statusToken })));
-  await deliver(started);
-  const joined = must(
-    await anonymous(h, (tx) =>
-      completeApprovedJoin(tx, clock, { statusToken: submitted.statusToken, challengeId: started.challengeId, code: sink.lastCode("+15550106030") ?? "", roles: { rider: true, driver: false } }),
-    ),
-  );
-  assert.ok(joined.sessionToken);
+  const otherPhone = await signedInIdentity(h, "+15550106039");
+  const wrong = await anonymous(h, (tx) => joinFromApprovedRequest(tx, otherPhone, clock, { statusToken: submitted.statusToken, roles: RIDER }));
+  assert.equal(wrong.ok ? "" : wrong.message, OTHER_NUMBER, "only the number she gave can accept");
+  const joined = must(await anonymous(h, (tx) => joinFromApprovedRequest(tx, marisol, clock, { statusToken: submitted.statusToken, roles: RIDER })));
+  assert.equal(joined.member, true);
   assert.equal((await anonymous(h, (tx) => joinStatus(tx, submitted.statusToken))).state, "accepted");
   await nothingFor(joined.personId);
 });
 
-test("BL-006.A4 a revoked invitation refuses neutrally; the partial record is set aside, never merged; the right person is invited afresh", async () => {
+test("BL-006.A4 a revoked invitation refuses neutrally and creates nothing, so nothing can be merged; the right person is invited afresh", async () => {
   const link = await invite();
-  const started = must(await anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: link.token, phone: "+15550106040", givenName: "Wendy", birthDate: "1985-05-05" })));
-  await deliver(started);
   must(await asActor(h, irene, (tx) => revokeInvitation(tx, irene, clock, link.invitationId)));
-  const done = await anonymous(h, (tx) =>
-    completeInvitedJoin(tx, clock, { token: link.token, challengeId: started.challengeId, code: sink.lastCode("+15550106040") ?? "", roles: { rider: true, driver: false } }),
-  );
+  const done = await join(link.token, "+15550106040", { givenName: "Wendy", birthDate: "1985-05-05" });
   assert.equal(done.ok ? "" : done.message, UNUSABLE_LINK);
-  const partial = await ownerRows<{ state: string; account_state: string }>(
-    h,
-    "SELECT e.state, p.account_state FROM enrollment_entry e JOIN people_profile p ON p.person_id = e.subject_person_id WHERE e.invitation_id = $1::uuid",
-    [link.invitationId],
-  );
-  assert.deepEqual(partial, [{ state: "set-aside", account_state: "record" }]);
+  assert.equal((await ownerRows(h, "SELECT 1 FROM people_profile WHERE given_name = 'Wendy'")).length, 0, "no partial record");
+  assert.equal((await ownerRows(h, "SELECT 1 FROM enrollment_entry WHERE invitation_id = $1::uuid", [link.invitationId])).length, 0);
   assert.equal((await ownerRows(h, "SELECT 1 FROM identity_link")).length, 0, "nothing merged or linked");
   const fresh = await invite();
-  const again = must(await anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: fresh.token, phone: "+15550106041", givenName: "Wanda", birthDate: "1986-06-06" })));
-  await deliver(again);
-  must(
-    await anonymous(h, (tx) =>
-      completeInvitedJoin(tx, clock, { token: fresh.token, challengeId: again.challengeId, code: sink.lastCode("+15550106041") ?? "", roles: { rider: true, driver: false } }),
-    ),
-  );
+  must(await join(fresh.token, "+15550106041", { givenName: "Wanda", birthDate: "1986-06-06" }));
 });
 
 test("BL-006.G1 expired, revoked, used, other-community and unknown links all get one neutral answer and create nothing", async () => {
   const used = await invite();
-  const first = must(await anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: used.token, phone: "+15550106055", givenName: "Una", birthDate: "1991-01-01" })));
-  await deliver(first);
-  must(
-    await anonymous(h, (tx) =>
-      completeInvitedJoin(tx, clock, { token: used.token, challengeId: first.challengeId, code: sink.lastCode("+15550106055") ?? "", roles: { rider: true, driver: false } }),
-    ),
-  );
+  must(await join(used.token, "+15550106055", { givenName: "Una", birthDate: "1991-01-01" }));
   const before = (await ownerRows<{ n: number }>(h, "SELECT count(*)::int AS n FROM membership"))[0]?.n;
+  const people = (await ownerRows<{ n: number }>(h, "SELECT count(*)::int AS n FROM people_profile"))[0]?.n;
   const expired = await invite();
   const late = fixedClock("2026-10-30T18:00:00.000Z");
   const revoked = await invite();
@@ -163,19 +133,19 @@ test("BL-006.G1 expired, revoked, used, other-community and unknown links all ge
   const lars = await seedMember(h, { givenName: "Lars", birthDate: "1980-01-01", sex: "male", tenantId: OTHER_WARD });
   const lakeside = await invite(lars);
   const attempts = [
-    anonymous(h, (tx) => startInvitedJoin(tx, late, { token: expired.token, phone: "+15550106050", givenName: "X", birthDate: "1990-01-01" })),
-    anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: revoked.token, phone: "+15550106051", givenName: "X", birthDate: "1990-01-01" })),
-    anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: lakeside.token, phone: "+15550106052", givenName: "X", birthDate: "1990-01-01", expectedTenantId: irene.tenantId })),
-    anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: "never-issued", phone: "+15550106053", givenName: "X", birthDate: "1990-01-01" })),
-    anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: used.token, phone: "+15550106056", givenName: "X", birthDate: "1990-01-01" })),
+    await join(expired.token, "+15550106050", { givenName: "X", birthDate: "1990-01-01" }, late),
+    await join(revoked.token, "+15550106051", { givenName: "X", birthDate: "1990-01-01" }),
+    await join(lakeside.token, "+15550106052", { givenName: "X", birthDate: "1990-01-01", expectedTenantId: irene.tenantId }),
+    await join("never-issued", "+15550106053", { givenName: "X", birthDate: "1990-01-01" }),
+    await join(used.token, "+15550106056", { givenName: "X", birthDate: "1990-01-01" }),
   ];
-  for (const attempt of await Promise.all(attempts)) {
+  for (const attempt of attempts) {
     assert.equal(attempt.ok ? "" : attempt.message, UNUSABLE_LINK);
   }
   assert.equal((await ownerRows<{ n: number }>(h, "SELECT count(*)::int AS n FROM membership"))[0]?.n, (before ?? 0) + 1, "only Lars's own seeded membership was added");
-  for (const phone of ["+15550106050", "+15550106051", "+15550106052", "+15550106053", "+15550106056"]) assert.equal(sink.to(phone).length, 0);
+  assert.equal((await ownerRows<{ n: number }>(h, "SELECT count(*)::int AS n FROM people_profile"))[0]?.n, (people ?? 0) + 1, "and only his record");
   const minor = await invite();
-  const underage = await anonymous(h, (tx) => startInvitedJoin(tx, clock, { token: minor.token, phone: "+15550106054", givenName: "Teen", birthDate: "2010-01-01" }));
+  const underage = await join(minor.token, "+15550106054", { givenName: "Teen", birthDate: "2010-01-01" });
   assert.equal(underage.ok ? "" : underage.message, ADULTS_ONLY, "an invitation creates no adult membership for a minor");
 });
 
