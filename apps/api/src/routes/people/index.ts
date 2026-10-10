@@ -33,7 +33,7 @@ import {
   type FactPatch,
   type TravelerInput,
 } from "../../../../../packages/domain/people/src/index.ts";
-import { asMember, body, installHttpGuards, text, type RouteDeps } from "./http.ts";
+import { asMember, body, installHttpGuards, invalidId, isUuid, text, type RouteDeps } from "./http.ts";
 
 export { PLACEHOLDER_API_WIRING } from "./http.ts";
 
@@ -91,13 +91,11 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): voi
   );
 
   app.post<{ Params: { minorId: string } }>("/v1/people/:minorId/guardians", (request, reply) =>
-    asMember(deps, request, reply, async (tx, actor) =>
-      proposeGuardian(tx, actor, deps.clock, {
-        minorId: request.params.minorId,
-        adultId: text(body(request).adultId),
-        on: await wardToday(tx, actor.tenantId, deps.clock.now()),
-      }),
-    ),
+    asMember(deps, request, reply, async (tx, actor) => {
+      const adultId = body(request).adultId;
+      if (!isUuid(adultId)) return invalidId();
+      return proposeGuardian(tx, actor, deps.clock, { minorId: request.params.minorId, adultId, on: await wardToday(tx, actor.tenantId, deps.clock.now()) });
+    }),
   );
 
   app.post<{ Params: { linkId: string } }>("/v1/guardian-links/:linkId/answer", (request, reply) =>
@@ -157,8 +155,9 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): voi
         contactMethod?: string;
         startsOn?: string;
       };
+      if (!isUuid(input.personId)) return Promise.resolve(invalidId());
       return recordNoPhoneArrangement(tx, actor, deps.clock, {
-        personId: input.personId ?? "",
+        personId: input.personId,
         legs: input.legs ?? "both",
         namedContact: input.namedContact ?? "",
         contactMethod: input.contactMethod ?? "",

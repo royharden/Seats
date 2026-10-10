@@ -1,110 +1,72 @@
 /**
- * WP-02 sign-in and joining routes. Every unauthenticated reply is neutral. Codes are delivered to the
- * VerifyPort only after the transaction commits; the code never appears in a response.
- * PLACEHOLDER seats-d02-api-wiring (see ../people/http.ts); the VerifyPort is the
- * PLACEHOLDER seats-d02-verify-adapter until Better Auth / Twilio Verify replace it.
+ * WP-02 account routes on the integrated foundation (rulings decisions.T2-008 and T2-009). Signing in and
+ * out are the foundation's own `/v1/auth/*` routes (Better Auth phone codes to the mock-delivery sink,
+ * HTTP-only cookies); nothing here issues or checks a code. These routes take that session and:
+ * list and claim a record a household member made (BL-002 A1), activate an invited teen (BL-003 A1),
+ * join from an invitation or prepared entry (BL-006, BL-007) or an approved join request (BL-006 A3),
+ * and make a verified new number the member's sign-in number (BL-004 A1).
+ * PLACEHOLDER seats-d02-api-wiring (see ../people/http.ts).
  */
-import { withTransaction } from "@seats/db";
 import type { FastifyInstance } from "fastify";
 import {
-  completeActivation,
-  completeInvitedJoin,
-  requestSignInCode,
-  startActivation,
-  startInvitedJoin,
-  verifySignIn,
-  type Issued,
-  type VerifyPort,
+  NOT_CLAIMABLE,
+  activate,
+  claimRecord,
+  claimableRecords,
+  confirmNumberChange,
+  joinFromApprovedRequest,
+  joinFromInvitation,
 } from "../../../../../packages/domain/auth/src/index.ts";
-import { ok, type Result, type Roles } from "../../../../../packages/domain/people/src/index.ts";
-import { asMember, body, installHttpGuards, send, text, type RouteDeps } from "../people/http.ts";
-
-export interface AuthRouteDeps extends RouteDeps {
-  verify: VerifyPort;
-}
-
-/** Commits first, then delivers; the response carries only the opaque handle and the neutral message. */
-async function issue(deps: AuthRouteDeps, run: (tx: Parameters<Parameters<typeof withTransaction>[1]>[0]) => Promise<Result<Issued>>): Promise<Result<{ challengeId: string; message: string }>> {
-  const result = await withTransaction(deps.pool, run);
-  if (!result.ok) return result;
-  if (result.value.delivery) await deps.verify.deliver(result.value.delivery);
-  return ok({ challengeId: result.value.challengeId, message: result.value.message });
-}
+import { ok, refuse, type Roles } from "../../../../../packages/domain/people/src/index.ts";
+import { asMember, asSignedIn, body, installHttpGuards, invalidId, isUuid, namedWard, text, type RouteDeps } from "../people/http.ts";
 
 function roles(value: unknown): Roles {
   const input = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
   return { rider: input.rider === true, driver: input.driver === true };
 }
 
-export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): void {
+export function registerAuthRoutes(app: FastifyInstance, deps: RouteDeps): void {
   installHttpGuards(app);
-  app.post("/v1/auth/code", async (request, reply) => {
-    const input = body(request);
-    const kind = input.kind === "email" ? "email" : "phone";
-    return send(reply, await issue(deps, async (tx) => ok(await requestSignInCode(tx, deps.clock, { kind, value: text(input.value) }))));
-  });
 
-  // BL-004 G2: signing out ends this session; anything later sent with its token is unauthenticated,
-  // so a late response or action meant for the previous adult on a shared device is discarded.
-  // Review F20: the route authenticates the presented token first (setting its own ward and person),
-  // and the function hashes that raw token and ends it only within that context.
-  app.post("/v1/auth/sign-out", (request, reply) =>
-    asMember(deps, request, reply, async (tx) => {
-      const token = (request.headers.authorization ?? "").slice("Bearer ".length);
-      const rows = await tx.query<{ ended: boolean }>(`SELECT seats_auth_end_session($1) AS ended`, [token]);
-      return ok({ signedOut: rows[0]?.ended === true });
+  // BL-002 A1: the records this signed-in phone may claim (ids only), then "this is me" for one of them.
+  app.get("/v1/claims", (request, reply) => asSignedIn(deps, request, reply, async (tx, identity) => ok(await claimableRecords(tx, identity, deps.clock))));
+
+  app.post("/v1/claims", (request, reply) =>
+    asSignedIn(deps, request, reply, (tx, identity) => {
+      const ward = namedWard(request);
+      const personId = body(request).personId;
+      if (!isUuid(personId)) return Promise.resolve(invalidId());
+      if (!ward) return Promise.resolve(refuse("not_found", "claim", NOT_CLAIMABLE));
+      return claimRecord(tx, identity, deps.clock, { tenantId: ward, personId });
     }),
   );
 
-  app.post("/v1/auth/verify", async (request, reply) => {
-    const input = body(request);
-    return send(reply, await withTransaction(deps.pool, (tx) => verifySignIn(tx, deps.clock, { challengeId: text(input.challengeId), code: text(input.code) })));
-  });
+  app.post("/v1/activation", (request, reply) =>
+    asSignedIn(deps, request, reply, (tx, identity) => activate(tx, identity, deps.clock, { token: text(body(request).token) })),
+  );
 
-  app.post("/v1/activation/start", async (request, reply) => {
-    const input = body(request);
-    return send(reply, await issue(deps, (tx) => startActivation(tx, deps.clock, { token: text(input.token), phone: text(input.phone) })));
-  });
+  // BL-006 G1: the community page the link was opened from is the ward header, never a body field.
+  app.post("/v1/join", (request, reply) =>
+    asSignedIn(deps, request, reply, (tx, identity) => {
+      const input = body(request);
+      return joinFromInvitation(tx, identity, deps.clock, {
+        token: text(input.token),
+        roles: roles(input.roles),
+        givenName: text(input.givenName) || undefined,
+        birthDate: text(input.birthDate) || undefined,
+        messageLanguage: typeof input.messageLanguage === "string" ? input.messageLanguage : undefined,
+        expectedTenantId: namedWard(request) ?? undefined,
+      });
+    }),
+  );
 
-  app.post("/v1/activation/complete", async (request, reply) => {
-    const input = body(request);
-    return send(
-      reply,
-      await withTransaction(deps.pool, (tx) =>
-        completeActivation(tx, deps.clock, { token: text(input.token), challengeId: text(input.challengeId), code: text(input.code) }),
-      ),
-    );
-  });
+  app.post("/v1/join/approved", (request, reply) =>
+    asSignedIn(deps, request, reply, (tx, identity) => {
+      const input = body(request);
+      return joinFromApprovedRequest(tx, identity, deps.clock, { statusToken: text(input.statusToken), roles: roles(input.roles) });
+    }),
+  );
 
-  app.post("/v1/join/start", async (request, reply) => {
-    const input = body(request);
-    return send(
-      reply,
-      await issue(deps, (tx) =>
-        startInvitedJoin(tx, deps.clock, {
-          token: text(input.token),
-          phone: text(input.phone),
-          givenName: text(input.givenName) || undefined,
-          birthDate: text(input.birthDate) || undefined,
-          expectedTenantId: text(input.expectedTenantId) || undefined,
-        }),
-      ),
-    );
-  });
-
-  app.post("/v1/join/complete", async (request, reply) => {
-    const input = body(request);
-    return send(
-      reply,
-      await withTransaction(deps.pool, (tx) =>
-        completeInvitedJoin(tx, deps.clock, {
-          token: text(input.token),
-          challengeId: text(input.challengeId),
-          code: text(input.code),
-          roles: roles(input.roles),
-          messageLanguage: typeof input.messageLanguage === "string" ? input.messageLanguage : undefined,
-        }),
-      ),
-    );
-  });
+  // BL-004 A1: the member proved the new number on their own session with the foundation first.
+  app.post("/v1/me/number", (request, reply) => asMember(deps, request, reply, (tx, actor, identity) => confirmNumberChange(tx, actor, identity, deps.clock)));
 }

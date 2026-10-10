@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
-import { addHouseholdPerson, loadProfile, must, travelerFacts } from "../src/index.ts";
+import { addHouseholdPerson, loadProfile, must, travelerFacts, wardToday } from "../src/index.ts";
 import { OTHER_WARD, anonymous, asActor, openHarness, seedMember, type Harness } from "./harness.ts";
 
 const clock = fixedClock("2026-10-07T16:00:00.000Z");
@@ -59,4 +59,12 @@ test("without a tenant context seats_app sees no profiles and cannot read identi
   const rows = await anonymous(h, (tx) => tx.query("SELECT person_id FROM people_profile"));
   assert.equal(rows.length, 0);
   await assert.rejects(anonymous(h, (tx) => tx.query("SELECT * FROM person_auth_link")), /permission denied/);
+});
+
+test("wardToday refuses a ward outside the transaction's context instead of guessing another calendar", async () => {
+  // 03:30 UTC on 2026-10-08 is still 2026-10-07 in the ward's New York time zone.
+  const late = new Date("2026-10-08T03:30:00.000Z");
+  await assert.rejects(asActor(h, lars, (tx) => wardToday(tx, dana.tenantId, late)), /not this transaction's context/);
+  await assert.rejects(anonymous(h, (tx) => wardToday(tx, dana.tenantId, late)), /not this transaction's context/);
+  assert.equal(await asActor(h, dana, (tx) => wardToday(tx, dana.tenantId, late)), "2026-10-07", "control: the ward's own local date");
 });
