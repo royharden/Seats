@@ -4,6 +4,7 @@ import { commandEnvelopeSchema, type Clock } from "@seats/shared";
 import { fromNodeHeaders } from "better-auth/node";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import type { Pool } from "pg";
+import { applyResponsePolicies } from "../platform/http.ts";
 import type { SeatsAuth } from "./auth.ts";
 
 export interface ServerOptions {
@@ -29,6 +30,9 @@ function webRequest(request: FastifyRequest, origin: string): Request {
 export async function buildServer(options: ServerOptions): Promise<FastifyInstance> {
   const { pool, clock, auth, publicOrigin, requiredMigrations } = options;
   const app = Fastify({ logger: false });
+  // Addition 012: no-store on every response and neutral 404/422/500, for the foundation's routes
+  // and every plugin registered on this app.
+  applyResponsePolicies(app);
 
   // Contract 04: /health is process liveness without the database; /ready checks the database and
   // migration compatibility.

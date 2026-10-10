@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { loadRuntimeConfig, systemClock } from "@seats/shared";
 import pg from "pg";
 import { createAuth, type OtpSender } from "./auth.ts";
-import { buildServer } from "./server.ts";
+import { buildApp } from "./routes.ts";
 
 const forbidden = new Set([3100, 3101, 3102, 5433, 3300]);
 const port = Number(process.env.API_PORT ?? "3201");
@@ -45,6 +45,6 @@ const auth = createAuth({
 // /ready requires every migration this build ships; application start never migrates.
 const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "packages", "db", "migrations");
 const requiredMigrations = readdirSync(migrationsDir).filter((name) => name.endsWith(".sql")).map((name) => name.replace(/\.sql$/, "")).sort();
-const app = await buildServer({ pool, clock: systemClock(), auth, publicOrigin: config.publicBaseUrl, requiredMigrations });
+const app = await buildApp({ pool, clock: systemClock(), auth, publicOrigin: config.publicBaseUrl, requiredMigrations });
 await app.listen({ host, port });
 process.stdout.write(`${JSON.stringify({ service: "api", host, port, environment: config.environment })}\n`);

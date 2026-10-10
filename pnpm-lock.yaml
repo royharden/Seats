@@ -29,12 +29,21 @@ importers:
 
   apps/api:
     dependencies:
+      '@seats/auth':
+        specifier: workspace:*
+        version: link:../../packages/domain/auth
       '@seats/commands':
         specifier: workspace:*
         version: link:../../packages/domain/commands
+      '@seats/consent':
+        specifier: workspace:*
+        version: link:../../packages/domain/consent
       '@seats/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@seats/people':
+        specifier: workspace:*
+        version: link:../../packages/domain/people
       '@seats/shared':
         specifier: workspace:*
         version: link:../../packages/shared
