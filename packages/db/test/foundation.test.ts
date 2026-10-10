@@ -34,7 +34,7 @@ import {
 
 const clock = fixedClock("2026-10-11T15:00:00.000Z");
 const ORIGIN = "http://127.0.0.1:3200";
-const ALL_MIGRATIONS = ["0001_foundation", "0002_identity_worker", "0003_tenant_rls_authorize"];
+const ALL_MIGRATIONS = ["0001_foundation", "0002_identity_worker", "0003_tenant_rls_authorize", "0004_people"];
 let db: ScratchDatabase;
 let fixture: Fixture;
 let appPool: pg.Pool;

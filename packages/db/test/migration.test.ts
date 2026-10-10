@@ -133,7 +133,7 @@ test("the current 0001 is byte-for-byte the 4ce23c6 schema, so both paths share 
 });
 
 test("upgrading the prior schema applies only the new migration and retains every row", async () => {
-  assert.deepEqual(upgraded, ["0002_identity_worker", "0003_tenant_rls_authorize"]);
+  assert.deepEqual(upgraded, ["0002_identity_worker", "0003_tenant_rls_authorize", "0004_people"]);
   assert.ok(beforeRows.tenant_marker!.length === 2 && beforeRows.domain_outbox!.length === 2);
   assert.deepEqual(await snapshotRows(prior.ownerUrl), beforeRows);
 });
