@@ -8,7 +8,8 @@
  * - an exact retry replays the stored outcome, committed or refused, without running the handler;
  *   the same command id with another payload is an idempotency_conflict;
  * - envelope.expected_version must equal the ward's stream version, else version_conflict;
- * - a committed command advances the version with a conditional UPDATE ... WHERE version = expected.
+ * - a committed command advances the version with a conditional UPDATE ... WHERE version = expected;
+ * - a refusal is stored only after the handler's writes are rolled back to a savepoint (review F14).
  * A placeholder never satisfies a concurrent-replay-restart check on its own.
  */
 import type { Tx } from "@seats/db";
@@ -84,11 +85,16 @@ export async function runCommand<T>(
     await writeReceipt(tx, actor, envelope, digest, conflict, currentVersion, clock);
     return conflict;
   }
+  // Review F14: a refused command leaves no effects. The handler runs inside a savepoint that is
+  // rolled back before the refusal receipt is stored.
+  await tx.query("SAVEPOINT seats_command");
   const result = await handler(envelope.payload);
   if (!result.ok) {
+    await tx.query("ROLLBACK TO SAVEPOINT seats_command");
     await writeReceipt(tx, actor, envelope, digest, result, currentVersion, clock);
     return result;
   }
+  await tx.query("RELEASE SAVEPOINT seats_command");
   const advanced = await tx.query<{ version: number }>(
     `UPDATE tenant_stream SET version = version + 1 WHERE tenant_id = $1::uuid AND version = $2 RETURNING version`,
     [actor.tenantId, envelope.expected_version],

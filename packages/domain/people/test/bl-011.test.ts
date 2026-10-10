@@ -73,7 +73,7 @@ test("BL-011.A2 a declined sex is unspecified, 'not sure' is unknown (never none
   );
   paulRecord = added.personId;
   const revision = (await ownerRows<{ revision: number }>(h, "SELECT revision FROM people_profile WHERE person_id = $1::uuid", [ella]))[0]?.revision ?? 0;
-  must(await asActor(h, dana, (tx) => updateFacts(tx, dana, ella, revision, { carSeatNeed: "not-sure" })));
+  must(await asActor(h, dana, (tx) => updateFacts(tx, dana, clock, ella, revision, { carSeatNeed: "not-sure" })));
   const facts = await asActor(h, dana, (tx) => travelerFacts(tx, [paulRecord, ella], SUNDAY));
   assert.equal(facts[0]?.sex, "unspecified", "a male-sounding name infers nothing");
   assert.deepEqual(facts[0]?.missing, ["sex"]);
@@ -158,7 +158,7 @@ test("BL-011.A6 the record ends at 18, judged on the Sunday in question", async 
 
 test("BL-011.G1 another adult cannot change a claimed adult's details (request half needs WP-04)", async () => {
   const revision = (await ownerRows<{ revision: number }>(h, "SELECT revision FROM people_profile WHERE person_id = $1::uuid", [paul.actorId]))[0]?.revision ?? 0;
-  const refused = await asActor(h, dana, (tx) => updateFacts(tx, dana, paul.actorId, revision, { sex: null }));
+  const refused = await asActor(h, dana, (tx) => updateFacts(tx, dana, clock, paul.actorId, revision, { sex: null }));
   assert.equal(refused.ok, false);
   assert.equal(refused.ok ? "" : refused.message, "Only Paul can change Paul's details.");
   const unchanged = await ownerRows<{ sex: string }>(h, "SELECT sex FROM people_profile WHERE person_id = $1::uuid", [paul.actorId]);

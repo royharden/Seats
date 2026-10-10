@@ -60,13 +60,13 @@ export interface Verified extends Record<string, unknown> {
   tenant_id: string;
   person_id: string;
   contact_id: string | null;
-  /** The person this value already signs in, if any; known only after proving control of it. */
-  value_owner: string | null;
+  /** Whether this value already signs in someone else; who is never returned (review F9, F11). */
+  value_taken: boolean;
 }
 
 export async function verifyCode(tx: Tx, clock: Clock, challengeId: string, code: string): Promise<Verified | null> {
   const rows = await tx.query<Verified>(
-    `SELECT purpose, kind, value, tenant_id::text, person_id::text, contact_id::text, value_owner::text
+    `SELECT purpose, kind, value, tenant_id::text, person_id::text, contact_id::text, value_taken
      FROM seats_auth_verify($1::uuid, $2, $3::timestamptz)`,
     [challengeId, codeHash(challengeId, code), clock.now().toISOString()],
   );
@@ -221,8 +221,7 @@ export async function confirmNumberChange(
     return refuse("invalid", "code", NEUTRAL_CODE_FAILURE);
   }
   const now = clock.now().toISOString();
-  const owner = found.value_owner;
-  if (owner !== null && owner !== actor.actorId) {
+  if (found.value_taken) {
     await tx.query(
       `UPDATE contact_point SET state = 'verified', sign_in = false, verified_at = $3::timestamptz
        WHERE tenant_id = $1::uuid AND contact_id = $2::uuid`,

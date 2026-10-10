@@ -8,7 +8,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Tx } from "@seats/db";
 import type { AuthorizedContext, Clock } from "@seats/shared";
 import { assertIsoDate, type IsoDate } from "./dates.ts";
-import { CAPABILITY, currentHouseholdId, has, householdAdults, loadProfile } from "./records.ts";
+import { ADULTS_ACT_FOR_OTHERS, isAdultOn } from "./household.ts";
+import { CAPABILITY, currentHouseholdId, has, householdAdults, loadProfile, wardToday } from "./records.ts";
 import { ok, refuse, type Result } from "./result.ts";
 
 const TENANT = "NULLIF(current_setting('seats.tenant_id', true), '')::uuid";
@@ -29,6 +30,7 @@ export async function offerHouseholdLink(
   if (!has(actor, CAPABILITY.member)) return refuse("forbidden", "member", "Only a member can link a household.");
   const self = await loadProfile(tx, actor.actorId);
   if (self?.accountState !== "claimed") return refuse("forbidden", "account", "Sign in to your own account first.");
+  if (!(await isAdultOn(tx, actor.actorId, await wardToday(tx, actor.tenantId, clock.now())))) return refuse("forbidden", "adult", ADULTS_ACT_FOR_OTHERS);
   assertIsoDate(input.startsOn);
   const token = randomBytes(24).toString("base64url");
   const offerId = randomUUID();
@@ -64,6 +66,8 @@ export async function acceptHouseholdLink(
   }
   const self = await loadProfile(tx, actor.actorId);
   if (self?.accountState !== "claimed") return refuse("forbidden", "account", "Sign in to your own account first.");
+  // Review F13: a 14-to-17-year-old cannot join or form a household link for others.
+  if (!(await isAdultOn(tx, actor.actorId, await wardToday(tx, actor.tenantId, now)))) return refuse("forbidden", "adult", ADULTS_ACT_FOR_OTHERS);
   const startsOn = offer.starts_on;
   const own = await currentHouseholdId(tx, actor.actorId);
   let householdId = await currentHouseholdId(tx, offer.from_person_id);

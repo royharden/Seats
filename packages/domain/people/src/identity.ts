@@ -107,7 +107,11 @@ interface LinkRow extends Record<string, unknown> {
   state: string;
   confirmed_by: string | null;
   merged_at: Date | null;
-  moved: { households?: Array<{ household_id: string; record_left: boolean }>; guardian_links?: string[] };
+  moved: {
+    households?: Array<{ household_id: string; record_left: boolean }>;
+    guardian_links?: string[];
+    contacts?: Array<{ contact_id: string; state: string }>;
+  };
 }
 
 async function loadLink(tx: Tx, linkId: string): Promise<LinkRow | null> {
@@ -157,7 +161,7 @@ export async function confirmIdentityLink(
   if (recordHousehold && accountHousehold && recordHousehold !== accountHousehold) {
     return refuse("invalid", "household", "The person is in another household. Link the households first.");
   }
-  const moved: LinkRow["moved"] = { households: [], guardian_links: [] };
+  const moved: LinkRow["moved"] = { households: [], guardian_links: [], contacts: [] };
   if (recordHousehold) {
     await tx.query(`UPDATE household_member SET left_on = $3::date WHERE tenant_id = ${TENANT} AND household_id = $1::uuid AND person_id = $2::uuid`, [
       recordHousehold,
@@ -174,13 +178,23 @@ export async function confirmIdentityLink(
     }
     moved.households?.push({ household_id: recordHousehold, record_left: joined });
   }
+  // A parent record already held for the account by the same adult is kept; the record's copy is not
+  // moved onto it (review N1), so the live-record unique index can never be hit here.
   const guardianLinks = await tx.query<{ link_id: string }>(
-    `UPDATE guardian_link SET minor_id = $2::uuid WHERE tenant_id = ${TENANT} AND minor_id = $1::uuid AND state IN ('accepted', 'proposed')
-     RETURNING link_id::text`,
+    `UPDATE guardian_link g SET minor_id = $2::uuid
+     WHERE g.tenant_id = ${TENANT} AND g.minor_id = $1::uuid AND g.state IN ('accepted', 'proposed')
+       AND NOT EXISTS (SELECT 1 FROM guardian_link other WHERE other.tenant_id = g.tenant_id AND other.adult_id = g.adult_id
+                         AND other.minor_id = $2::uuid AND other.state IN ('proposed', 'accepted', 'disputed'))
+     RETURNING g.link_id::text`,
     [link.record_person_id, link.account_person_id],
   );
   moved.guardian_links = guardianLinks.map((row) => row.link_id);
   const now = clock.now().toISOString();
+  const setAside = await tx.query<{ contact_id: string; state: string }>(
+    `SELECT contact_id::text, state FROM contact_point WHERE tenant_id = ${TENANT} AND person_id = $1::uuid AND state IN ('unverified', 'pending') FOR UPDATE`,
+    [link.record_person_id],
+  );
+  moved.contacts = setAside;
   await tx.query(
     `UPDATE contact_point SET state = 'abandoned' WHERE tenant_id = ${TENANT} AND person_id = $1::uuid AND state IN ('unverified', 'pending')`,
     [link.record_person_id],
@@ -226,6 +240,13 @@ export async function undoIdentityLink(tx: Tx, actor: AuthorizedContext, clock: 
       link.moved.guardian_links,
       link.record_person_id,
     ]);
+  }
+  // Review N1: the numbers the merge set aside come back exactly as they were.
+  for (const contact of link.moved.contacts ?? []) {
+    await tx.query(
+      `UPDATE contact_point SET state = $2 WHERE tenant_id = ${TENANT} AND contact_id = $1::uuid AND state = 'abandoned'`,
+      [contact.contact_id, contact.state],
+    );
   }
   await tx.query(`UPDATE people_profile SET account_state = 'record', revision = revision + 1 WHERE tenant_id = ${TENANT} AND person_id = $1::uuid`, [
     link.record_person_id,

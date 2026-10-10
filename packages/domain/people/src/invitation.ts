@@ -32,17 +32,37 @@ export async function inviteTeen(tx: Tx, actor: AuthorizedContext, clock: Clock,
     return refuse("forbidden", "guardian", "Only a linked parent or guardian can invite this person.");
   }
   if (minor.accountState !== "record") return refuse("invalid", "claimed", "This person already has an account.");
-  return createInvitation(tx, actor, clock, "teen-activation", minorId);
+  return insertInvitation(tx, actor, clock, "teen-activation", minorId);
 }
 
+/**
+ * An adult member invites someone to join (BL-006); the invitation names nobody. Review N2:
+ * teen-activation and prepared-entry invitations are made only by inviteTeen and prepareEntry, each
+ * with its own authority check, never through this general entry point.
+ */
 export async function createInvitation(
+  tx: Tx,
+  actor: AuthorizedContext,
+  clock: Clock,
+  purpose: "membership",
+  subjectPersonId: null,
+): Promise<Result<{ invitationId: string; token: string }>> {
+  if (purpose !== "membership" || subjectPersonId !== null) return refuse("forbidden", "purpose", "That kind of invitation is made elsewhere.");
+  if (!has(actor, CAPABILITY.member)) return refuse("forbidden", "member", "Only a member can invite.");
+  const inviter = await loadProfile(tx, actor.actorId);
+  const today = await wardToday(tx, actor.tenantId, clock.now());
+  if (!inviter?.birthDate || ageOn(inviter.birthDate, today) < 18) return refuse("forbidden", "adult", "Only an adult member can invite someone to join.");
+  return insertInvitation(tx, actor, clock, "membership", null);
+}
+
+/** Writes an invitation after the caller checked its own authority. Not exported from the package index. */
+export async function insertInvitation(
   tx: Tx,
   actor: AuthorizedContext,
   clock: Clock,
   purpose: InvitationPurpose,
   subjectPersonId: string | null,
 ): Promise<Result<{ invitationId: string; token: string }>> {
-  if (!has(actor, CAPABILITY.member)) return refuse("forbidden", "member", "Only a member can invite.");
   const token = randomBytes(24).toString("base64url");
   const invitationId = randomUUID();
   const now = clock.now();

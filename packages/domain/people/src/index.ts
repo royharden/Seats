@@ -14,11 +14,13 @@ export {
 } from "./guardian.ts";
 export type { ParentRecord } from "./guardian.ts";
 export {
+  ADULTS_ACT_FOR_OTHERS,
   FACT_QUESTIONS,
   FACT_REASON,
   addHouseholdPerson,
   ensureHousehold,
   insertPerson,
+  isAdultOn,
   mayManage,
   mayRequestFor,
   partyHold,

@@ -35,7 +35,7 @@ after(async () => {
 test("BL-010.A1 the message language and both spoken languages with levels are stored, and her texts use Spanish", async () => {
   const saved = must(
     await asActor(h, ana, (tx) =>
-      saveLanguages(tx, ana, ana.actorId, {
+      saveLanguages(tx, ana, saturdayNight, ana.actorId, {
         messageLanguage: "es",
         spoken: [
           { language: "English", level: "fluent" },
@@ -59,8 +59,8 @@ test("BL-010.A1 the message language and both spoken languages with levels are s
 test("BL-010.A2 two drivers differing only in a spoken language present identical matching facts", async () => {
   const one = await seedMember(h, { givenName: "Driver One", birthDate: "1980-01-01", sex: "male" });
   const two = await seedMember(h, { givenName: "Driver Two", birthDate: "1980-01-01", sex: "male" });
-  must(await asActor(h, one, (tx) => saveLanguages(tx, one, one.actorId, { messageLanguage: "en", spoken: [{ language: "Portuguese", level: "fluent" }] })));
-  must(await asActor(h, two, (tx) => saveLanguages(tx, two, two.actorId, { messageLanguage: "en", spoken: [] })));
+  must(await asActor(h, one, (tx) => saveLanguages(tx, one, saturdayNight, one.actorId, { messageLanguage: "en", spoken: [{ language: "Portuguese", level: "fluent" }] })));
+  must(await asActor(h, two, (tx) => saveLanguages(tx, two, saturdayNight, two.actorId, { messageLanguage: "en", spoken: [] })));
   const facts = await asActor(h, one, (tx) => travelerFacts(tx, [one.actorId, two.actorId], SUNDAY));
   const strip = (fact: (typeof facts)[number] | undefined) => ({ ...fact, personId: undefined });
   assert.deepEqual(strip(facts[0]), strip(facts[1]));
@@ -73,13 +73,13 @@ test("BL-010.A3 an empty spoken list is valid, but with no message language her 
   const bea = await seedMember(h, { givenName: "Bea", birthDate: "1991-03-03", sex: "female", phone: "+15550100110" });
   await seedHousehold(h, [bea.actorId]);
   await seedConsent(h, bea.actorId, "+15550100110");
-  const saved = must(await asActor(h, bea, (tx) => saveLanguages(tx, bea, bea.actorId, { messageLanguage: null, spoken: [] })));
+  const saved = must(await asActor(h, bea, (tx) => saveLanguages(tx, bea, saturdayNight, bea.actorId, { messageLanguage: null, spoken: [] })));
   assert.deepEqual(saved, { messageLanguage: null, spoken: [] });
   const plan = await asActor(h, bea, (tx) => planNotices(tx, [bea.actorId], SUNDAY));
   assert.equal(plan[0]?.status, "language needed");
   await asActor(h, bea, (tx) => enqueueAssignmentNotices(tx, bea.tenantId, saturdayNight, "70000000-0000-4000-8000-000000000103", plan));
   assert.equal((await intents("70000000-0000-4000-8000-000000000103")).length, 0);
-  must(await asActor(h, bea, (tx) => saveLanguages(tx, bea, bea.actorId, { messageLanguage: "en", spoken: [] })));
+  must(await asActor(h, bea, (tx) => saveLanguages(tx, bea, saturdayNight, bea.actorId, { messageLanguage: "en", spoken: [] })));
   const control = await asActor(h, bea, (tx) => planNotices(tx, [bea.actorId], SUNDAY));
   assert.equal(control[0]?.status, "receiving", "control: picking a language turns her texts on");
 });
@@ -87,25 +87,25 @@ test("BL-010.A3 an empty spoken list is valid, but with no message language her 
 test("BL-010.A4 an unsupported language gets the three-language choice; Brazilian Portuguese never falls back", async () => {
   const before = await asActor(h, ana, (tx) => readLanguages(tx, ana.actorId));
   for (const choice of ["fr", "pt", "pt-PT", "Tagalog"]) {
-    const refused = await asActor(h, ana, (tx) => saveLanguages(tx, ana, ana.actorId, { messageLanguage: choice, spoken: [] }));
+    const refused = await asActor(h, ana, (tx) => saveLanguages(tx, ana, saturdayNight, ana.actorId, { messageLanguage: choice, spoken: [] }));
     assert.equal(refused.ok, false, choice);
     assert.equal(refused.ok ? "" : refused.message, PICK_MESSAGE_LANGUAGE);
   }
   assert.equal(PICK_MESSAGE_LANGUAGE, "Texts can be sent in English, Spanish or Brazilian Portuguese. Pick one.");
   assert.deepEqual(await asActor(h, ana, (tx) => readLanguages(tx, ana.actorId)), before, "nothing stored");
-  must(await asActor(h, ana, (tx) => saveLanguages(tx, ana, ana.actorId, { messageLanguage: "pt-BR", spoken: [] })));
+  must(await asActor(h, ana, (tx) => saveLanguages(tx, ana, saturdayNight, ana.actorId, { messageLanguage: "pt-BR", spoken: [] })));
   assert.equal(await asActor(h, ana, (tx) => renderLanguage(tx, ana.actorId)), "pt-BR");
-  must(await asActor(h, ana, (tx) => saveLanguages(tx, ana, ana.actorId, { messageLanguage: "es", spoken: [] })));
+  must(await asActor(h, ana, (tx) => saveLanguages(tx, ana, saturdayNight, ana.actorId, { messageLanguage: "es", spoken: [] })));
 });
 
 test("BL-010.G1 (domain part) a language change before sending keeps one commitment and renders in the new language", async () => {
-  must(await asActor(h, ana, (tx) => saveLanguages(tx, ana, ana.actorId, { messageLanguage: "en", spoken: [] })));
+  must(await asActor(h, ana, (tx) => saveLanguages(tx, ana, saturdayNight, ana.actorId, { messageLanguage: "en", spoken: [] })));
   const plan = await asActor(h, ana, (tx) => planNotices(tx, [ana.actorId], SUNDAY));
   await asActor(h, ana, (tx) => enqueueAssignmentNotices(tx, ana.tenantId, saturdayNight, "70000000-0000-4000-8000-000000000201", plan));
   const queued = await intents("70000000-0000-4000-8000-000000000201");
   assert.equal(queued.length, 1);
   assert.equal("language" in (queued[0]?.payload ?? {}), false, "the queued intent does not freeze a language");
-  must(await asActor(h, ana, (tx) => saveLanguages(tx, ana, ana.actorId, { messageLanguage: "es", spoken: [] })));
+  must(await asActor(h, ana, (tx) => saveLanguages(tx, ana, saturdayNight, ana.actorId, { messageLanguage: "es", spoken: [] })));
   assert.equal((await intents("70000000-0000-4000-8000-000000000201")).length, 1, "no second commitment");
   assert.deepEqual((await intents("70000000-0000-4000-8000-000000000201"))[0]?.payload, queued[0]?.payload, "the intent itself is unchanged");
   assert.equal(await asActor(h, ana, (tx) => renderLanguage(tx, ana.actorId)), "es");

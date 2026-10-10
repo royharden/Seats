@@ -26,7 +26,8 @@ export async function startActivation(tx: Tx, clock: Clock, input: { token: stri
   if (age === null || age < 14 || age > 17) return refuse("known_policy_denial", "age", TEEN_AGE_ONLY);
   const now = clock.now().toISOString();
   await tx.query(
-    `UPDATE contact_point SET state = 'abandoned' WHERE tenant_id = $1::uuid AND person_id = $2::uuid AND state IN ('pending', 'unverified') AND kind = 'phone'`,
+    // Only an earlier unfinished attempt is set aside; numbers the guardian entered stay until a code is proven (review N2).
+    `UPDATE contact_point SET state = 'abandoned' WHERE tenant_id = $1::uuid AND person_id = $2::uuid AND state = 'pending' AND kind = 'phone'`,
     [tenantId, subjectPersonId],
   );
   const contactId = randomUUID();
@@ -61,11 +62,18 @@ export async function completeActivation(
     return refuse("not_found", "link", UNUSABLE_LINK);
   }
   await setTransactionContext(tx, { tenantId: found.tenant_id, actorId: found.person_id, capabilities: [] });
-  if (found.value_owner && found.value_owner !== found.person_id) {
+  if (found.value_taken) {
     return refuse("invalid", "number", "That number already signs in another account. Use a different number.");
   }
+  const { age } = await subjectAgeToday(tx, found.tenant_id, clock, found.person_id);
+  if (age === null || age < 14 || age > 17) return refuse("known_policy_denial", "age", TEEN_AGE_ONLY);
   if (!(await consumeInvitation(tx, clock, opened.value.invitationId))) return refuse("not_found", "link", UNUSABLE_LINK);
   const now = clock.now().toISOString();
+  // The proven number replaces any number the guardian entered for texts (review N2).
+  await tx.query(
+    `UPDATE contact_point SET state = 'abandoned' WHERE tenant_id = $1::uuid AND person_id = $2::uuid AND kind = 'phone' AND state = 'unverified'`,
+    [found.tenant_id, found.person_id],
+  );
   await tx.query(`UPDATE contact_point SET state = 'verified', verified_at = $3::timestamptz WHERE tenant_id = $1::uuid AND contact_id = $2::uuid`, [
     found.tenant_id,
     found.contact_id,

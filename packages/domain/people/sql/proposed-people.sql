@@ -493,7 +493,9 @@ $body$;
 
 -- Issue a challenge bound to a known tenant and person: a signed-in number change, or a sign-up
 -- started from an invitation or join code. The value's current owner is not consulted here;
--- verification decides what the proven value may become.
+-- verification decides what the proven value may become. Review F11: the ward and person must be the
+-- transaction's own context (set by the caller from its authenticated or link-derived result), and
+-- the contact must be that person's pending number; a caller-chosen ward or person is refused.
 CREATE FUNCTION seats_auth_issue_bound(
   p_challenge uuid, p_purpose text, p_kind text, p_value text, p_tenant uuid, p_person uuid,
   p_contact uuid, p_code_hash text, p_now timestamptz, p_ttl interval, p_limit integer, p_window interval
@@ -508,6 +510,17 @@ BEGIN
   IF p_purpose NOT IN ('sign-up', 'number-change') THEN
     RAISE EXCEPTION 'unsupported bound purpose %', p_purpose;
   END IF;
+  IF p_tenant IS DISTINCT FROM NULLIF(current_setting('seats.tenant_id', true), '')::uuid
+     OR p_person IS DISTINCT FROM NULLIF(current_setting('seats.actor_id', true), '')::uuid THEN
+    RAISE EXCEPTION 'challenge ward or person does not match the transaction context';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM contact_point c
+    WHERE c.tenant_id = p_tenant AND c.contact_id = p_contact AND c.person_id = p_person
+      AND c.kind = p_kind AND c.value = p_value AND c.state = 'pending'
+  ) THEN
+    RAISE EXCEPTION 'challenge contact is not this person''s pending number';
+  END IF;
   SELECT count(*) INTO v_recent FROM sign_in_challenge
   WHERE kind = p_kind AND value = p_value AND created_at > p_now - p_window;
   INSERT INTO sign_in_challenge
@@ -521,7 +534,7 @@ $body$;
 -- Check a code. Consumes the challenge on success; counts every attempt; at most five attempts.
 -- A challenge that opened nobody never succeeds.
 CREATE FUNCTION seats_auth_verify(p_challenge uuid, p_code_hash text, p_now timestamptz)
-RETURNS TABLE (purpose text, kind text, value text, tenant_id uuid, person_id uuid, contact_id uuid, value_owner uuid)
+RETURNS TABLE (purpose text, kind text, value text, tenant_id uuid, person_id uuid, contact_id uuid, value_taken boolean)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
@@ -539,17 +552,61 @@ BEGIN
     RETURN;
   END IF;
   UPDATE sign_in_challenge c SET consumed_at = p_now WHERE c.challenge_id = p_challenge;
-  -- The owner of a verified sign-in value, returned only to a caller that just proved control of it
-  -- (review F9: there is no free-standing ownership lookup).
+  -- Only whether the proven value already signs in someone else; never who (review F9, F11).
   RETURN QUERY SELECT v.purpose, v.kind, v.value, v.tenant_id, v.person_id, v.contact_id,
-    (SELECT owner_contact.person_id FROM contact_point owner_contact
-     WHERE owner_contact.kind = v.kind AND owner_contact.value = v.value
-       AND owner_contact.state = 'verified' AND owner_contact.sign_in);
+    EXISTS (SELECT 1 FROM contact_point owner_contact
+            WHERE owner_contact.kind = v.kind AND owner_contact.value = v.value
+              AND owner_contact.state = 'verified' AND owner_contact.sign_in
+              AND owner_contact.person_id <> v.person_id);
 END;
 $body$;
 
+-- BL-007 A4: when someone joining from a prepared entry proves a number that already signs in an
+-- account in the same ward, record a link candidate for both sides. The owner's identity never leaves
+-- the database; nothing is merged. Requires the just-consumed sign-up challenge for the context person.
+CREATE FUNCTION seats_people_note_number_owner(p_challenge uuid, p_now timestamptz)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $body$
+DECLARE
+  v sign_in_challenge%ROWTYPE;
+  v_owner uuid;
+  v_link uuid := gen_random_uuid();
+BEGIN
+  SELECT * INTO v FROM sign_in_challenge c WHERE c.challenge_id = p_challenge;
+  IF NOT FOUND OR v.purpose <> 'sign-up' OR v.consumed_at IS NULL OR v.consumed_at < p_now - interval '5 minutes'
+     OR v.tenant_id IS DISTINCT FROM NULLIF(current_setting('seats.tenant_id', true), '')::uuid
+     OR v.person_id IS DISTINCT FROM NULLIF(current_setting('seats.actor_id', true), '')::uuid THEN
+    RETURN false;
+  END IF;
+  SELECT o.person_id INTO v_owner FROM contact_point o
+  JOIN people_profile p ON p.tenant_id = o.tenant_id AND p.person_id = o.person_id AND p.account_state = 'claimed'
+  WHERE o.tenant_id = v.tenant_id AND o.kind = v.kind AND o.value = v.value AND o.state = 'verified' AND o.sign_in
+    AND o.person_id <> v.person_id;
+  IF v_owner IS NULL THEN
+    RETURN false;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM identity_link l WHERE l.tenant_id = v.tenant_id AND l.record_person_id = v.person_id
+                   AND l.account_person_id = v_owner AND l.state IN ('proposed', 'subject-accepted')) THEN
+    INSERT INTO identity_link (tenant_id, link_id, record_person_id, account_person_id, state, proposed_at)
+    VALUES (v.tenant_id, v_link, v.person_id, v_owner, 'proposed', p_now);
+    INSERT INTO account_notice (tenant_id, notice_id, person_id, kind, detail, created_at)
+    VALUES (v.tenant_id, gen_random_uuid(), v_owner, 'link-candidate', jsonb_build_object('link_id', v_link::text), p_now);
+  END IF;
+  RETURN true;
+END;
+$body$;
+REVOKE ALL ON FUNCTION seats_people_note_number_owner(uuid, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION seats_people_note_number_owner(uuid, timestamptz) TO seats_app;
+
 -- A session for the person a just-consumed challenge proved, only when that person already holds a
--- membership in the challenge's tenant. Sign-in never creates membership (decisions.T2-005).
+-- membership in the challenge's tenant and the challenge belongs to this transaction's context.
+-- Review F11: purpose 'sign-in'; or 'sign-up' only when the membership came from a consumed
+-- invitation naming that person (teen activation, membership invitation, prepared entry) or an
+-- accepted join request bound to them. Never a number-change challenge. Sign-in never creates
+-- membership (decisions.T2-005).
 CREATE FUNCTION seats_auth_open_session(p_challenge uuid, p_token_hash text, p_expires timestamptz, p_now timestamptz)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -561,6 +618,23 @@ DECLARE
 BEGIN
   SELECT * INTO v FROM sign_in_challenge c WHERE c.challenge_id = p_challenge;
   IF NOT FOUND OR v.person_id IS NULL OR v.consumed_at IS NULL OR v.consumed_at < p_now - interval '5 minutes' THEN
+    RETURN false;
+  END IF;
+  IF v.tenant_id IS DISTINCT FROM NULLIF(current_setting('seats.tenant_id', true), '')::uuid
+     OR v.person_id IS DISTINCT FROM NULLIF(current_setting('seats.actor_id', true), '')::uuid THEN
+    RETURN false;
+  END IF;
+  IF v.purpose = 'sign-up' THEN
+    IF NOT (
+      EXISTS (SELECT 1 FROM invitation i WHERE i.tenant_id = v.tenant_id AND i.state = 'consumed'
+                AND (i.subject_person_id = v.person_id
+                     OR EXISTS (SELECT 1 FROM enrollment_entry e WHERE e.tenant_id = v.tenant_id AND e.invitation_id = i.invitation_id
+                                  AND e.subject_person_id = v.person_id AND e.state = 'accepted')))
+      OR EXISTS (SELECT 1 FROM join_request r WHERE r.tenant_id = v.tenant_id AND r.person_id = v.person_id AND r.state = 'accepted')
+    ) THEN
+      RETURN false;
+    END IF;
+  ELSIF v.purpose <> 'sign-in' THEN
     RETURN false;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM membership m WHERE m.tenant_id = v.tenant_id AND m.person_id = v.person_id) THEN

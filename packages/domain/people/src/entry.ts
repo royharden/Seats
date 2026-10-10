@@ -10,7 +10,7 @@ import type { Tx } from "@seats/db";
 import type { AuthorizedContext, Clock } from "@seats/shared";
 import { ageOn, assertIsoDate, type IsoDate } from "./dates.ts";
 import { insertPerson, mayManage } from "./household.ts";
-import { createInvitation, openInvitation } from "./invitation.ts";
+import { insertInvitation, openInvitation } from "./invitation.ts";
 import { tokenDigest } from "./links.ts";
 import { CAPABILITY, has, liveGuardianLink, loadProfile, readsRoster, shareHousehold, wardToday, type Profile } from "./records.ts";
 import { ok, refuse, type Result } from "./result.ts";
@@ -197,7 +197,7 @@ export async function prepareEntry(
     [personId, input.givenName.trim(), input.birthDate],
   );
   const possibleDuplicate = (duplicates[0]?.n ?? 0) > 0;
-  const invitation = await createInvitation(tx, { ...actor, capabilities: [...actor.capabilities, CAPABILITY.member] }, clock, "prepared-entry", personId);
+  const invitation = await insertInvitation(tx, actor, clock, "prepared-entry", personId);
   if (!invitation.ok) return invitation;
   const entryId = randomUUID();
   await tx.query(

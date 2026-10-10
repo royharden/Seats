@@ -3,9 +3,9 @@
  * is rendered; an unsupported choice fails closed. Spoken languages are stored but never read by matching.
  */
 import type { Tx } from "@seats/db";
-import type { AuthorizedContext } from "@seats/shared";
+import type { AuthorizedContext, Clock } from "@seats/shared";
 import { mayManage } from "./household.ts";
-import { loadProfile, type MessageLanguage } from "./records.ts";
+import { loadProfile, wardToday, type MessageLanguage } from "./records.ts";
 import { ok, refuse, type Result } from "./result.ts";
 
 export const MESSAGE_LANGUAGES: ReadonlyArray<{ code: MessageLanguage; name: string }> = [
@@ -52,12 +52,13 @@ export async function readLanguages(tx: Tx, personId: string): Promise<LanguageP
 export async function saveLanguages(
   tx: Tx,
   actor: AuthorizedContext,
+  clock: Clock,
   personId: string,
   input: { messageLanguage: string | null; spoken: Array<{ language: string; level: string }> },
 ): Promise<Result<LanguageProfile>> {
   const target = await loadProfile(tx, personId, true);
   if (!target) return refuse("not_found", "person", "That person is not available.");
-  if (!(await mayManage(tx, actor, target))) {
+  if (!(await mayManage(tx, actor, target, await wardToday(tx, actor.tenantId, clock.now())))) {
     return refuse("forbidden", "own-details", `Only ${target.givenName} can change ${target.givenName}'s languages.`);
   }
   if (input.messageLanguage !== null && !isMessageLanguage(input.messageLanguage)) {

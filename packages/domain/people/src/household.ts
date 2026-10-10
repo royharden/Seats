@@ -19,6 +19,7 @@ import {
   type CarSeatNeed,
   type Profile,
   type Sex,
+  wardToday,
 } from "./records.ts";
 import { ok, refuse, type Result } from "./result.ts";
 
@@ -103,8 +104,15 @@ export async function addHouseholdPerson(
   input: TravelerInput,
   on: IsoDate,
 ): Promise<Result<{ personId: string; householdId: string; guardianLinkId: string | null }>> {
+  // Every check runs before the first write, so a refusal leaves nothing behind (review F14).
   if (!has(actor, CAPABILITY.member)) return refuse("forbidden", "member", "Only a member can add people to a household.");
+  if (!(await isAdultOn(tx, actor.actorId, on))) return refuse("forbidden", "adult", ADULTS_ACT_FOR_OTHERS);
   if (!input.givenName.trim()) return refuse("invalid", "name", "Enter a first name.");
+  if (input.birthDate !== null && !isIsoDate(input.birthDate)) return refuse("invalid", "birth-date", "Use a date like 2019-03-14.");
+  if (input.iAmParentOrGuardian) {
+    if (input.birthDate === null) return refuse("missing_fact", "birth-date", "Add the child's birth date first.");
+    if (ageOn(input.birthDate, on) >= 18) return refuse("known_policy_denial", "adult", "A parent or guardian record is only for someone under 18.");
+  }
   const householdId = await ensureHousehold(tx, actor, clock, on);
   const personId = await insertPerson(tx, actor.tenantId, actor.actorId, clock, {
     givenName: input.givenName.trim(),
@@ -137,26 +145,46 @@ export async function addHouseholdPerson(
   return ok({ personId, householdId, guardianLinkId });
 }
 
-/**
- * Who may change a person's details. A claimed adult: only themselves (BL-002 A3, BL-011 G1).
- * An unclaimed record: a live parent-or-guardian or an adult currently in the same household.
- * Having created the record grants nothing once the households separate (BL-002 G1).
- */
-export async function mayManage(tx: Tx, actor: AuthorizedContext, target: Profile): Promise<boolean> {
-  if (target.personId === actor.actorId) return true;
-  if (target.accountState !== "record") return false;
-  if (await liveGuardianLink(tx, actor.actorId, target.personId)) return true;
-  return shareHousehold(tx, actor.actorId, target.personId);
+/** Shown when a 14-to-17-year-old tries to act for someone else (contract 04, teen row). */
+export const ADULTS_ACT_FOR_OTHERS = "Only an adult in the household can do this for someone else.";
+
+function isIsoDate(value: string): boolean {
+  try {
+    assertIsoDate(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when the person has a birth date on record and is 18 or older on `on`. */
+export async function isAdultOn(tx: Tx, personId: string, on: IsoDate): Promise<boolean> {
+  const profile = await loadProfile(tx, personId);
+  return Boolean(profile?.birthDate && ageOn(profile.birthDate, on) >= 18);
 }
 
 /**
- * Who may request a ride for a person (BL-002 A3, `A §B`): the person, any current member of the
- * same household, or a live parent-or-guardian. Requesting gives no authority over their account.
+ * Who may change a person's details on `on`. A claimed adult: only themselves (BL-002 A3, BL-011 G1).
+ * An unclaimed record: a live parent-or-guardian, or an adult (18+, birth date on record) currently in
+ * the same household. A 14-to-17-year-old acts for themselves only (contract 04 teen row, review F13).
+ * Having created the record grants nothing once the households separate (BL-002 G1).
  */
-export async function mayRequestFor(tx: Tx, actor: AuthorizedContext, personId: string): Promise<boolean> {
+export async function mayManage(tx: Tx, actor: AuthorizedContext, target: Profile, on: IsoDate): Promise<boolean> {
+  if (target.personId === actor.actorId) return true;
+  if (target.accountState !== "record") return false;
+  if (await liveGuardianLink(tx, actor.actorId, target.personId)) return true;
+  return (await isAdultOn(tx, actor.actorId, on)) && (await shareHousehold(tx, actor.actorId, target.personId));
+}
+
+/**
+ * Who may request a ride for a person on `on` (BL-002 A3, `A §B`): the person, an adult who is a
+ * current member of the same household, or a live parent-or-guardian. A teen requests only for
+ * themselves (BL-003, review F13). Requesting gives no authority over anyone's account.
+ */
+export async function mayRequestFor(tx: Tx, actor: AuthorizedContext, personId: string, on: IsoDate): Promise<boolean> {
   if (personId === actor.actorId) return true;
   if (await liveGuardianLink(tx, actor.actorId, personId)) return true;
-  return shareHousehold(tx, actor.actorId, personId);
+  return (await isAdultOn(tx, actor.actorId, on)) && (await shareHousehold(tx, actor.actorId, personId));
 }
 
 export interface FactPatch {
@@ -168,13 +196,14 @@ export interface FactPatch {
 export async function updateFacts(
   tx: Tx,
   actor: AuthorizedContext,
+  clock: Clock,
   personId: string,
   expectedRevision: number,
   patch: FactPatch,
 ): Promise<Result<{ revision: number }>> {
   const target = await loadProfile(tx, personId, true);
   if (!target) return refuse("not_found", "person", "That person is not available.");
-  if (!(await mayManage(tx, actor, target))) {
+  if (!(await mayManage(tx, actor, target, await wardToday(tx, actor.tenantId, clock.now())))) {
     return refuse("forbidden", "own-details", `Only ${target.givenName} can change ${target.givenName}'s details.`);
   }
   if (target.revision !== expectedRevision) return refuse("version_conflict", "revision", "These details changed. Reload and try again.");

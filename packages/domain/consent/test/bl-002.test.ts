@@ -139,15 +139,15 @@ test("BL-002.A3 Rafael cannot change Carla's phone, consent or preferences, and 
   assert.equal(phone.ok, false);
   const consent = await asActor(h, rafael, (tx) => recordVerbalOk(tx, rafael, thursday, { personId: carla.actorId, phone: "+15550102002" }));
   assert.equal(consent.ok ? "" : consent.family, "forbidden");
-  const language = await asActor(h, rafael, (tx) => saveLanguages(tx, rafael, carla.actorId, { messageLanguage: "en", spoken: [] }));
+  const language = await asActor(h, rafael, (tx) => saveLanguages(tx, rafael, thursday, carla.actorId, { messageLanguage: "en", spoken: [] }));
   assert.equal(language.ok ? "" : language.message, "Only Carla can change Carla's languages.");
   const revision = (await asActor(h, rafael, (tx) => loadProfile(tx, carla.actorId)))?.revision ?? 0;
-  const facts = await asActor(h, rafael, (tx) => updateFacts(tx, rafael, carla.actorId, revision, { sex: null }));
+  const facts = await asActor(h, rafael, (tx) => updateFacts(tx, rafael, thursday, carla.actorId, revision, { sex: null }));
   assert.equal(facts.ok, false);
   const profile = await asActor(h, rafael, (tx) => loadProfile(tx, carla.actorId));
   assert.equal(profile?.messageLanguage, "pt-BR");
-  assert.equal(await asActor(h, rafael, (tx) => mayRequestFor(tx, rafael, carla.actorId)), true);
-  assert.equal(await asActor(h, rafael, (tx) => mayRequestFor(tx, rafael, lia)), true);
+  assert.equal(await asActor(h, rafael, (tx) => mayRequestFor(tx, rafael, carla.actorId, SATURDAY)), true);
+  assert.equal(await asActor(h, rafael, (tx) => mayRequestFor(tx, rafael, lia, SATURDAY)), true);
 });
 
 test("BL-002.A5 (WP-02 part) forming a household copies nothing about a person; the self-block itself is WP-10's", async () => {
@@ -177,9 +177,9 @@ test("BL-002.G1 leaving keeps both accounts and memberships, hands shared reques
   assert.equal(items.length, 1);
   assert.deepEqual(Object.keys(items[0]?.detail ?? {}), ["household_id"], "no reason and no person is recorded");
   assert.equal(await asActor(h, rafael, (tx) => shareHousehold(tx, rafael.actorId, carla.actorId)), false);
-  assert.equal(await asActor(h, rafael, (tx) => mayRequestFor(tx, rafael, carla.actorId)), false);
+  assert.equal(await asActor(h, rafael, (tx) => mayRequestFor(tx, rafael, carla.actorId, SATURDAY)), false);
   const target = await asActor(h, rafael, (tx) => loadProfile(tx, carla.actorId));
-  assert.equal(await asActor(h, rafael, (tx) => mayManage(tx, rafael, target ?? (undefined as never))), false);
+  assert.equal(await asActor(h, rafael, (tx) => mayManage(tx, rafael, target ?? (undefined as never), SATURDAY)), false);
   const plan = await asActor(h, carla, (tx) => planNotices(tx, [carla.actorId], SUNDAY));
   assert.ok(!plan.some((entry) => entry.personId === rafael.actorId), "Rafael gets nothing about Carla's rides");
 });
@@ -214,4 +214,29 @@ test("BL-002.G2 a leader and the parties separate a mistaken merge; consent is n
   );
   assert.ok(history.some((row) => row.person_id === marta.actorId), "Marta's own period in the household stays attributed to her");
   assert.equal((await ownerRows(h, "SELECT 1 FROM household_member WHERE person_id = $1::uuid AND left_on IS NULL", [marta.actorId])).length, 0);
+});
+
+test("BL-002.A2/G2 undo window: allowed on day 29, refused on day 31; an undo restores the numbers the merge set aside", async () => {
+  const setUp = async (name: string, phone: string, born: string) => {
+    const record = must(
+      await asActor(h, rafael, (tx) =>
+        addHouseholdPerson(tx, rafael, thursday, { givenName: name, birthDate: born, sex: "female", carSeatNeed: "none", phone }, THURSDAY),
+      ),
+    ).personId;
+    const account = await seedMember(h, { givenName: name, birthDate: born, sex: "female", phone: `${phone}9` });
+    const linkId = must(await asActor(h, sam, (tx) => proposeIdentityLink(tx, sam, thursday, { recordId: record, accountId: account.actorId, on: THURSDAY })));
+    must(await asActor(h, account, (tx) => answerIdentityLink(tx, account, thursday, linkId, true)));
+    must(await asActor(h, rafael, (tx) => confirmIdentityLink(tx, rafael, thursday, linkId, THURSDAY)));
+    return { record, linkId };
+  };
+  const early = await setUp("Nadia", "+1555010207", "1977-07-07");
+  assert.deepEqual(await ownerRows(h, "SELECT state FROM contact_point WHERE person_id = $1::uuid", [early.record]), [{ state: "abandoned" }], "the merge set the number aside");
+  const day29 = fixedClock("2026-11-06T15:00:00.000Z");
+  assert.equal(must(await asActor(h, rafael, (tx) => undoIdentityLink(tx, rafael, day29, early.linkId, "2026-11-06"))), "undone");
+  assert.deepEqual(await ownerRows(h, "SELECT state FROM contact_point WHERE person_id = $1::uuid", [early.record]), [{ state: "unverified" }], "review N1: restored exactly");
+  const late = await setUp("Olivia", "+1555010208", "1976-06-06");
+  const day31 = fixedClock("2026-11-08T15:00:00.000Z");
+  const refused = await asActor(h, rafael, (tx) => undoIdentityLink(tx, rafael, day31, late.linkId, "2026-11-08"));
+  assert.equal(refused.ok ? "" : refused.reason, "window");
+  assert.deepEqual(await ownerRows(h, "SELECT account_state FROM people_profile WHERE person_id = $1::uuid", [late.record]), [{ account_state: "merged" }]);
 });

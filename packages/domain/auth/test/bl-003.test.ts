@@ -67,11 +67,11 @@ test("BL-003.A1 the invited teen activates the existing person, gets no text bef
   assert.equal((await ownerRows(h, "SELECT 1 FROM text_consent WHERE person_id = $1::uuid", [mateo])).length, 0);
   assert.equal((await ownerRows(h, "SELECT 1 FROM domain_outbox WHERE payload::text LIKE '%+15550103002%'")).length, 0, "texted nothing");
   const mateoActor = { tenantId: elena.tenantId, actorId: mateo, capabilities: ["member"] };
-  must(await asActor(h, mateoActor, (tx) => saveLanguages(tx, mateoActor, mateo, { messageLanguage: "es", spoken: [] })));
-  const byElena = await asActor(h, elena, (tx) => saveLanguages(tx, elena, mateo, { messageLanguage: "en", spoken: [] }));
+  must(await asActor(h, mateoActor, (tx) => saveLanguages(tx, mateoActor, thursday, mateo, { messageLanguage: "es", spoken: [] })));
+  const byElena = await asActor(h, elena, (tx) => saveLanguages(tx, elena, thursday, mateo, { messageLanguage: "en", spoken: [] }));
   assert.equal(byElena.ok, false, "Elena does not hold his private settings");
   assert.equal((await asActor(h, elena, (tx) => loadProfile(tx, mateo)))?.messageLanguage, "es");
-  assert.equal(await asActor(h, elena, (tx) => mayRequestFor(tx, elena, mateo)), true, "she keeps household requests");
+  assert.equal(await asActor(h, elena, (tx) => mayRequestFor(tx, elena, mateo, THURSDAY)), true, "she keeps household requests");
   assert.deepEqual(teenHome("2012-10-07", SUNDAY), {
     may: ["Request rides for yourself. Each ride is checked against the community's ride rules."],
     mayNot: ["Drive. Drivers must be 18 or older."],

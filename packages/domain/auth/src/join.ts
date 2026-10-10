@@ -17,7 +17,6 @@ import {
   loadProfile,
   ok,
   openInvitation,
-  recordLinkCandidate,
   refuse,
   saveLanguages,
   tokenDigest,
@@ -116,6 +115,8 @@ export async function startInvitedJoin(
     );
   }
   if (!subjectId || !entryId) return refuse("not_found", "link", UNUSABLE_LINK);
+  // Review F11: the code is issued for the subject in its own context, never for a caller-chosen person.
+  await setTransactionContext(tx, { tenantId, actorId: subjectId, capabilities: [] });
   const subject = await loadProfile(tx, subjectId);
   if (subject?.accountState !== "record") return refuse("not_found", "link", UNUSABLE_LINK);
   if (subject.birthDate && ageOn(subject.birthDate, today) < 18) return refuse("known_policy_denial", "adult", ADULTS_ONLY);
@@ -145,10 +146,9 @@ export async function completeInvitedJoin(
   );
   const entryId = entry[0]?.entry_id;
   if (!entryId) return refuse("not_found", "link", UNUSABLE_LINK);
-  if (found.value_owner && found.value_owner !== found.person_id) {
-    const today = await wardToday(tx, found.tenant_id, clock.now());
-    const owner = await loadProfile(tx, found.value_owner);
-    if (owner?.accountState === "claimed") await recordLinkCandidate(tx, found.tenant_id, clock, found.person_id, found.value_owner, today);
+  if (found.value_taken) {
+    // BL-007 A4: a link candidate for both sides, recorded inside the database so the owner is never named here.
+    await tx.query(`SELECT seats_people_note_number_owner($1::uuid, $2::timestamptz)`, [input.challengeId, clock.now().toISOString()]);
     return refuse("invalid", "number", NUMBER_TAKEN);
   }
   if (!(await consumeInvitation(tx, clock, opened.value.invitationId))) return refuse("not_found", "link", UNUSABLE_LINK);
@@ -165,7 +165,7 @@ export async function completeInvitedJoin(
   if (!member.ok) return member;
   if (input.messageLanguage !== undefined) {
     const self = { tenantId: found.tenant_id, actorId: found.person_id, capabilities: ["member"] };
-    const saved = await saveLanguages(tx, self, found.person_id, { messageLanguage: input.messageLanguage, spoken: [] });
+    const saved = await saveLanguages(tx, self, clock, found.person_id, { messageLanguage: input.messageLanguage, spoken: [] });
     if (!saved.ok) return saved;
   }
   const sessionToken = await createSession(tx, input.challengeId, clock);
@@ -210,6 +210,7 @@ export async function startApprovedJoin(tx: Tx, clock: Clock, input: { statusTok
     });
     await tx.query(`UPDATE join_request SET person_id = $3::uuid WHERE tenant_id = $1::uuid AND request_id = $2::uuid`, [request.tenant_id, request.request_id, personId]);
   }
+  await setTransactionContext(tx, { tenantId: request.tenant_id, actorId: personId, capabilities: [] });
   return ok(await issueSignUp(tx, clock, request.tenant_id, personId, row.phone));
 }
 
@@ -229,7 +230,7 @@ export async function completeApprovedJoin(
     [found.tenant_id, request.request_id, found.person_id],
   );
   if ((bound[0]?.n ?? 0) !== 1) return refuse("not_found", "request", "Waiting for approval");
-  if (found.value_owner && found.value_owner !== found.person_id) return refuse("invalid", "number", NUMBER_TAKEN);
+  if (found.value_taken) return refuse("invalid", "number", NUMBER_TAKEN);
   await claimWithNumber(tx, clock, found);
   await tx.query(`UPDATE join_request SET state = 'accepted' WHERE tenant_id = $1::uuid AND request_id = $2::uuid`, [found.tenant_id, request.request_id]);
   const member = await beginMembership(tx, found.tenant_id, found.person_id, clock, input.roles, { basis: "join-request", requestId: request.request_id });

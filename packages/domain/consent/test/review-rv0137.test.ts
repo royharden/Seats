@@ -7,7 +7,7 @@ import { after, before, test } from "node:test";
 import { addHouseholdPerson, must } from "@seats/people";
 import { asActor, openHarness, ownerRows, seedConsent, seedHousehold, seedMember, type Harness } from "@seats/people/test-harness";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
-import { householdLine, planNotices, recordVerbalOk } from "../src/index.ts";
+import { correctRecordNumber, householdLine, planNotices, recordVerbalOk } from "../src/index.ts";
 
 const clock = fixedClock("2026-10-08T15:00:00.000Z");
 let h: Harness;
@@ -61,4 +61,19 @@ test("F5: a claimed adult who declined a birth date still gets their own notice 
   await seedConsent(h, minor.actorId, "+15550198022");
   const childPlan = await asActor(h, minor, (tx) => planNotices(tx, [minor.actorId], "2026-10-11"));
   assert.ok(!childPlan.some((entry) => entry.personId === minor.actorId), "control: a known age under 14 still gets no own channel");
+});
+
+test("F13 (second review): a 15-year-old cannot correct a sibling's number; the adult can", async () => {
+  const parent = await seedMember(h, { givenName: "Marta", birthDate: "1980-01-01", sex: "female", phone: "+15550198031" });
+  const teen = await seedMember(h, { givenName: "Tiago", birthDate: "2011-01-01", sex: "male", phone: "+15550198032" });
+  await seedHousehold(h, [parent.actorId, teen.actorId]);
+  const sibling = must(
+    await asActor(h, parent, (tx) =>
+      addHouseholdPerson(tx, parent, clock, { givenName: "Bia", birthDate: "2017-06-06", sex: "female", carSeatNeed: "none", phone: "+15550198033", iAmParentOrGuardian: true }, "2026-10-08"),
+    ),
+  ).personId;
+  const byTeen = await asActor(h, teen, (tx) => correctRecordNumber(tx, teen, clock, { personId: sibling, phone: "+15550198034", misdelivered: false }));
+  assert.equal(byTeen.ok ? "" : byTeen.family, "forbidden");
+  assert.equal((await ownerRows(h, "SELECT 1 FROM contact_point WHERE value = '+15550198034'")).length, 0);
+  must(await asActor(h, parent, (tx) => correctRecordNumber(tx, parent, clock, { personId: sibling, phone: "+15550198034", misdelivered: false })));
 });
