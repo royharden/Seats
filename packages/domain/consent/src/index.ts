@@ -18,8 +18,3 @@ export {
   textPhone,
 } from "./text-consent.ts";
 export type { PlannedRecipient, PromptTrigger, RecipientStatus, TextPhone } from "./text-consent.ts";
-
-// PLACEHOLDER seats-d02-text-sink: T1 in-memory notice log, still used by the T1 view functions.
-export { publishHouseholdNotices } from "./consent.ts";
-export type { NoticePlan } from "./consent.ts";
-export { PLACEHOLDER_TEXT_SINK, PlaceholderTextSink } from "./placeholders.ts";

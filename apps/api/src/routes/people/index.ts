@@ -1,22 +1,166 @@
-import { Directory, type PersonId, type Result, type Seat } from "../../../../../packages/domain/people/src/directory.ts";
+/**
+ * WP-02 people routes: household people and facts, languages, parent-or-guardian records, household
+ * links, invitations, prepared entries and no-phone arrangements. Replaces the T1 view functions that
+ * called the in-memory Directory. Authority is checked in the domain on every request.
+ * PLACEHOLDER seats-d02-api-wiring (see ./http.ts).
+ */
+import type { FastifyInstance } from "fastify";
+import {
+  acceptHouseholdLink,
+  addHouseholdPerson,
+  answerGuardianProposal,
+  createInvitation,
+  driverEligibility,
+  endGuardianLink,
+  entryForPreparer,
+  leaveHousehold,
+  loadProfile,
+  mayManage,
+  offerHouseholdLink,
+  ok,
+  parentRecord,
+  prepareEntry,
+  proposeGuardian,
+  readLanguages,
+  recordNoPhoneArrangement,
+  refuse,
+  revokeInvitation,
+  saveLanguages,
+  updateFacts,
+  viewPerson,
+  wardToday,
+  type FactPatch,
+  type TravelerInput,
+} from "../../../../../packages/domain/people/src/index.ts";
+import { asMember, body, text, type RouteDeps } from "./http.ts";
 
-export function postHouseholdLink(directory: Directory, actorId: PersonId, otherId: PersonId, startedOn: string): Result<string> {
-  return directory.proposeHousehold(actorId, otherId, startedOn);
-}
+export { PLACEHOLDER_API_WIRING } from "./http.ts";
 
-export function postTeenRequest(directory: Directory, personId: PersonId, occurrence: string) {
-  return directory.requestAsTeen(personId, occurrence);
-}
+const PRIVATE = "For help with someone else's details, ask an enrollment coordinator.";
 
-export function postGuardianRemoval(directory: Directory, adultId: PersonId, minorId: PersonId): { removed: true } {
-  directory.removeGuardian(adultId, minorId);
-  return { removed: true };
-}
+export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): void {
+  // BL-004 G2: whose pages these are is decided by the session on each request, never by the device.
+  app.get("/v1/me", (request, reply) =>
+    asMember(deps, request, reply, async (tx, actor) => {
+      const self = await loadProfile(tx, actor.actorId);
+      return self ? ok({ personId: self.personId, givenName: self.givenName }) : refuse("not_found", "person", PRIVATE);
+    }),
+  );
 
-export function postJoinCode(directory: Directory, personId: PersonId, code: string) {
-  return directory.submitJoinCode(personId, code);
-}
+  app.get<{ Params: { personId: string } }>("/v1/people/:personId", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => viewPerson(tx, actor, request.params.personId)),
+  );
 
-export function postJoinApproval(directory: Directory, actorId: PersonId, seat: Seat, requestId: string) {
-  return directory.approveJoin(actorId, seat, requestId);
+  app.post("/v1/household/people", (request, reply) =>
+    asMember(deps, request, reply, async (tx, actor) => {
+      const input = body(request) as unknown as TravelerInput & { on?: string };
+      return addHouseholdPerson(tx, actor, deps.clock, input, input.on ?? (await wardToday(tx, actor.tenantId, deps.clock.now())));
+    }),
+  );
+
+  app.patch<{ Params: { personId: string } }>("/v1/people/:personId/facts", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => {
+      const input = body(request) as { expectedRevision?: number; patch?: FactPatch };
+      return updateFacts(tx, actor, deps.clock, request.params.personId, input.expectedRevision ?? -1, input.patch ?? {});
+    }),
+  );
+
+  app.get<{ Params: { personId: string } }>("/v1/people/:personId/languages", (request, reply) =>
+    asMember(deps, request, reply, async (tx, actor) => {
+      const target = await loadProfile(tx, request.params.personId);
+      if (!target || !(await mayManage(tx, actor, target, await wardToday(tx, actor.tenantId, deps.clock.now())))) return refuse("forbidden", "scope", PRIVATE);
+      const languages = await readLanguages(tx, target.personId);
+      return languages ? ok(languages) : refuse("not_found", "person", PRIVATE);
+    }),
+  );
+
+  app.put<{ Params: { personId: string } }>("/v1/people/:personId/languages", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => {
+      const input = body(request) as { messageLanguage?: string | null; spoken?: Array<{ language: string; level: string }> };
+      return saveLanguages(tx, actor, deps.clock, request.params.personId, { messageLanguage: input.messageLanguage ?? null, spoken: input.spoken ?? [] });
+    }),
+  );
+
+  app.get<{ Params: { minorId: string }; Querystring: { on?: string } }>("/v1/people/:minorId/parent-record", (request, reply) =>
+    asMember(deps, request, reply, async (tx, actor) =>
+      ok(await parentRecord(tx, actor.actorId, request.params.minorId, request.query.on ?? (await wardToday(tx, actor.tenantId, deps.clock.now())))),
+    ),
+  );
+
+  app.post<{ Params: { minorId: string } }>("/v1/people/:minorId/guardians", (request, reply) =>
+    asMember(deps, request, reply, async (tx, actor) =>
+      proposeGuardian(tx, actor, deps.clock, {
+        minorId: request.params.minorId,
+        adultId: text(body(request).adultId),
+        on: await wardToday(tx, actor.tenantId, deps.clock.now()),
+      }),
+    ),
+  );
+
+  app.post<{ Params: { linkId: string } }>("/v1/guardian-links/:linkId/answer", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => answerGuardianProposal(tx, actor, deps.clock, request.params.linkId, body(request).accept === true)),
+  );
+
+  app.delete<{ Params: { linkId: string } }>("/v1/guardian-links/:linkId", (request, reply) =>
+    asMember(deps, request, reply, async (tx, actor) =>
+      endGuardianLink(tx, actor, deps.clock, request.params.linkId, await wardToday(tx, actor.tenantId, deps.clock.now())),
+    ),
+  );
+
+  app.post("/v1/household/offers", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => offerHouseholdLink(tx, actor, deps.clock, { startsOn: text(body(request).startsOn) })),
+  );
+
+  app.post("/v1/household/offers/accept", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => acceptHouseholdLink(tx, actor, deps.clock, { token: text(body(request).token) })),
+  );
+
+  app.post("/v1/household/leave", (request, reply) =>
+    asMember(deps, request, reply, async (tx, actor) => leaveHousehold(tx, actor, deps.clock, await wardToday(tx, actor.tenantId, deps.clock.now()))),
+  );
+
+  app.get<{ Params: { personId: string }; Querystring: { on?: string } }>("/v1/people/:personId/driver-eligibility", (request, reply) =>
+    asMember(deps, request, reply, async (tx, actor) => {
+      if (request.params.personId !== actor.actorId) return refuse("forbidden", "self", "Only the person can offer to drive.");
+      return driverEligibility(tx, actor.actorId, request.query.on ?? (await wardToday(tx, actor.tenantId, deps.clock.now())));
+    }),
+  );
+
+  app.post("/v1/invitations", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => createInvitation(tx, actor, deps.clock, "membership", null)),
+  );
+
+  app.delete<{ Params: { invitationId: string } }>("/v1/invitations/:invitationId", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => revokeInvitation(tx, actor, deps.clock, request.params.invitationId)),
+  );
+
+  app.post("/v1/entries", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => {
+      const input = body(request) as { givenName?: string; birthDate?: string | null; sex?: "female" | "male" | null };
+      return prepareEntry(tx, actor, deps.clock, { givenName: input.givenName ?? "", birthDate: input.birthDate ?? null, sex: input.sex ?? null });
+    }),
+  );
+
+  app.get<{ Params: { entryId: string } }>("/v1/entries/:entryId", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => entryForPreparer(tx, actor, request.params.entryId)),
+  );
+
+  app.post("/v1/no-phone/arrangements", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => {
+      const input = body(request) as {
+        personId?: string;
+        legs?: "both" | "outbound" | "return";
+        namedContact?: string;
+        contactMethod?: string;
+        startsOn?: string;
+      };
+      return recordNoPhoneArrangement(tx, actor, deps.clock, {
+        personId: input.personId ?? "",
+        legs: input.legs ?? "both",
+        namedContact: input.namedContact ?? "",
+        contactMethod: input.contactMethod ?? "",
+        startsOn: input.startsOn ?? "",
+      });
+    }),
+  );
 }

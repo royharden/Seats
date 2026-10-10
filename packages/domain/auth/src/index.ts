@@ -16,7 +16,3 @@ export {
 export type { Issued, SignedIn } from "./sign-in.ts";
 export { FakeVerifySink, PLACEHOLDER_VERIFY_ADAPTER, codeHash, newCode } from "./verify.ts";
 export type { CodeDelivery, VerifyPort } from "./verify.ts";
-
-// PLACEHOLDER seats-d02-session: T1 in-memory device session, still used by the T1 view functions.
-export { changeNumber, requestSignIn, signInOnSharedPhone } from "./contacts.ts";
-export { PLACEHOLDER_SESSION, PlaceholderSession } from "./placeholders.ts";

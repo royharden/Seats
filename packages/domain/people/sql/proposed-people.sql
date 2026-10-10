@@ -646,6 +646,25 @@ BEGIN
 END;
 $body$;
 
+-- Sign-out (BL-004 G2): ends exactly the session whose token the caller presents. The app role has no
+-- DELETE grant on auth_session (review F2); a request still carrying that token is then unauthenticated.
+CREATE FUNCTION seats_auth_end_session(p_token_hash text)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $body$
+DECLARE
+  v_count integer;
+BEGIN
+  DELETE FROM auth_session s WHERE s.token_hash = p_token_hash;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count = 1;
+END;
+$body$;
+REVOKE ALL ON FUNCTION seats_auth_end_session(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION seats_auth_end_session(text) TO seats_app;
+
 REVOKE ALL ON FUNCTION seats_auth_claimable(text, text, date) FROM PUBLIC;
 REVOKE ALL ON FUNCTION seats_auth_issue_sign_in(uuid, text, text, text, timestamptz, interval, integer, interval, date) FROM PUBLIC;
 REVOKE ALL ON FUNCTION seats_auth_issue_bound(uuid, text, text, text, uuid, uuid, uuid, text, timestamptz, interval, integer, interval) FROM PUBLIC;

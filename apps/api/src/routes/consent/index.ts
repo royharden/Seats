@@ -1,16 +1,28 @@
-import { publishHouseholdNotices } from "../../../../../packages/domain/consent/src/consent.ts";
-import { PlaceholderTextSink } from "../../../../../packages/domain/consent/src/placeholders.ts";
-import type { Directory, PersonId } from "../../../../../packages/domain/people/src/directory.ts";
+/**
+ * WP-02 consent routes: the person's own web consent and record, a leader's recorded verbal OK, and
+ * the leader roster column. Replaces the T1 view functions over the in-memory sink.
+ * PLACEHOLDER seats-d02-api-wiring (see ../people/http.ts).
+ */
+import type { FastifyInstance } from "fastify";
+import { consentRecordFor, consentRoster, disputeVerbalOk, giveWebConsent, recordVerbalOk } from "../../../../../packages/domain/consent/src/index.ts";
+import { ok } from "../../../../../packages/domain/people/src/index.ts";
+import { asMember, body, text, type RouteDeps } from "../people/http.ts";
 
-export function postPublish(directory: Directory, personIds: PersonId[], body: string) {
-  return publishHouseholdNotices(directory, personIds, body);
-}
+export function registerConsentRoutes(app: FastifyInstance, deps: RouteDeps): void {
+  app.post("/v1/consent/web", (request, reply) => asMember(deps, request, reply, (tx, actor) => giveWebConsent(tx, actor, deps.clock)));
 
-export function postPublishToSink(sink: PlaceholderTextSink, directory: Directory, personIds: PersonId[], body: string) {
-  return sink.publish(directory, personIds, body);
-}
+  app.get("/v1/consent/mine", (request, reply) => asMember(deps, request, reply, async (tx, actor) => ok(await consentRecordFor(tx, actor))));
 
-export function postStop(directory: Directory, personId: PersonId): { stopped: true } {
-  directory.stopTexts(personId);
-  return { stopped: true };
+  app.post("/v1/consent/dispute", (request, reply) => asMember(deps, request, reply, (tx, actor) => disputeVerbalOk(tx, actor, deps.clock)));
+
+  app.post("/v1/consent/verbal", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => {
+      const input = body(request);
+      return recordVerbalOk(tx, actor, deps.clock, { personId: text(input.personId), phone: text(input.phone) });
+    }),
+  );
+
+  app.get<{ Querystring: { ids?: string } }>("/v1/consent/roster", (request, reply) =>
+    asMember(deps, request, reply, (tx, actor) => consentRoster(tx, actor, (request.query.ids ?? "").split(",").filter(Boolean))),
+  );
 }

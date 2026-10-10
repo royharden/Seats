@@ -96,17 +96,3 @@ export {
 export type { CarSeatNeed, MessageLanguage, Profile, Sex } from "./records.ts";
 export { must, ok, refuse } from "./result.ts";
 export type { Ok, Refusal, RefusalFamily, Result } from "./result.ts";
-
-// PLACEHOLDER seats-d02-account-store: the T1 in-memory rule set. Still imported by the T1 web and
-// API view functions until slices B and C replace them; it is not used by any attempt-2 module.
-export { Directory, fail } from "./directory.ts";
-export { PLACEHOLDER_ACCOUNT_HOUSEHOLD, PlaceholderAccountHouseholdStore } from "./placeholders.ts";
-export type {
-  Clock as PlaceholderClock,
-  Failure,
-  NeutralReply,
-  PersonId,
-  Seat,
-  SinkEvent,
-  Success,
-} from "./directory.ts";

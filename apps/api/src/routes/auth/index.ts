@@ -1,15 +1,107 @@
-import { changeNumber, requestSignIn } from "../../../../../packages/domain/auth/src/contacts.ts";
-import { PlaceholderSession } from "../../../../../packages/domain/auth/src/placeholders.ts";
-import type { Directory, PersonId } from "../../../../../packages/domain/people/src/directory.ts";
+/**
+ * WP-02 sign-in and joining routes. Every unauthenticated reply is neutral. Codes are delivered to the
+ * VerifyPort only after the transaction commits; the code never appears in a response.
+ * PLACEHOLDER seats-d02-api-wiring (see ../people/http.ts); the VerifyPort is the
+ * PLACEHOLDER seats-d02-verify-adapter until Better Auth / Twilio Verify replace it.
+ */
+import { tokenHash, withTransaction } from "@seats/db";
+import type { FastifyInstance } from "fastify";
+import {
+  completeActivation,
+  completeInvitedJoin,
+  requestSignInCode,
+  startActivation,
+  startInvitedJoin,
+  verifySignIn,
+  type Issued,
+  type VerifyPort,
+} from "../../../../../packages/domain/auth/src/index.ts";
+import { ok, type Result, type Roles } from "../../../../../packages/domain/people/src/index.ts";
+import { bearer, body, send, text, type RouteDeps } from "../people/http.ts";
 
-export function postSignInCode(directory: Directory, phone: string) {
-  return requestSignIn(directory, phone);
+export interface AuthRouteDeps extends RouteDeps {
+  verify: VerifyPort;
 }
 
-export function postPhoneChange(directory: Directory, personId: PersonId, phone: string, code: string | null) {
-  return changeNumber(directory, personId, phone, code);
+/** Commits first, then delivers; the response carries only the opaque handle and the neutral message. */
+async function issue(deps: AuthRouteDeps, run: (tx: Parameters<Parameters<typeof withTransaction>[1]>[0]) => Promise<Result<Issued>>): Promise<Result<{ challengeId: string; message: string }>> {
+  const result = await withTransaction(deps.pool, run);
+  if (!result.ok) return result;
+  if (result.value.delivery) await deps.verify.deliver(result.value.delivery);
+  return ok({ challengeId: result.value.challengeId, message: result.value.message });
 }
 
-export function postDeviceSignIn(session: PlaceholderSession, personId: PersonId): void {
-  session.signIn(personId);
+function roles(value: unknown): Roles {
+  const input = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  return { rider: input.rider === true, driver: input.driver === true };
+}
+
+export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): void {
+  app.post("/v1/auth/code", async (request, reply) => {
+    const input = body(request);
+    const kind = input.kind === "email" ? "email" : "phone";
+    return send(reply, await issue(deps, async (tx) => ok(await requestSignInCode(tx, deps.clock, { kind, value: text(input.value) }))));
+  });
+
+  // BL-004 G2: signing out ends this session; anything later sent with its token is unauthenticated,
+  // so a late response or action meant for the previous adult on a shared device is discarded.
+  app.post("/v1/auth/sign-out", async (request, reply) => {
+    const token = bearer(request);
+    const ended = token
+      ? await withTransaction(deps.pool, async (tx) => (await tx.query<{ ended: boolean }>(`SELECT seats_auth_end_session($1) AS ended`, [tokenHash(token)]))[0]?.ended === true)
+      : false;
+    return send(reply, ok({ signedOut: ended }));
+  });
+
+  app.post("/v1/auth/verify", async (request, reply) => {
+    const input = body(request);
+    return send(reply, await withTransaction(deps.pool, (tx) => verifySignIn(tx, deps.clock, { challengeId: text(input.challengeId), code: text(input.code) })));
+  });
+
+  app.post("/v1/activation/start", async (request, reply) => {
+    const input = body(request);
+    return send(reply, await issue(deps, (tx) => startActivation(tx, deps.clock, { token: text(input.token), phone: text(input.phone) })));
+  });
+
+  app.post("/v1/activation/complete", async (request, reply) => {
+    const input = body(request);
+    return send(
+      reply,
+      await withTransaction(deps.pool, (tx) =>
+        completeActivation(tx, deps.clock, { token: text(input.token), challengeId: text(input.challengeId), code: text(input.code) }),
+      ),
+    );
+  });
+
+  app.post("/v1/join/start", async (request, reply) => {
+    const input = body(request);
+    return send(
+      reply,
+      await issue(deps, (tx) =>
+        startInvitedJoin(tx, deps.clock, {
+          token: text(input.token),
+          phone: text(input.phone),
+          givenName: text(input.givenName) || undefined,
+          birthDate: text(input.birthDate) || undefined,
+          expectedTenantId: text(input.expectedTenantId) || undefined,
+        }),
+      ),
+    );
+  });
+
+  app.post("/v1/join/complete", async (request, reply) => {
+    const input = body(request);
+    return send(
+      reply,
+      await withTransaction(deps.pool, (tx) =>
+        completeInvitedJoin(tx, deps.clock, {
+          token: text(input.token),
+          challengeId: text(input.challengeId),
+          code: text(input.code),
+          roles: roles(input.roles),
+          messageLanguage: typeof input.messageLanguage === "string" ? input.messageLanguage : undefined,
+        }),
+      ),
+    );
+  });
 }
