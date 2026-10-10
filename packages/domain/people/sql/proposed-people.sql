@@ -18,7 +18,8 @@ CREATE TABLE people_profile (
   birth_date date,
   sex text NOT NULL CHECK (sex IN ('female', 'male', 'unspecified')),
   car_seat_need text NOT NULL CHECK (car_seat_need IN ('none', 'needed', 'unknown')),
-  account_state text NOT NULL CHECK (account_state IN ('record', 'claimed')),
+  -- 'merged': a record joined to the person's own account (identity_link); kept for history and undo.
+  account_state text NOT NULL CHECK (account_state IN ('record', 'claimed', 'merged')),
   -- NULL message language means texts stay off until one of the three is chosen.
   message_language text CHECK (message_language IN ('en', 'es', 'pt-BR')),
   household_notices boolean NOT NULL DEFAULT true,
@@ -133,7 +134,8 @@ CREATE TABLE household_link_offer (
   tenant_id uuid NOT NULL,
   offer_id uuid NOT NULL,
   from_person_id uuid NOT NULL,
-  to_person_id uuid NOT NULL,
+  -- Bound when the other adult verifies and accepts; the link names nobody before that.
+  to_person_id uuid,
   token_hash text NOT NULL UNIQUE,
   starts_on date NOT NULL,
   state text NOT NULL CHECK (state IN ('open', 'accepted', 'revoked', 'expired')),
@@ -143,7 +145,7 @@ CREATE TABLE household_link_offer (
   PRIMARY KEY (tenant_id, offer_id),
   FOREIGN KEY (tenant_id, from_person_id) REFERENCES people_profile (tenant_id, person_id),
   FOREIGN KEY (tenant_id, to_person_id) REFERENCES people_profile (tenant_id, person_id),
-  CONSTRAINT household_link_offer_two_people CHECK (from_person_id <> to_person_id)
+  CONSTRAINT household_link_offer_two_people CHECK (to_person_id IS NULL OR from_person_id <> to_person_id)
 );
 
 -- Parent-or-guardian record per adult and minor. Ends at 18 by birth date, judged on the date asked.
@@ -182,6 +184,8 @@ CREATE TABLE identity_link (
   merged_at timestamptz,
   undone_by uuid REFERENCES person (person_id),
   undone_at timestamptz,
+  -- What the merge moved (household rows, parent records), so an undo restores exactly that.
+  moved jsonb NOT NULL DEFAULT '{}'::jsonb,
   PRIMARY KEY (tenant_id, link_id),
   FOREIGN KEY (tenant_id, record_person_id) REFERENCES people_profile (tenant_id, person_id),
   FOREIGN KEY (tenant_id, account_person_id) REFERENCES people_profile (tenant_id, person_id),
@@ -441,3 +445,18 @@ GRANT EXECUTE ON FUNCTION seats_auth_issue_sign_in(uuid, text, text, text, times
 GRANT EXECUTE ON FUNCTION seats_auth_issue_bound(uuid, text, text, text, uuid, uuid, uuid, text, timestamptz, interval, integer, interval) TO seats_app;
 GRANT EXECUTE ON FUNCTION seats_auth_verify(uuid, text, timestamptz) TO seats_app;
 GRANT EXECUTE ON FUNCTION seats_auth_sign_in_owner(text, text) TO seats_app;
+
+-- Open an invitation by its token before any tenant context exists. Returns routing metadata only:
+-- no inviter or subject names. Every unusable outcome looks the same to the caller.
+CREATE FUNCTION seats_people_open_invitation(p_token_hash text)
+RETURNS TABLE (tenant_id uuid, invitation_id uuid, purpose text, subject_person_id uuid, state text, expires_at timestamptz)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $body$
+  SELECT i.tenant_id, i.invitation_id, i.purpose, i.subject_person_id, i.state, i.expires_at
+  FROM invitation i WHERE i.token_hash = p_token_hash
+$body$;
+REVOKE ALL ON FUNCTION seats_people_open_invitation(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION seats_people_open_invitation(text) TO seats_app;

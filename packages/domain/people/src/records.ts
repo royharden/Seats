@@ -13,7 +13,7 @@ export interface Profile {
   birthDate: IsoDate | null;
   sex: Sex;
   carSeatNeed: CarSeatNeed;
-  accountState: "record" | "claimed";
+  accountState: "record" | "claimed" | "merged";
   messageLanguage: MessageLanguage | null;
   householdNotices: boolean;
   createdBy: string;
@@ -26,7 +26,7 @@ interface ProfileRow extends Record<string, unknown> {
   birth_date: string | null;
   sex: Sex;
   car_seat_need: CarSeatNeed;
-  account_state: "record" | "claimed";
+  account_state: "record" | "claimed" | "merged";
   message_language: MessageLanguage | null;
   household_notices: boolean;
   created_by: string;
@@ -117,4 +117,34 @@ export async function liveGuardianLink(tx: Tx, adultId: string, minorId: string)
   );
   const row = rows[0];
   return row ? { linkId: row.link_id, noticesOn: row.notices_on } : null;
+}
+
+/** The ward-local calendar date of now, from the tenant's IANA timezone. */
+export async function wardToday(tx: Tx, tenantId: string, now: Date): Promise<IsoDate> {
+  const rows = await tx.query<{ timezone: string }>(`SELECT timezone FROM tenant WHERE tenant_id = $1::uuid`, [tenantId]);
+  const zone = rows[0]?.timezone ?? "UTC";
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+/** Current adults (18 or older on `on`) of a household. People with no birth date are not counted. */
+export async function householdAdults(tx: Tx, householdId: string, on: IsoDate): Promise<string[]> {
+  const rows = await tx.query<{ person_id: string; birth_date: string | null }>(
+    `SELECT m.person_id::text, p.birth_date::text AS birth_date
+     FROM household_member m JOIN people_profile p ON p.tenant_id = m.tenant_id AND p.person_id = m.person_id
+     WHERE m.tenant_id = NULLIF(current_setting('seats.tenant_id', true), '')::uuid
+       AND m.household_id = $1::uuid AND m.left_on IS NULL AND p.account_state <> 'merged'`,
+    [householdId],
+  );
+  return rows
+    .filter((row) => {
+      if (!row.birth_date) return false;
+      const [by, bm, bd] = row.birth_date.split("-").map(Number) as [number, number, number];
+      const [oy, om, od] = on.split("-").map(Number) as [number, number, number];
+      let years = oy - by;
+      if (om < bm || (om === bm && od < bd)) years -= 1;
+      return years >= 18;
+    })
+    .map((row) => row.person_id);
 }

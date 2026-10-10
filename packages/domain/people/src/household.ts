@@ -137,14 +137,24 @@ export async function addHouseholdPerson(
 
 /**
  * Who may change a person's details. A claimed adult: only themselves (BL-002 A3, BL-011 G1).
- * An unclaimed record: its creator, a live parent-or-guardian, or an adult in the same household.
+ * An unclaimed record: a live parent-or-guardian or an adult currently in the same household.
+ * Having created the record grants nothing once the households separate (BL-002 G1).
  */
 export async function mayManage(tx: Tx, actor: AuthorizedContext, target: Profile): Promise<boolean> {
   if (target.personId === actor.actorId) return true;
-  if (target.accountState === "claimed") return false;
-  if (target.createdBy === actor.actorId) return true;
+  if (target.accountState !== "record") return false;
   if (await liveGuardianLink(tx, actor.actorId, target.personId)) return true;
   return shareHousehold(tx, actor.actorId, target.personId);
+}
+
+/**
+ * Who may request a ride for a person (BL-002 A3, `A §B`): the person, any current member of the
+ * same household, or a live parent-or-guardian. Requesting gives no authority over their account.
+ */
+export async function mayRequestFor(tx: Tx, actor: AuthorizedContext, personId: string): Promise<boolean> {
+  if (personId === actor.actorId) return true;
+  if (await liveGuardianLink(tx, actor.actorId, personId)) return true;
+  return shareHousehold(tx, actor.actorId, personId);
 }
 
 export interface FactPatch {

@@ -375,10 +375,22 @@ export async function planNotices(tx: Tx, riderIds: readonly string[], on: IsoDa
       if (!profile || member.person_id === riderId) continue;
       const memberAge = profile.birthDate ? ageOn(profile.birthDate, on) : null;
       if (memberAge === null || memberAge < 18) continue;
+      if (!minor && (await formerGuardian(tx, member.person_id, riderId))) {
+        // BL-003 G1: once the rider is 18, a former parent-or-guardian gets no notices of their rides.
+        continue;
+      }
       await add(profile, "household", riderId, profile.householdNotices ? null : "household notices muted");
     }
   }
   return [...planned.values()];
+}
+
+async function formerGuardian(tx: Tx, adultId: string, riderId: string): Promise<boolean> {
+  const rows = await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM guardian_link WHERE tenant_id = ${TENANT} AND adult_id = $1::uuid AND minor_id = $2::uuid AND state = 'accepted'`,
+    [adultId, riderId],
+  );
+  return (rows[0]?.n ?? 0) > 0;
 }
 
 /** BL-005 A2/A4. What the requesting adult reads for the others in the plan. */

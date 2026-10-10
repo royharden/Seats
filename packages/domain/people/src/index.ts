@@ -20,11 +20,25 @@ export {
   ensureHousehold,
   insertPerson,
   mayManage,
+  mayRequestFor,
   partyHold,
   travelerFacts,
   updateFacts,
 } from "./household.ts";
 export type { FactPatch, TravelerFacts, TravelerInput } from "./household.ts";
+export { UNDO_DAYS, answerIdentityLink, confirmIdentityLink, detectDuplicates, proposeIdentityLink, undoIdentityLink } from "./identity.ts";
+export {
+  INVITATION_DAYS,
+  consumeInvitation,
+  createInvitation,
+  inviteTeen,
+  openInvitation,
+  revokeInvitation,
+  subjectAgeToday,
+} from "./invitation.ts";
+export type { InvitationPurpose, OpenedInvitation } from "./invitation.ts";
+export { UNUSABLE_LINK, acceptHouseholdLink, leaveHousehold, offerHouseholdLink, tokenDigest } from "./links.ts";
+export { DRIVERS_18, driverEligibility, guardiansTold, requestGate, signInOptions, teenHome } from "./teen.ts";
 export {
   MESSAGE_LANGUAGES,
   PICK_MESSAGE_LANGUAGE,
@@ -39,11 +53,13 @@ export {
   CAPABILITY,
   currentHouseholdId,
   has,
+  householdAdults,
   liveGuardianLink,
   loadProfile,
   loadProfiles,
   readsRoster,
   shareHousehold,
+  wardToday,
 } from "./records.ts";
 export type { CarSeatNeed, MessageLanguage, Profile, Sex } from "./records.ts";
 export { must, ok, refuse } from "./result.ts";
