@@ -107,7 +107,7 @@ export type JoinState = "waiting" | "approved" | "declined" | "accepted";
 export async function joinStatus(tx: Tx, statusToken: string): Promise<{ state: JoinState; message: string }> {
   const rows = await tx.query<{ state: JoinState }>(`SELECT state FROM seats_people_join_status($1)`, [tokenDigest(statusToken)]);
   const state = rows[0]?.state ?? "waiting";
-  const message = state === "approved" ? "Approved. Continue to confirm your number." : state === "accepted" ? "You have joined." : WAITING_FOR_APPROVAL;
+  const message = state === "approved" ? "Approved. Sign in with the number you gave to finish joining." : state === "accepted" ? "You have joined." : WAITING_FOR_APPROVAL;
   return { state, message };
 }
 
@@ -302,6 +302,7 @@ export async function requestNoPhoneEntry(
   clock: Clock,
   input: { token: string; givenName: string },
 ): Promise<Result<{ status: "pending" | "needs-coordinator"; help: string }>> {
+  if (!input.givenName.trim()) return refuse("invalid", "details", "Enter your first name.");
   const opened = await openInvitation(tx, clock, input.token);
   if (!opened.ok || opened.value.purpose !== "membership") return opened.ok ? refuse("not_found", "link", "This link is no longer usable.") : opened;
   const { tenantId, invitationId, inviterId } = opened.value;

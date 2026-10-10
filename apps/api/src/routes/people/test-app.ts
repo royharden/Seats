@@ -45,6 +45,8 @@ export interface TestApp {
     session: Session | null,
     payload?: object,
     headers?: Record<string, string | undefined>,
+    /** The client's socket address as the server sees it (Fastify inject's remoteAddress). */
+    remoteAddress?: string,
   ): Promise<Reply>;
   close(): Promise<void>;
 }
@@ -65,7 +67,7 @@ export async function openTestApp(h: Harness, clock: Clock, mount?: (app: Fastif
   mount?.(app);
   await app.ready();
 
-  const call: TestApp["call"] = async (method, url, session, payload, headers = {}) => {
+  const call: TestApp["call"] = async (method, url, session, payload, headers = {}, remoteAddress) => {
     const sent: Record<string, string> = { host: HOST, origin: ORIGIN };
     if (session) sent.cookie = session.cookie;
     if (session?.ward) sent[WARD_HEADER] = session.ward;
@@ -73,7 +75,7 @@ export async function openTestApp(h: Harness, clock: Clock, mount?: (app: Fastif
       if (value === undefined) delete sent[key];
       else sent[key] = value;
     }
-    const response = await app.inject({ method, url, payload, headers: sent });
+    const response = await app.inject({ method, url, payload, headers: sent, ...(remoteAddress ? { remoteAddress } : {}) });
     let body: Record<string, unknown> = {};
     try {
       body = response.json() as Record<string, unknown>;
