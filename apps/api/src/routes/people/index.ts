@@ -2,7 +2,6 @@
  * WP-02 people routes: household people and facts, languages, parent-or-guardian records, household
  * links, invitations, prepared entries and no-phone arrangements. Replaces the T1 view functions that
  * called the in-memory Directory. Authority is checked in the domain on every request.
- * PLACEHOLDER seats-d02-api-wiring (see ./http.ts).
  */
 import type { FastifyInstance } from "fastify";
 import {
@@ -39,15 +38,16 @@ import {
   NOT_AVAILABLE,
   type FactPatch,
   type TravelerInput,
-} from "../../../../../packages/domain/people/src/index.ts";
-import { asMember, asPublic, body, installHttpGuards, invalidId, isUuid, observedOrigin, text, type RouteDeps } from "./http.ts";
-
-export { PLACEHOLDER_API_WIRING } from "./http.ts";
+} from "@seats/people";
+import { asMember, asPublic, body, scoped, invalidId, isUuid, observedOrigin, text, type RouteDeps } from "./http.ts";
 
 const PRIVATE = NOT_AVAILABLE;
 
 export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): void {
-  installHttpGuards(app);
+  scoped(app, (app) => routes(app, deps));
+}
+
+function routes(app: FastifyInstance, deps: RouteDeps): void {
   // BL-004 G2: whose pages these are is decided by the session on each request, never by the device.
   app.get("/v1/me", (request, reply) =>
     asMember(deps, request, reply, async (tx, actor) => {

@@ -5,7 +5,6 @@
  * list and claim a record a household member made (BL-002 A1), activate an invited teen (BL-003 A1),
  * join from an invitation or prepared entry (BL-006, BL-007) or an approved join request (BL-006 A3),
  * and make a verified new number the member's sign-in number (BL-004 A1).
- * PLACEHOLDER seats-d02-api-wiring (see ../people/http.ts).
  */
 import type { FastifyInstance } from "fastify";
 import {
@@ -16,9 +15,9 @@ import {
   confirmNumberChange,
   joinFromApprovedRequest,
   joinFromInvitation,
-} from "../../../../../packages/domain/auth/src/index.ts";
-import { ok, refuse, type Roles } from "../../../../../packages/domain/people/src/index.ts";
-import { asMember, asSignedIn, body, installHttpGuards, invalidId, isUuid, namedWard, text, type RouteDeps } from "../people/http.ts";
+} from "@seats/auth";
+import { ok, refuse, type Roles } from "@seats/people";
+import { asMember, asSignedIn, body, scoped, invalidId, isUuid, namedWard, text, type RouteDeps } from "../people/http.ts";
 
 function roles(value: unknown): Roles {
   const input = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
@@ -26,7 +25,10 @@ function roles(value: unknown): Roles {
 }
 
 export function registerAuthRoutes(app: FastifyInstance, deps: RouteDeps): void {
-  installHttpGuards(app);
+  scoped(app, (app) => routes(app, deps));
+}
+
+function routes(app: FastifyInstance, deps: RouteDeps): void {
 
   // BL-002 A1: the records this signed-in phone may claim (ids only), then "this is me" for one of them.
   app.get("/v1/claims", (request, reply) => asSignedIn(deps, request, reply, async (tx, identity) => ok(await claimableRecords(tx, identity, deps.clock))));

@@ -1,9 +1,8 @@
 /**
- * Shared HTTP plumbing for the WP-02 routes (people, account, consent).
- * PLACEHOLDER seats-d02-api-wiring: the API package does not yet depend on @seats/people,
- * @seats/auth or @seats/consent (apps/api/package.json is D13's), so the route modules import them by
- * relative path, and register on an app the caller builds. D13's bootstrap mounts them at integration
- * (card addition 008), passing `{ pool, clock, auth }`.
+ * Shared HTTP plumbing for the WP-02 routes (people, account, consent). D13's bootstrap mounts the
+ * three plugins with `{ pool, clock, auth }` (apps/api/src/bootstrap/routes.ts, card addition 008).
+ * The app owns no-store, the neutral not-found and the error policy (apps/api/src/platform/http.ts);
+ * each plugin adds only its own id check, scoped to its own routes.
  *
  * Sessions are the foundation's (Better Auth) HTTP-only cookies, never a bearer header (ruling
  * decisions.T2-008). Every member request names its ward in `x-seats-ward` and is authorized against
@@ -15,11 +14,10 @@ import type { AuthorizedContext, Clock } from "@seats/shared";
 import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import type { SessionIdentity } from "../../../../../packages/domain/auth/src/index.ts";
-import { refuse, type Refusal, type Result } from "../../../../../packages/domain/people/src/index.ts";
+import type { SessionIdentity } from "@seats/auth";
+import { refuse, type Refusal, type Result } from "@seats/people";
 import type { SeatsAuth } from "../../bootstrap/auth.ts";
 
-export const PLACEHOLDER_API_WIRING = "seats-d02-api-wiring";
 /** The single seam D13's cookie helper replaces (ruling 008); until then Better Auth's own session read. */
 export const PLACEHOLDER_COOKIE_AUTH = "ruling-008 cookie auth";
 /** The single seam D13's CSRF verifier replaces (ruling 008, card addition 013). */
@@ -36,7 +34,6 @@ export interface RouteDeps {
 export const SIGN_IN_REQUIRED = { error: "sign-in-required", message: "Sign in to continue." } as const;
 /** One body for an unknown ward, a ward that is not the caller's, and a refused cross-site request. */
 export const NOT_ALLOWED = { family: "forbidden", message: "That is not available." } as const;
-export const INTERNAL_ERROR = { error: "internal", message: "Something went wrong. Try again." } as const;
 export const INVALID_ID = { family: "invalid", message: "That id is not valid." } as const;
 
 const STATUS: Record<Refusal["family"], number> = {
@@ -48,24 +45,16 @@ const STATUS: Record<Refusal["family"], number> = {
   version_conflict: 409,
 };
 
-const GUARDED = Symbol.for("seats.d02.http-guards");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 /**
- * Review F22, card addition 012. Installed once per app by every WP-02 route plugin: every response is
- * no-store (this hook is the one place it is set, review N7); a route parameter named "...Id" must be a
- * UUID (typed 422, before any database work); an unhandled error is a neutral 500 with no internal text.
+ * Review F22, card addition 012, review RV0135 N3/N4 on the wiring. Installed by each WP-02 plugin on
+ * its own encapsulated scope, so it applies to that plugin's routes only: a route parameter named
+ * "...Id" must be a UUID (typed 422, before any database work).
  */
-export function installHttpGuards(app: FastifyInstance): void {
-  const marked = app as FastifyInstance & { [GUARDED]?: boolean };
-  if (marked[GUARDED]) return;
-  marked[GUARDED] = true;
-  app.addHook("onSend", async (_request, reply, payload) => {
-    reply.header("cache-control", "no-store");
-    return payload;
-  });
-  app.addHook("preValidation", async (request, reply) => {
+export function installIdGuard(scope: FastifyInstance): void {
+  scope.addHook("preValidation", async (request, reply) => {
     const params = (request.params ?? {}) as Record<string, unknown>;
     for (const [name, value] of Object.entries(params)) {
       if (name.endsWith("Id") && (typeof value !== "string" || !UUID.test(value))) {
@@ -73,10 +62,13 @@ export function installHttpGuards(app: FastifyInstance): void {
       }
     }
   });
-  app.setErrorHandler((error, _request, reply) => {
-    const status = typeof (error as { statusCode?: number }).statusCode === "number" ? (error as { statusCode: number }).statusCode : 500;
-    if (status >= 400 && status < 500) return reply.code(status).send({ family: "invalid", message: "That request is not valid." });
-    return reply.code(500).send(INTERNAL_ERROR);
+}
+
+/** Mounts a WP-02 route group in its own encapsulated scope, with the id check on that scope only. */
+export function scoped(app: FastifyInstance, routes: (scope: FastifyInstance) => void): void {
+  void app.register(async (scope) => {
+    installIdGuard(scope);
+    routes(scope);
   });
 }
 

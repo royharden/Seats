@@ -1,21 +1,17 @@
 /**
- * Test-only API harness for the WP-02 route plugins (never imported by production code). Builds D13's
- * server (buildServer + createAuth, read-only use) on the lead database, mounts the three WP-02 plugins
- * as integration will (card addition 008, `{ pool, clock, auth }`), and signs people in through the
+ * Test-only API harness for the WP-02 route plugins (never imported by production code). Builds the
+ * production app (D13's buildApp + createAuth, read-only use) on the lead database, which mounts the
+ * three WP-02 plugins with `{ pool, clock, auth }`, and signs people in through the
  * foundation's real phone-code flow: `/v1/auth/phone-number/send-otp` to a capturing mock-delivery
  * sink, then `/verify`, keeping the HTTP-only session cookie (ruling decisions.T2-008). Requests carry
  * a same-site Origin and the ward header (ruling T2-009 item 4).
- * PLACEHOLDER seats-d02-api-wiring: the plugins are mounted here, not by D13's bootstrap.
  */
 import type { FastifyInstance } from "fastify";
 import type { Clock } from "@seats/shared";
 import { createAuth } from "../../bootstrap/auth.ts";
-import { buildServer } from "../../bootstrap/server.ts";
-import type { Harness } from "../../../../../packages/domain/people/test/harness.ts";
-import { registerAuthRoutes } from "../auth/index.ts";
-import { registerConsentRoutes } from "../consent/index.ts";
+import { buildApp } from "../../bootstrap/routes.ts";
+import type { Harness } from "@seats/people/test-harness";
 import { WARD_HEADER } from "./http.ts";
-import { registerPeopleRoutes } from "./index.ts";
 
 export const HOST = "127.0.0.1:3211";
 export const ORIGIN = `http://${HOST}`;
@@ -60,10 +56,8 @@ export async function openTestApp(h: Harness, clock: Clock, mount?: (app: Fastif
     otp: { sendOtp: async (to, code) => void codes.set(to, code) },
     secureCookies: false,
   });
-  const app = await buildServer({ pool: h.appPool, clock, auth, publicOrigin: ORIGIN, requiredMigrations: [] });
-  registerPeopleRoutes(app, { pool: h.appPool, clock, auth });
-  registerConsentRoutes(app, { pool: h.appPool, clock, auth });
-  registerAuthRoutes(app, { pool: h.appPool, clock, auth });
+  // The production wiring: D13's buildApp mounts the three WP-02 plugins and applies the app's policies.
+  const app = await buildApp({ pool: h.appPool, clock, auth, publicOrigin: ORIGIN, requiredMigrations: [] });
   mount?.(app);
   await app.ready();
 

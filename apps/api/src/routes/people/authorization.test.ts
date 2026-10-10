@@ -9,8 +9,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
-import { addHouseholdPerson, attestParent, createInvitation, inviteTeen, must, requestNoPhoneEntry } from "../../../../../packages/domain/people/src/index.ts";
-import { anonymous, asActor, openHarness, ownerRows, seedConsent, seedHousehold, seedMember, type Harness } from "../../../../../packages/domain/people/test/harness.ts";
+import { addHouseholdPerson, attestParent, createInvitation, inviteTeen, must, requestNoPhoneEntry } from "@seats/people";
+import { anonymous, asActor, openHarness, ownerRows, seedConsent, seedHousehold, seedMember, type Harness } from "@seats/people/test-harness";
 import { openTestApp, type Session, type TestApp } from "./test-app.ts";
 
 const clock = fixedClock("2026-10-08T15:00:00.000Z");

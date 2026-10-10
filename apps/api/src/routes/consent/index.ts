@@ -1,15 +1,17 @@
 /**
  * WP-02 consent routes: the person's own web consent and record, a leader's recorded verbal OK, and
  * the leader roster column. Replaces the T1 view functions over the in-memory sink.
- * PLACEHOLDER seats-d02-api-wiring (see ../people/http.ts).
  */
 import type { FastifyInstance } from "fastify";
-import { consentRecordFor, consentRoster, disputeVerbalOk, giveWebConsent, recordVerbalOk } from "../../../../../packages/domain/consent/src/index.ts";
-import { ok } from "../../../../../packages/domain/people/src/index.ts";
-import { asMember, body, installHttpGuards, invalidId, isUuid, text, type RouteDeps } from "../people/http.ts";
+import { consentRecordFor, consentRoster, disputeVerbalOk, giveWebConsent, recordVerbalOk } from "@seats/consent";
+import { ok } from "@seats/people";
+import { asMember, body, scoped, invalidId, isUuid, text, type RouteDeps } from "../people/http.ts";
 
 export function registerConsentRoutes(app: FastifyInstance, deps: RouteDeps): void {
-  installHttpGuards(app);
+  scoped(app, (app) => routes(app, deps));
+}
+
+function routes(app: FastifyInstance, deps: RouteDeps): void {
   app.post("/v1/consent/web", (request, reply) => asMember(deps, request, reply, (tx, actor) => giveWebConsent(tx, actor, deps.clock)));
 
   app.get("/v1/consent/mine", (request, reply) => asMember(deps, request, reply, async (tx, actor) => ok(await consentRecordFor(tx, actor))));

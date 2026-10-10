@@ -9,8 +9,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
-import { anonymous, openHarness, ownerRows, seedHousehold, seedMember, type Harness } from "../../../../../packages/domain/people/test/harness.ts";
-import { INTERNAL_ERROR, INVALID_ID } from "./http.ts";
+import { anonymous, openHarness, ownerRows, seedHousehold, seedMember, type Harness } from "@seats/people/test-harness";
+import { INTERNAL, NOT_FOUND } from "../../platform/http.ts";
+import { INVALID_ID } from "./http.ts";
 import { openTestApp, type Session, type TestApp } from "./test-app.ts";
 
 const clock = fixedClock("2026-10-08T15:00:00.000Z");
@@ -102,10 +103,13 @@ test("F22 / addition 012: malformed ids are a typed 422, unhandled errors a neut
   assert.equal(wrongWard.cache, "no-store", "403");
   const missing = await t.call("GET", "/v1/no-such-route", ivy.session);
   assert.equal(missing.status, 404);
+  assert.deepEqual(missing.body, NOT_FOUND, "review N14: the app's neutral not-found");
   assert.equal(missing.cache, "no-store", "404");
+  const secretInUrl = await t.call("GET", "/v1/no-such-route?statusToken=secret-token-value", ivy.session);
+  assert.doesNotMatch(secretInUrl.raw, /secret-token-value|no-such-route/, "review N14: the URL is not echoed");
   const boom = await t.call("GET", "/test-only/boom", null);
   assert.equal(boom.status, 500);
-  assert.deepEqual(boom.body, INTERNAL_ERROR);
+  assert.deepEqual(boom.body, INTERNAL, "the app's neutral 500");
   assert.doesNotMatch(boom.raw, /secret_table|internal detail/);
   assert.equal(boom.cache, "no-store", "500");
 });

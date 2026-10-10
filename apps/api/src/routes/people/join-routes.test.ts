@@ -8,8 +8,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
-import { JOIN_LIMIT_PER_ORIGIN, TRY_LATER, WAITING_FOR_APPROVAL, createInvitation, must } from "../../../../../packages/domain/people/src/index.ts";
-import { asActor, openHarness, ownerRows, seedMember, type Harness } from "../../../../../packages/domain/people/test/harness.ts";
+import { JOIN_LIMIT_PER_ORIGIN, TRY_LATER, WAITING_FOR_APPROVAL, createInvitation, must } from "@seats/people";
+import { asActor, openHarness, ownerRows, seedMember, type Harness } from "@seats/people/test-harness";
 import { INVALID_ID } from "./http.ts";
 import { openTestApp, type Session, type TestApp } from "./test-app.ts";
 
@@ -69,7 +69,7 @@ test("BL-006.A3 api: only a super-leader sets the code; an applicant waits; only
 });
 
 test("N8: the origin limit counts the address the server observed; a client's X-Forwarded-For neither escapes nor frames it", async () => {
-  must(await asActor(h, sam.ctx, async (tx) => (await import("../../../../../packages/domain/people/src/index.ts")).setJoinCode(tx, sam.ctx, clock, "LAKE-CODE-1")));
+  must(await asActor(h, sam.ctx, async (tx) => (await import("@seats/people")).setJoinCode(tx, sam.ctx, clock, "LAKE-CODE-1")));
   const from = (n: number, socket: string, forwarded: string) =>
     t.call("POST", "/v1/join-requests", null, { code: "LAKE-CODE-1", givenName: `N8-${n}`, birthDate: "1990-01-01", phone: `+1555012610${n}` }, { "x-forwarded-for": forwarded }, socket);
   const outcomes: number[] = [];
