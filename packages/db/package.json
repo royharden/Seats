@@ -11,11 +11,13 @@
   "dependencies": {
     "@seats/commands": "workspace:*",
     "@seats/shared": "workspace:*",
-    "drizzle-orm": "^0.45.4",
-    "pg": "^8.23.1"
+    "drizzle-orm": "0.45.4",
+    "pg": "8.23.1",
+    "pg-boss": "12.37.1"
   },
   "devDependencies": {
-    "@types/pg": "^8.23.1",
-    "tsx": "^4.23.15"
+    "@types/pg": "8.23.1",
+    "better-auth": "1.7.7",
+    "tsx": "4.23.15"
   }
 }

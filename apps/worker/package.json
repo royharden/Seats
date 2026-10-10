@@ -6,6 +6,13 @@
     "start": "tsx src/main.ts"
   },
   "dependencies": {
-    "tsx": "^4.23.15"
+    "@seats/db": "workspace:*",
+    "@seats/shared": "workspace:*",
+    "pg": "8.23.1",
+    "pg-boss": "12.37.1",
+    "tsx": "4.23.15"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
   }
 }

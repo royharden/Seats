@@ -1,11 +1,7 @@
+# Reset one lead stack owned by this checkout: .\reset.ps1 seats-d01
+# Refuses the integrator, any other checkout's project and any volume labelled for another project.
+param([Parameter(Mandatory = $true)][string]$Name)
 $ErrorActionPreference = 'Stop'
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$seats = (Resolve-Path (Join-Path $here '..\..')).Path
-if ($args.Count -ne 0) {
-  throw 'D1 reset accepts no alternate project'
-}
-& pnpm --dir $seats exec tsx infra/local/src/reset-check.ts seats-d01
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$envFile = Join-Path $here 'environments\seats-d01.env'
-& docker compose --env-file $envFile -f (Join-Path $here 'compose.yaml') -p seats-d01 down -v --remove-orphans
+$seats = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+& pnpm --dir $seats exec tsx infra/local/src/stack.ts reset $Name --confirm $Name
 exit $LASTEXITCODE

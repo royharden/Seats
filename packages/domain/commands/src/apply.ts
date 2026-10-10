@@ -14,8 +14,7 @@ interface MarkerPayload {
 
 interface ReceiptRow extends Record<string, unknown> {
   payload_digest: string;
-  committed_version: number;
-  result_family: string;
+  result: CommandResult;
 }
 
 function markerPayload(value: unknown): MarkerPayload {
@@ -32,55 +31,94 @@ function markerPayload(value: unknown): MarkerPayload {
   return { marker_id: markerId, label, intent };
 }
 
+async function readReceipt(tx: Tx, authorized: AuthorizedContext, commandId: string): Promise<ReceiptRow | undefined> {
+  const rows = await tx.query<ReceiptRow>(
+    `SELECT payload_digest, result
+     FROM command_receipt
+     WHERE tenant_id = $1::uuid AND actor_id = $2::uuid AND command_id = $3::uuid`,
+    [authorized.tenantId, authorized.actorId, commandId],
+  );
+  return rows[0];
+}
+
+// An existing receipt answers the retry: a different payload under the same id is a conflict; a
+// committed command reports already_applied; a refusal replays the same refusal (ruling T2-004).
+function replay(receipt: ReceiptRow, digest: string, commandId: string): CommandResult {
+  if (receipt.payload_digest !== digest) {
+    return { family: "idempotency_conflict" };
+  }
+  const prior = receipt.result;
+  if (prior.family === "committed") {
+    return { family: "already_applied", commandId, committedVersion: prior.committedVersion };
+  }
+  return prior;
+}
+
+// Persist a refusal in the actor's own authorized tenant. A concurrent writer of the same command
+// id wins the primary key; then its receipt is the answer.
+async function refuse(
+  tx: Tx,
+  authorized: AuthorizedContext,
+  envelope: CommandEnvelope,
+  digest: string,
+  result: CommandResult,
+  createdAt: string,
+): Promise<CommandResult> {
+  const inserted = await tx.query(
+    `INSERT INTO command_receipt
+       (tenant_id, actor_id, command_id, payload_digest, result, committed_version, created_at)
+     VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::jsonb, NULL, $6::timestamptz)
+     ON CONFLICT (tenant_id, actor_id, command_id) DO NOTHING
+     RETURNING command_id`,
+    [authorized.tenantId, authorized.actorId, envelope.command_id, digest, JSON.stringify(result), createdAt],
+  );
+  if (inserted.length === 0) {
+    const winner = await readReceipt(tx, authorized, envelope.command_id);
+    return winner ? replay(winner, digest, envelope.command_id) : result;
+  }
+  return result;
+}
+
 export async function applyFoundationCommand(
   tx: Tx,
   authorized: AuthorizedContext,
   envelope: CommandEnvelope,
   clock: Clock,
 ): Promise<CommandResult> {
-  if (envelope.tenant_context !== authorized.tenantId) {
-    return { family: "forbidden" };
-  }
   const digest = canonicalDigest(envelope.payload);
-  const existing = await tx.query<ReceiptRow>(
-    `SELECT payload_digest, committed_version, result->>'family' AS result_family
-     FROM command_receipt
-     WHERE tenant_id = $1::uuid AND actor_id = $2::uuid AND command_id = $3::uuid`,
-    [authorized.tenantId, authorized.actorId, envelope.command_id],
-  );
-  const prior = existing[0];
-  if (prior) {
-    if (prior.payload_digest !== digest) {
-      return { family: "idempotency_conflict" };
-    }
-    return {
-      family: "already_applied",
-      commandId: envelope.command_id,
-      committedVersion: prior.committed_version,
-    };
+  const createdAt = clock.now().toISOString();
+  const existing = await readReceipt(tx, authorized, envelope.command_id);
+  if (existing) {
+    return replay(existing, digest, envelope.command_id);
   }
-  const stream = await tx.query<{ version: number }>(
-    "SELECT version FROM tenant_stream WHERE tenant_id = $1::uuid",
-    [authorized.tenantId],
-  );
-  const currentVersion = stream[0]?.version;
-  if (currentVersion === undefined) {
-    return { family: "forbidden" };
+  if (envelope.tenant_context !== authorized.tenantId) {
+    return refuse(tx, authorized, envelope, digest, { family: "forbidden" }, createdAt);
   }
-  if (currentVersion !== envelope.expected_version) {
-    return { family: "version_conflict", currentVersion };
+  // Conditional optimistic advance (ruling T2-004 item 3): the row lock serializes racers, and the
+  // loser re-reads version after the winner commits, so it matches zero rows instead of also
+  // committing version N+1.
+  const advanced = await tx.query<{ version: number }>(
+    `UPDATE tenant_stream SET version = version + 1
+     WHERE tenant_id = $1::uuid AND version = $2
+     RETURNING version`,
+    [authorized.tenantId, envelope.expected_version],
+  );
+  const committedVersion = advanced[0]?.version;
+  if (committedVersion === undefined) {
+    const stream = await tx.query<{ version: number }>("SELECT version FROM tenant_stream WHERE tenant_id = $1::uuid", [
+      authorized.tenantId,
+    ]);
+    const currentVersion = stream[0]?.version;
+    const result: CommandResult =
+      currentVersion === undefined ? { family: "forbidden" } : { family: "version_conflict", currentVersion };
+    return refuse(tx, authorized, envelope, digest, result, createdAt);
   }
   const payload = markerPayload(envelope.payload);
-  const committedVersion = currentVersion + 1;
-  const createdAt = clock.now().toISOString();
-  await tx.query(
-    "UPDATE tenant_stream SET version = $2 WHERE tenant_id = $1::uuid",
-    [authorized.tenantId, committedVersion],
-  );
-  await tx.query(
-    "INSERT INTO tenant_marker (tenant_id, marker_id, label) VALUES ($1::uuid, $2::uuid, $3)",
-    [authorized.tenantId, payload.marker_id, payload.label],
-  );
+  await tx.query("INSERT INTO tenant_marker (tenant_id, marker_id, label) VALUES ($1::uuid, $2::uuid, $3)", [
+    authorized.tenantId,
+    payload.marker_id,
+    payload.label,
+  ]);
   const outboxId = randomUUID();
   await tx.query(
     `INSERT INTO domain_outbox (tenant_id, outbox_id, command_id, intent, payload, created_at)
@@ -94,25 +132,12 @@ export async function applyFoundationCommand(
       createdAt,
     ],
   );
-  const result: CommandResult = {
-    family: "committed",
-    commandId: envelope.command_id,
-    committedVersion,
-    outboxId,
-  };
+  const result: CommandResult = { family: "committed", commandId: envelope.command_id, committedVersion, outboxId };
   await tx.query(
     `INSERT INTO command_receipt
        (tenant_id, actor_id, command_id, payload_digest, result, committed_version, created_at)
      VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::jsonb, $6, $7::timestamptz)`,
-    [
-      authorized.tenantId,
-      authorized.actorId,
-      envelope.command_id,
-      digest,
-      JSON.stringify(result),
-      committedVersion,
-      createdAt,
-    ],
+    [authorized.tenantId, authorized.actorId, envelope.command_id, digest, JSON.stringify(result), committedVersion, createdAt],
   );
   return result;
 }

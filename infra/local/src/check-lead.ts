@@ -1,31 +1,10 @@
-import { readFile } from "node:fs/promises";
-import net from "node:net";
-import { D1_ASSIGNED, assertExactAssignment, parseEnv, reservationFromEnv } from "./reservation.ts";
+// Pre-start check for one lead stack: registry valid, reservation owned, ports free.
+//   tsx infra/local/src/check-lead.ts <name>
+import { check } from "./stack.ts";
 
-function portOpen(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = net.connect({ host: "127.0.0.1", port });
-    const finish = (open: boolean) => {
-      socket.removeAllListeners();
-      socket.destroy();
-      resolve(open);
-    };
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-    socket.setTimeout(400, () => finish(false));
-  });
+const name = process.argv[2];
+if (!name) {
+  throw new Error("environment name required, for example seats-d01");
 }
-
-const envPath = process.argv[2];
-if (!envPath) {
-  throw new Error("env file required");
-}
-const reservation = reservationFromEnv(parseEnv(await readFile(envPath, "utf8")));
-assertExactAssignment(reservation, D1_ASSIGNED);
-for (const [name, port] of Object.entries(reservation.ports)) {
-  if (await portOpen(port)) {
-    process.stderr.write(`port ${name} ${port} is already in use\n`);
-    process.exit(1);
-  }
-}
-process.stdout.write(`${JSON.stringify({ ok: true, project: reservation.project, ports: reservation.ports })}\n`);
+const env = await check(name);
+process.stdout.write(`${JSON.stringify({ ok: true, project: env.reservation.project, ports: env.reservation.ports })}\n`);
