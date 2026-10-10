@@ -164,6 +164,24 @@ export async function isAdultOn(tx: Tx, personId: string, on: IsoDate): Promise<
 }
 
 /**
+ * WORKING DEFAULT `BL-003 new-adult control (unconfirmed)`. Source: product/stories/BL-003.v1.md,
+ * annotation "who controls a guardian-made record at 18? Default: ... the new adult." Applied on INT2's
+ * answer I-D14-answer-002; an unconfirmed story default, not a Roy decision.
+ * An unclaimed record whose person is 18 or older on `on` and who was ever the minor in a parent-or-
+ * guardian record can be changed only by that person once they claim it. Requests for them are not
+ * affected (mayRequestFor). A spouse-entered adult record was never a minor's and is unaffected.
+ */
+export async function newAdultControls(tx: Tx, target: Profile, on: IsoDate): Promise<boolean> {
+  if (!target.birthDate || ageOn(target.birthDate, on) < 18) return false;
+  const rows = await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM guardian_link
+     WHERE tenant_id = NULLIF(current_setting('seats.tenant_id', true), '')::uuid AND minor_id = $1::uuid`,
+    [target.personId],
+  );
+  return (rows[0]?.n ?? 0) > 0;
+}
+
+/**
  * Who may change a person's details on `on`. A claimed adult: only themselves (BL-002 A3, BL-011 G1).
  * An unclaimed record: a live parent-or-guardian, or an adult (18+, birth date on record) currently in
  * the same household. A 14-to-17-year-old acts for themselves only (contract 04 teen row, review F13).
@@ -172,6 +190,7 @@ export async function isAdultOn(tx: Tx, personId: string, on: IsoDate): Promise<
 export async function mayManage(tx: Tx, actor: AuthorizedContext, target: Profile, on: IsoDate): Promise<boolean> {
   if (target.personId === actor.actorId) return true;
   if (target.accountState !== "record") return false;
+  if (await newAdultControls(tx, target, on)) return false;
   if (await liveGuardianLink(tx, actor.actorId, target.personId)) return true;
   return (await isAdultOn(tx, actor.actorId, on)) && (await shareHousehold(tx, actor.actorId, target.personId));
 }

@@ -23,6 +23,7 @@ export {
   isAdultOn,
   mayManage,
   mayRequestFor,
+  newAdultControls,
   partyHold,
   travelerFacts,
   updateFacts,
