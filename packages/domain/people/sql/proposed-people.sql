@@ -208,16 +208,37 @@ CREATE TABLE invitation (
   FOREIGN KEY (tenant_id, subject_person_id) REFERENCES people_profile (tenant_id, person_id)
 );
 
+-- The ward's join code. Requests wait for a person's approval; there is no auto-approve setting.
+CREATE TABLE join_code (
+  tenant_id uuid NOT NULL REFERENCES tenant (tenant_id),
+  code_hash text NOT NULL UNIQUE,
+  active boolean NOT NULL,
+  created_by uuid NOT NULL REFERENCES person (person_id),
+  created_at timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, code_hash)
+);
+
+-- A join-code request holds only what the applicant typed. No person, membership or text exists
+-- until a super-leader approves and the applicant accepts with a verified number.
 CREATE TABLE join_request (
   tenant_id uuid NOT NULL REFERENCES tenant (tenant_id),
   request_id uuid NOT NULL,
-  person_id uuid NOT NULL REFERENCES person (person_id),
-  state text NOT NULL CHECK (state IN ('waiting', 'approved', 'declined')),
+  given_name text NOT NULL CHECK (given_name <> ''),
+  birth_date date,
+  phone text NOT NULL,
+  status_token_hash text NOT NULL UNIQUE,
+  person_id uuid,
+  state text NOT NULL CHECK (state IN ('waiting', 'approved', 'declined', 'accepted')),
   created_at timestamptz NOT NULL,
   decided_by uuid REFERENCES person (person_id),
   decided_at timestamptz,
-  PRIMARY KEY (tenant_id, request_id)
+  PRIMARY KEY (tenant_id, request_id),
+  FOREIGN KEY (tenant_id, person_id) REFERENCES people_profile (tenant_id, person_id),
+  -- The person is bound when an approved applicant starts confirming their number.
+  CONSTRAINT join_request_person_when_accepted CHECK (state <> 'accepted' OR person_id IS NOT NULL),
+  CONSTRAINT join_request_person_after_approval CHECK (person_id IS NULL OR state IN ('approved', 'accepted'))
 );
+CREATE INDEX join_request_recent ON join_request (tenant_id, created_at);
 
 CREATE TABLE enrollment_entry (
   tenant_id uuid NOT NULL,
@@ -226,6 +247,8 @@ CREATE TABLE enrollment_entry (
   preparer_id uuid NOT NULL REFERENCES person (person_id),
   kind text NOT NULL CHECK (kind IN ('with-phone', 'no-phone')),
   state text NOT NULL CHECK (state IN ('pending', 'accepted', 'set-aside', 'needs-coordinator', 'recorded')),
+  -- A suspected duplicate is flagged without showing the preparer whom it resembles (BL-007 A4).
+  possible_duplicate boolean NOT NULL DEFAULT false,
   invitation_id uuid,
   created_at timestamptz NOT NULL,
   decided_at timestamptz,
@@ -281,7 +304,7 @@ BEGIN
   FOREACH t IN ARRAY ARRAY[
     'people_profile', 'spoken_language', 'contact_point', 'account_notice',
     'text_consent', 'consent_event', 'household', 'household_member', 'household_link_offer',
-    'guardian_link', 'identity_link', 'invitation', 'join_request', 'enrollment_entry',
+    'guardian_link', 'identity_link', 'invitation', 'join_code', 'join_request', 'enrollment_entry',
     'role_choice', 'no_phone_arrangement', 'people_leader_item'
   ] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
@@ -343,6 +366,21 @@ BEGIN
         AND (i.subject_person_id = p_person
              OR EXISTS (SELECT 1 FROM enrollment_entry e WHERE e.tenant_id = v_tenant AND e.invitation_id = p_ref
                           AND e.subject_person_id = p_person AND e.state = 'accepted'))
+    ) INTO v_ok;
+  ELSIF p_basis = 'join-request' THEN
+    -- A super-leader approved it and the applicant accepted it as this person (BL-006 A3).
+    SELECT EXISTS (
+      SELECT 1 FROM join_request r
+      WHERE r.tenant_id = v_tenant AND r.request_id = p_ref AND r.state = 'accepted' AND r.person_id = p_person
+        AND r.decided_by IS NOT NULL
+    ) INTO v_ok;
+  ELSIF p_basis = 'no-phone' THEN
+    -- The seated enrollment coordinator recorded this person's arrangement (BL-009 A2).
+    SELECT EXISTS (
+      SELECT 1 FROM no_phone_arrangement a
+      JOIN membership m ON m.tenant_id = a.tenant_id AND m.person_id = a.recorded_by
+      WHERE a.tenant_id = v_tenant AND a.arrangement_id = p_ref AND a.person_id = p_person
+        AND 'enrollment-coordinator' = ANY (m.capabilities)
     ) INTO v_ok;
   END IF;
   IF NOT v_ok THEN
@@ -547,14 +585,40 @@ GRANT EXECUTE ON FUNCTION seats_auth_open_session(uuid, text, timestamptz, times
 -- Open an invitation by its token before any tenant context exists. Returns routing metadata only:
 -- no inviter or subject names. Every unusable outcome looks the same to the caller.
 CREATE FUNCTION seats_people_open_invitation(p_token_hash text)
-RETURNS TABLE (tenant_id uuid, invitation_id uuid, purpose text, subject_person_id uuid, state text, expires_at timestamptz)
+RETURNS TABLE (tenant_id uuid, invitation_id uuid, purpose text, subject_person_id uuid, state text, expires_at timestamptz, inviter_id uuid)
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $body$
-  SELECT i.tenant_id, i.invitation_id, i.purpose, i.subject_person_id, i.state, i.expires_at
+  SELECT i.tenant_id, i.invitation_id, i.purpose, i.subject_person_id, i.state, i.expires_at, i.inviter_id
   FROM invitation i WHERE i.token_hash = p_token_hash
 $body$;
 REVOKE ALL ON FUNCTION seats_people_open_invitation(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION seats_people_open_invitation(text) TO seats_app;
+
+-- Join-code and join-status lookups before any tenant context exists. Routing data only.
+CREATE FUNCTION seats_people_join_code_tenant(p_code_hash text)
+RETURNS TABLE (tenant_id uuid)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $body$
+  SELECT j.tenant_id FROM join_code j WHERE j.code_hash = p_code_hash AND j.active
+$body$;
+
+CREATE FUNCTION seats_people_join_status(p_token_hash text)
+RETURNS TABLE (tenant_id uuid, request_id uuid, state text)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $body$
+  SELECT r.tenant_id, r.request_id, r.state FROM join_request r WHERE r.status_token_hash = p_token_hash
+$body$;
+
+REVOKE ALL ON FUNCTION seats_people_join_code_tenant(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION seats_people_join_status(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION seats_people_join_code_tenant(text) TO seats_app;
+GRANT EXECUTE ON FUNCTION seats_people_join_status(text) TO seats_app;

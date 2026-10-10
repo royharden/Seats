@@ -1,5 +1,6 @@
 // Postgres-backed WP-02 sign-in, claim and number change (attempt 2).
 export { TEEN_AGE_ONLY, completeActivation, startActivation } from "./activation.ts";
+export { ADULTS_ONLY, NUMBER_TAKEN, completeApprovedJoin, completeInvitedJoin, startApprovedJoin, startInvitedJoin } from "./join.ts";
 export {
   NEUTRAL_CODE_FAILURE,
   NEUTRAL_SIGN_IN,

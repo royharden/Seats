@@ -26,7 +26,37 @@ export {
   updateFacts,
 } from "./household.ts";
 export type { FactPatch, TravelerFacts, TravelerInput } from "./household.ts";
-export { UNDO_DAYS, answerIdentityLink, confirmIdentityLink, detectDuplicates, proposeIdentityLink, undoIdentityLink } from "./identity.ts";
+export {
+  UNDO_DAYS,
+  answerIdentityLink,
+  confirmIdentityLink,
+  detectDuplicates,
+  proposeIdentityLink,
+  recordLinkCandidate,
+  undoIdentityLink,
+} from "./identity.ts";
+export {
+  ASK_COORDINATOR,
+  ENTRY_NEEDS_COORDINATOR,
+  JOIN_CODE_LIMIT_PER_HOUR,
+  PARTICIPATION_NOTICE,
+  WAITING_FOR_APPROVAL,
+  arrangementActive,
+  beginMembership,
+  decideJoinRequest,
+  driverAskReady,
+  entryForPreparer,
+  joinStatus,
+  noPhoneHelpForLink,
+  pendingJoinRequests,
+  prepareEntry,
+  recordNoPhoneArrangement,
+  requestNoPhoneEntry,
+  setJoinCode,
+  submitJoinCode,
+  viewPerson,
+} from "./entry.ts";
+export type { JoinState, MembershipBasis, Roles } from "./entry.ts";
 export {
   INVITATION_DAYS,
   consumeInvitation,

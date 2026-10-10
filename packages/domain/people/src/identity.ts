@@ -59,6 +59,14 @@ async function createLink(tx: Tx, tenantId: string, recordId: string, accountId:
 }
 
 /**
+ * BL-007 A4. A suspected match found while someone proves who they are becomes a link candidate for
+ * both sides; it stays unresolved and merges nobody until the person accepts and a holder confirms.
+ */
+export async function recordLinkCandidate(tx: Tx, tenantId: string, clock: Clock, recordId: string, accountId: string, on: IsoDate): Promise<string> {
+  return createLink(tx, tenantId, recordId, accountId, clock, on);
+}
+
+/**
  * BL-003 A5, BL-002 A2. After a person's own sign-up, unclaimed records in the same community with the
  * same first name and birth date become link candidates for both sides. Nothing is merged or texted.
  */

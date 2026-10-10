@@ -22,6 +22,7 @@ export interface OpenedInvitation {
   invitationId: string;
   purpose: InvitationPurpose;
   subjectPersonId: string | null;
+  inviterId: string;
 }
 
 /** BL-003 A1. A linked guardian invites a 14-to-17-year-old to activate the record they already have. */
@@ -55,13 +56,13 @@ export async function createInvitation(
 
 /** Opens a token without any session. Returns routing data only; the caller shows UNUSABLE_LINK otherwise. */
 export async function openInvitation(tx: Tx, clock: Clock, token: string): Promise<Result<OpenedInvitation>> {
-  const rows = await tx.query<{ tenant_id: string; invitation_id: string; purpose: InvitationPurpose; subject_person_id: string | null; state: string; expires_at: Date }>(
-    `SELECT tenant_id::text, invitation_id::text, purpose, subject_person_id::text, state, expires_at FROM seats_people_open_invitation($1)`,
+  const rows = await tx.query<{ tenant_id: string; invitation_id: string; purpose: InvitationPurpose; subject_person_id: string | null; state: string; expires_at: Date; inviter_id: string }>(
+    `SELECT tenant_id::text, invitation_id::text, purpose, subject_person_id::text, state, expires_at, inviter_id::text FROM seats_people_open_invitation($1)`,
     [tokenDigest(token)],
   );
   const row = rows[0];
   if (!row || row.state !== "open" || row.expires_at.getTime() <= clock.now().getTime()) return refuse("not_found", "link", UNUSABLE_LINK);
-  return ok({ tenantId: row.tenant_id, invitationId: row.invitation_id, purpose: row.purpose, subjectPersonId: row.subject_person_id });
+  return ok({ tenantId: row.tenant_id, invitationId: row.invitation_id, purpose: row.purpose, subjectPersonId: row.subject_person_id, inviterId: row.inviter_id });
 }
 
 /** The inviter (or a super-leader) revokes. A link already passed on cannot be recalled, only refused. */
@@ -73,10 +74,13 @@ export async function revokeInvitation(tx: Tx, actor: AuthorizedContext, clock: 
   const row = rows[0];
   if (!row || (row.inviter_id !== actor.actorId && !has(actor, CAPABILITY.superLeader))) return refuse("not_found", "invitation", "That invitation is not available.");
   if (row.state !== "open") return refuse("invalid", "state", "That invitation is no longer open.");
-  await tx.query(`UPDATE invitation SET state = 'revoked', decided_at = $2::timestamptz WHERE tenant_id = ${TENANT} AND invitation_id = $1::uuid`, [
-    invitationId,
-    clock.now().toISOString(),
-  ]);
+  const now = clock.now().toISOString();
+  await tx.query(`UPDATE invitation SET state = 'revoked', decided_at = $2::timestamptz WHERE tenant_id = ${TENANT} AND invitation_id = $1::uuid`, [invitationId, now]);
+  // BL-006 A4: a partial record started from this link is set aside, never merged.
+  await tx.query(
+    `UPDATE enrollment_entry SET state = 'set-aside', decided_at = $2::timestamptz WHERE tenant_id = ${TENANT} AND invitation_id = $1::uuid AND state = 'pending'`,
+    [invitationId, now],
+  );
   return ok("revoked");
 }
 
