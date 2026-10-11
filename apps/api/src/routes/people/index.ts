@@ -43,6 +43,8 @@ import { asMember, asPublic, body, scoped, invalidId, isUuid, observedOrigin, te
 
 const PRIVATE = NOT_AVAILABLE;
 
+export type OwnProfile = { personId: string; givenName: string } | { personId: string; state: "profile-needed" };
+
 export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): void {
   scoped(app, (app) => routes(app, deps));
 }
@@ -50,9 +52,11 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): voi
 function routes(app: FastifyInstance, deps: RouteDeps): void {
   // BL-004 G2: whose pages these are is decided by the session on each request, never by the device.
   app.get("/v1/me", (request, reply) =>
-    asMember(deps, request, reply, async (tx, actor) => {
+    asMember<OwnProfile>(deps, request, reply, async (tx, actor) => {
       const self = await loadProfile(tx, actor.actorId);
-      return self ? ok({ personId: self.personId, givenName: self.givenName }) : refuse("not_found", "person", PRIVATE);
+      // An authorized foundation member can predate the WP-02 profile migration. Missing setup
+      // is a recoverable account state, not a missing member (I-D14-integration-note-001).
+      return self ? ok({ personId: self.personId, givenName: self.givenName }) : ok({ personId: actor.actorId, state: "profile-needed" as const });
     }),
   );
 
