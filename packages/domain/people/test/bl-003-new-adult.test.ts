@@ -1,6 +1,6 @@
 /**
- * WORKING DEFAULT `BL-003 new-adult control (unconfirmed)` (BL-003 annotation "the new adult"; INT2
- * answer I-D14-answer-002). Not a Roy decision. Fixture: Lucia added Sofia, who turns 18 on Tuesday
+ * BL-003 new-adult control, confirmed by Roy 2026-10-10 (decision T2-012, ADR-0007).
+ * Fixture: Lucia added Sofia, who turns 18 on Tuesday
  * 2026-10-20, with the parent tick; her spouse record Omar was never a minor's. Real PostgreSQL.
  */
 import assert from "node:assert/strict";
@@ -35,12 +35,12 @@ after(async () => {
   await h.close();
 });
 
-test("BL-003 new-adult (working default): before 18 the household adult manages the record (control)", async () => {
+test("BL-003 new-adult (Roy confirmed): before 18 the household adult manages the record (control)", async () => {
   must(await asActor(h, lucia, (tx) => updateFacts(tx, lucia, before18, sofia, 1, { carSeatNeed: "none" })));
   must(await asActor(h, lucia, (tx) => saveLanguages(tx, lucia, before18, sofia, { messageLanguage: "es", spoken: [] })));
 });
 
-test("BL-003 new-adult (working default): from the 18th birthday only Sofia, once she claims, changes her facts, languages and numbers", async () => {
+test("BL-003 new-adult (Roy confirmed): from the 18th birthday only Sofia, once she claims, changes her facts, languages and numbers", async () => {
   const facts = await asActor(h, lucia, (tx) => updateFacts(tx, lucia, after18, sofia, 0, { sex: null }));
   assert.equal(facts.ok ? "" : facts.family, "not_found");
   const languages = await asActor(h, lucia, (tx) => saveLanguages(tx, lucia, after18, sofia, { messageLanguage: "en", spoken: [] }));
@@ -54,7 +54,7 @@ test("BL-003 new-adult (working default): from the 18th birthday only Sofia, onc
   must(await asActor(h, sofiaActor, (tx) => saveLanguages(tx, sofiaActor, after18, sofia, { messageLanguage: "en", spoken: [] })));
 });
 
-test("BL-003 new-adult (working default): a spouse-entered adult record that was never a minor's is unaffected", async () => {
+test("BL-003 new-adult (Roy confirmed): a spouse-entered adult record that was never a minor's is unaffected", async () => {
   must(await asActor(h, lucia, (tx) => updateFacts(tx, lucia, after18, omar, 1, { carSeatNeed: "none" })));
   const profile = await asActor(h, lucia, (tx) => loadProfile(tx, omar));
   assert.equal(await asActor(h, lucia, (tx) => newAdultControls(tx, profile ?? (undefined as never), "2026-10-21")), false);

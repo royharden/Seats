@@ -165,9 +165,9 @@ export async function isAdultOn(tx: Tx, personId: string, on: IsoDate): Promise<
 }
 
 /**
- * WORKING DEFAULT `BL-003 new-adult control (unconfirmed)`. Source: product/stories/BL-003.v1.md,
- * annotation "who controls a guardian-made record at 18? Default: ... the new adult." Applied on INT2's
- * answer I-D14-answer-002; an unconfirmed story default, not a Roy decision.
+ * BL-003 new-adult control: Roy confirmed the new adult's control at 18 on 2026-10-10
+ * (decision T2-012, docs/decisions/ADR-0007-claim-guards-and-control-at-18.md and
+ * product/sources/ROY-ANSWERS-2026-10-10.md). This replaces the earlier working-default label.
  * An unclaimed record whose person is 18 or older on `on` and who was ever the minor in a parent-or-
  * guardian record can be changed only by that person once they claim it. Requests for them are not
  * affected (mayRequestFor). A spouse-entered adult record was never a minor's and is unaffected.
