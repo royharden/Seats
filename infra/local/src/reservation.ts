@@ -227,6 +227,21 @@ export function assertDownTarget(requestedProject: string, own: Reservation, own
   assertContainersOwned(own, ownRoot, observed);
 }
 
+// `up` must not attach to another checkout's stack: its containers (running or stopped) or, when it
+// has none, a volume whose ownership label names another checkout (review N1). An unlabelled
+// volume cannot be attributed; `up` allows it and the caller reports that it should be adopted.
+export function assertUpTarget(requestedProject: string, own: Reservation, ownRoot: string, observed: ObservedProject): void {
+  assertDownTarget(requestedProject, own, ownRoot, observed);
+  for (const volume of observed.volumes) {
+    if (volume.project !== undefined && volume.project !== own.project) {
+      throw new ReservationError(`volume ${volume.name} is labelled for ${volume.project}`);
+    }
+    if (volume.ownerRoot && volume.ownerRoot !== UNRECORDED_OWNER && !sameRoot(volume.ownerRoot, ownRoot)) {
+      throw new ReservationError(`volume ${volume.name} was created from ${volume.ownerRoot}, not ${ownRoot}`);
+    }
+  }
+}
+
 // A reset may touch only this checkout's own lead project: never the integrator, never containers
 // created from another checkout (running or stopped), and never a volume whose ownership label or
 // adoption record names another checkout. An unlabelled volume without this checkout's record is
@@ -266,5 +281,144 @@ export function assertResetTarget(
     if (!adopted) {
       throw new ReservationError(`volume ${volume.name} has no ownership record for ${ownRoot}; refusing`);
     }
+  }
+}
+
+// Integrator mode (INT2 request after progress-001). The integration stack is operated only from a
+// checkout holding this gitignored record (environments/integrator.owner.local.json), written once
+// by `stack.ts --integrator init` in a checkout with no lead footprint.
+export interface IntegratorRecord {
+  role: "integrator";
+  project: string;
+  volume: string;
+  ownerRoot: string;
+  seat: string;
+  createdAt: string;
+}
+
+export interface LeadFootprint {
+  ownerRecords: string[];
+  leadContainers: string[];
+}
+
+// A checkout that holds a lead owner record or created a lead project's containers is a lead
+// checkout and may never become the integrator's.
+export function assertNoLeadFootprint(footprint: LeadFootprint): void {
+  if (footprint.ownerRecords.length > 0) {
+    throw new ReservationError(`this checkout holds lead ownership records (${footprint.ownerRecords.join(", ")}); it is a lead checkout`);
+  }
+  if (footprint.leadContainers.length > 0) {
+    throw new ReservationError(`this checkout created lead containers (${footprint.leadContainers.join(", ")}); it is a lead checkout`);
+  }
+}
+
+// Review F1, INT2's ruling: the Integrator's checkout is identified positively by the committed
+// integrator.env, never inferred from the absence of lead traces. Every integrator command, init
+// included, runs only when this checkout's real root path equals SEATS_INTEGRATOR_CHECKOUT
+// (case-insensitive on Windows) and its checked-out branch is SEATS_INTEGRATOR_BRANCH.
+export interface IntegratorIdentity {
+  checkout: string;
+  branch: string;
+}
+
+export function integratorIdentityFromEnv(values: Record<string, string>): IntegratorIdentity {
+  const checkout = values.SEATS_INTEGRATOR_CHECKOUT?.trim();
+  const branch = values.SEATS_INTEGRATOR_BRANCH?.trim();
+  if (!checkout || !branch || !(path.win32.isAbsolute(checkout) || path.posix.isAbsolute(checkout))) {
+    throw new ReservationError("integrator.env must name SEATS_INTEGRATOR_CHECKOUT (absolute) and SEATS_INTEGRATOR_BRANCH");
+  }
+  return { checkout, branch };
+}
+
+function comparablePath(value: string, platform: NodeJS.Platform): string {
+  const resolved = (platform === "win32" ? path.win32 : path.posix).resolve(value).replace(/[\\/]+$/, "");
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+export function assertIntegratorIdentity(
+  expected: IntegratorIdentity,
+  actual: { checkout: string; branch: string | null },
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (comparablePath(actual.checkout, platform) !== comparablePath(expected.checkout, platform)) {
+    throw new ReservationError(`this checkout (${actual.checkout}) is not the Integrator's checkout named in integrator.env`);
+  }
+  if (actual.branch !== expected.branch) {
+    throw new ReservationError(`this checkout is on ${actual.branch ?? "no branch"}, not the integration branch named in integrator.env`);
+  }
+}
+
+// Review N6: an integration volume without an owner label is operable only after this checkout
+// adopted it (a gitignored record bound to the volume's creation time), as on the lead path.
+export interface IntegratorVolumeAdoption {
+  project: string;
+  volume: string;
+  volumeCreatedAt: string;
+  ownerRoot: string;
+}
+
+// `--integrator adopt` (review M2): the adoption record for an existing, unlabelled integration
+// volume. Running containers are not required: the identity check and this checkout's integrator
+// record already prove who is asking, and assertIntegratorOperator has refused any container created
+// from another root. A labelled volume needs no adoption.
+export function integratorAdoption(integrator: Reservation, ownRoot: string, observed: ObservedProject): IntegratorVolumeAdoption {
+  const volume = observed.volumes.find((candidate) => candidate.name === integrator.volume);
+  if (!volume?.createdAt) {
+    throw new ReservationError(`volume ${integrator.volume} does not exist`);
+  }
+  if (volume.ownerRoot && volume.ownerRoot !== UNRECORDED_OWNER) {
+    throw new ReservationError(`volume ${volume.name} already carries an ownership label; nothing to adopt`);
+  }
+  return { project: integrator.project, volume: volume.name, volumeCreatedAt: volume.createdAt, ownerRoot: ownRoot };
+}
+
+// Every integrator operation: a valid integrator reservation, this checkout's record, and no
+// container or labelled volume of the integration project created from another root. An
+// unlabelled volume needs this checkout's adoption record unless the command is `adopt` itself.
+export function assertIntegratorOperator(
+  integrator: Reservation,
+  ownRoot: string,
+  record: IntegratorRecord | null,
+  observed: ObservedProject,
+  adoption: IntegratorVolumeAdoption | null = null,
+  adopting = false,
+): void {
+  assertIntegratorReservation(integrator);
+  if (record === null || record.role !== "integrator") {
+    throw new ReservationError("no integrator owner record in this checkout; only the Integrator's checkout operates seats-int");
+  }
+  if (record.project !== integrator.project || record.volume !== integrator.volume || !sameRoot(record.ownerRoot, ownRoot)) {
+    throw new ReservationError("the integrator owner record does not name this checkout's integration project and root");
+  }
+  for (const container of observed.containers) {
+    const root = container.ownerRoot && container.ownerRoot !== UNRECORDED_OWNER ? container.ownerRoot : container.workingDir;
+    if (container.project !== integrator.project || !root || !sameRoot(root, ownRoot)) {
+      throw new ReservationError(`container ${container.name} was created from ${root ?? "an unknown root"}, not ${ownRoot}`);
+    }
+  }
+  for (const volume of observed.volumes) {
+    if (volume.name !== integrator.volume || (volume.project !== undefined && volume.project !== integrator.project)) {
+      throw new ReservationError(`volume ${volume.name} is not the integration volume`);
+    }
+    if (volume.ownerRoot && volume.ownerRoot !== UNRECORDED_OWNER && !sameRoot(volume.ownerRoot, ownRoot)) {
+      throw new ReservationError(`volume ${volume.name} was created from ${volume.ownerRoot}, not ${ownRoot}`);
+    }
+    const unlabelled = !volume.ownerRoot || volume.ownerRoot === UNRECORDED_OWNER;
+    const adopted =
+      adoption !== null &&
+      adoption.project === integrator.project &&
+      adoption.volume === volume.name &&
+      adoption.volumeCreatedAt === volume.createdAt &&
+      sameRoot(adoption.ownerRoot, ownRoot);
+    if (unlabelled && !adopted && !adopting) {
+      throw new ReservationError(`volume ${volume.name} has no owner label and no adoption record in this checkout; adopt it first`);
+    }
+  }
+}
+
+// Resetting the integration database needs both confirmations, naming the project and the volume.
+export function assertIntegratorResetConfirmed(integrator: Reservation, confirmProject: string | undefined, confirmVolume: string | undefined): void {
+  if (confirmProject !== integrator.project || confirmVolume !== integrator.volume) {
+    throw new ReservationError(`integrator reset needs --confirm ${integrator.project} --confirm-volume ${integrator.volume}`);
   }
 }
