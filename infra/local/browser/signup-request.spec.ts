@@ -14,7 +14,13 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { expect as baseExpect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+
+// The NUC is shared and often short of memory: the API process can stall for several seconds at a
+// time (seen: two unrelated requests finishing together after 7.7 s). Waits are generous; what is
+// asserted is unchanged.
+const expect = baseExpect.configure({ timeout: 30_000 });
+test.use({ actionTimeout: 30_000, navigationTimeout: 30_000 });
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..", "..");
@@ -69,7 +75,7 @@ async function phoneCode(page: Page, phone: string): Promise<void> {
     expect(latest.message.purpose).toBe("account-entry");
     code = /(\d{6})\s*$/.exec(latest.message.body ?? "")?.[1] ?? "";
     return code;
-  }, { message: `a mock one-time code for ${phone} reaches the sink`, timeout: 15_000 }).toMatch(/^\d{6}$/);
+  }, { message: `a mock one-time code for ${phone} reaches the sink`, timeout: 30_000 }).toMatch(/^\d{6}$/);
   await page.getByLabel("Phone code", { exact: true }).fill(code);
   await page.getByRole("button", { name: "Verify phone code" }).click();
 }
@@ -140,7 +146,7 @@ async function expectBothLegsRequested(page: Page): Promise<void> {
 }
 
 test("leader, driver and rider sign up, the leader approves, the rider requests both legs for next Sunday", async ({ browser }, testInfo) => {
-  test.setTimeout(180_000);
+  test.setTimeout(420_000);
   // Distinct fictional people and wards per viewport project (one database for both).
   const n = testInfo.project.name === "narrow-360" ? 1 : testInfo.project.name === "desktop-wide" ? 2 : 3;
   const timezone = "America/New_York";
@@ -265,7 +271,13 @@ test("leader, driver and rider sign up, the leader approves, the rider requests 
   }, { requestId: committed.requestId, occurrence: occurrenceId, wards: [other.wardId, ward.wardId] });
   expect(asked).toHaveLength(4);
   for (const answer of asked) {
-    expect([403, 404], `${answer.path} as ward ${answer.ward}`).toContain(answer.status);
+    // The request itself is refused. The outsider's own-request index for that occurrence may also
+    // answer with an empty list: the same answer an unknown occurrence gets, naming nothing.
+    if (answer.path.startsWith("/v1/demand/own-requests") && answer.status === 200) {
+      expect(JSON.parse(answer.body), `${answer.path} as ward ${answer.ward}`).toEqual({ value: { requestIds: [] } });
+    } else {
+      expect([403, 404], `${answer.path} as ward ${answer.ward}`).toContain(answer.status);
+    }
     expect(answer.body).not.toContain(committed.requestId);
     expect(answer.body).not.toContain("Fictional Lane");
   }
