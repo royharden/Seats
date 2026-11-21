@@ -7,6 +7,7 @@ import { PgBoss } from "pg-boss";
 
 import { pathToFileURL } from "node:url";
 import { createLocalPublicationConsumer, type LocalPublicationBinding } from "./jobs/local-publication.ts";
+import { localPublicationBindingFromEnv } from "./bootstrap/local-publication-binding.ts";
 
 export async function startWorker(publication?: LocalPublicationBinding): Promise<void> {
   const config = loadWorkerConfig(process.env);
@@ -17,7 +18,7 @@ export async function startWorker(publication?: LocalPublicationBinding): Promis
     if (config.environment === "production" || !config.sinkUrl) {
       throw new Error("Publication sink requires a configured local worker");
     }
-    return createLocalPublicationConsumer(pool, config.environment, config.sinkUrl, publication);
+    return createLocalPublicationConsumer(pool, config.environment, publication.sinkUrl ?? config.sinkUrl, publication);
   }
   const boss = new PgBoss({
     connectionString: config.databaseUrl,
@@ -98,4 +99,8 @@ export async function startWorker(publication?: LocalPublicationBinding): Promis
   void relayLoop();
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await startWorker();
+// The normal entry subscribes to messaging.dispatch when the local/test publication env is
+// present (LOCAL_PUBLICATION_WITNESS_KEY); production is refused by the binding and above.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await startWorker(await localPublicationBindingFromEnv(process.env));
+}
