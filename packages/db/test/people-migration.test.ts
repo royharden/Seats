@@ -89,6 +89,9 @@ before(async () => {
     await client.end();
   }
 
+  // Keep the frozen 0004 reference SQL above; add only the later core migrations.
+  assert.deepEqual(await migrate(reviewed.ownerUrl, migrationsDir, await passwords(), ["0005_identity_forced_rls", "0006_matching_calendar_core", "0007_confirmed_demand_core", "0008_supply_matching_core"]), ["0005_identity_forced_rls", "0006_matching_calendar_core", "0007_confirmed_demand_core", "0008_supply_matching_core"]);
+
   upgradedDb = await createScratchDatabase("people_upgrade");
   assert.deepEqual(await migrate(upgradedDb.ownerUrl, migrationsDir, await passwords(), THROUGH_0003), THROUGH_0003);
   await seedWards(upgradedDb.ownerUrl, fixture, "2026-10-04T15:00:00.000Z");
@@ -134,9 +137,9 @@ test("migrations alone build the same schema as the reviewed SQL applied after 0
   assert.deepEqual(await catalog(fresh.ownerUrl), await catalog(reviewed.ownerUrl));
 });
 
-test("an upgrade from 0003 applies only 0004 and retains every foundation row", async () => {
+test("an upgrade from 0003 applies 0004 through 0008 and retains every foundation row", async () => {
   // what_bug_this_catches: a migration that rewrites or drops foundation data on a kept volume.
-  assert.deepEqual(upgraded, ["0004_people"]);
+  assert.deepEqual(upgraded, ["0004_people", "0005_identity_forced_rls", "0006_matching_calendar_core", "0007_confirmed_demand_core", "0008_supply_matching_core"]);
   assert.deepEqual(await snapshotRows(upgradedDb.ownerUrl), beforeRows);
   assert.deepEqual(await catalog(upgradedDb.ownerUrl), await catalog(fresh.ownerUrl));
   assert.deepEqual(await migrate(upgradedDb.ownerUrl, migrationsDir, await passwords()), []);

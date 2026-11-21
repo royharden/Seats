@@ -132,8 +132,8 @@ test("the current 0001 is byte-for-byte the 4ce23c6 schema, so both paths share 
   assert.ok(priorSql.includes("CREATE TABLE auth_session"));
 });
 
-test("upgrading the prior schema applies only the new migration and retains every row", async () => {
-  assert.deepEqual(upgraded, ["0002_identity_worker", "0003_tenant_rls_authorize", "0004_people"]);
+test("upgrading the prior schema applies the current migrations and retains every row", async () => {
+  assert.deepEqual(upgraded, ["0002_identity_worker", "0003_tenant_rls_authorize", "0004_people", "0005_identity_forced_rls", "0006_matching_calendar_core", "0007_confirmed_demand_core", "0008_supply_matching_core"]);
   assert.ok(beforeRows.tenant_marker!.length === 2 && beforeRows.domain_outbox!.length === 2);
   assert.deepEqual(await snapshotRows(prior.ownerUrl), beforeRows);
 });

@@ -24,7 +24,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -61,8 +60,7 @@ export const LOCAL_ROOT = path.resolve(here, "..");
 // ownership root stay this checkout's.
 export const ENVIRONMENTS = process.env.SEATS_ENVIRONMENTS_DIR ?? path.join(LOCAL_ROOT, "environments");
 const COMPOSE_FILE = path.join(LOCAL_ROOT, "compose.yaml");
-// Roy's decision T2-002: start a stack, heavy run or build only with at least 1.5 GB free.
-export const MIN_FREE_BYTES = 1.5 * 1024 * 1024 * 1024;
+// Addition020: explicit capacity and target ownership replace the obsolete physical-RAM floor.
 
 export function portOpen(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -174,13 +172,6 @@ function runningContainers(project: string): number {
   return run("docker", ["ps", "--filter", `label=com.docker.compose.project=${project}`, "-q"])
     .split(/\r?\n/)
     .filter((line) => line.trim()).length;
-}
-
-function requireMemory(): void {
-  const free = os.freemem();
-  if (free < MIN_FREE_BYTES) {
-    throw new ReservationError(`only ${(free / 2 ** 30).toFixed(2)} GiB free; 1.5 GiB required`);
-  }
 }
 
 export async function check(name: string): Promise<EnvironmentFile> {
@@ -312,13 +303,11 @@ async function integratorMain(argv: readonly string[]): Promise<number> {
         if (await portOpen(value)) throw new ReservationError(`port ${service} ${value} is already in use`);
       }
     }
-    requireMemory();
     const services = (flag(rest, "--services") ?? "").split(",").filter((service) => /^[a-z]+$/.test(service));
     args = ["up", "-d", "--build", "--wait", ...services];
   } else if (command === "down") {
     args = ["down", "--remove-orphans"];
   } else if (command === "migrate") {
-    requireMemory();
     args = ["run", "--rm", "--build", "migrate"];
   } else if (command === "reset") {
     if (env.values.KEEP_VOLUME !== "false") {
@@ -377,7 +366,6 @@ async function main(argv: readonly string[]): Promise<number> {
     if (volume && (!volume.ownerRoot || volume.ownerRoot === UNRECORDED_OWNER) && readRecord(env) === null) {
       process.stderr.write(`note: volume ${volume.name} has no ownership record; run 'stack adopt ${name} --confirm ${name}' while this checkout runs it\n`);
     }
-    requireMemory();
     const at = rest.indexOf("--services");
     const services = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((service) => /^[a-z]+$/.test(service)) : [];
     return compose(env, ["up", "-d", "--build", "--wait", ...services], true);

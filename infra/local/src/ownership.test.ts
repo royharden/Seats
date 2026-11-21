@@ -2,7 +2,7 @@
 // seats-wp01-own (postgres only, loopback 3290/3291/3292/5510 granted by INT2). Checkout B is a second
 // root (a copy of infra/local, as every checkout carries every lead's env file). B must refuse
 // `down` and `reset` while A's stack runs, after it is stopped, and when only its volume is left;
-// A's own reset then removes it. Requires Docker and >= 1.5 GB free.
+// A's own reset then removes it. Requires an explicitly authorized owned disposable Docker target.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";

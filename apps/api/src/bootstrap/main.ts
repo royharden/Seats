@@ -3,8 +3,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadRuntimeConfig, systemClock } from "@seats/shared";
 import pg from "pg";
-import { createAuth, type OtpSender } from "./auth.ts";
+import { createLocalEntryRuntime } from "./local-entry-runtime.ts";
+import { parseLocalFirstSundayFacts } from "./publication-startup-source.ts";
+import { invalidateEventRevision } from "../../../../packages/domain/calendar/src/event-revision-invalidation.ts";
+import { assertLocalPublicationProbeTarget, createLocalPublicationRuntime, parseLocalPublicationSourceSelection } from "./publication-runtime.ts";
+
 import { buildApp } from "./routes.ts";
+import { apiLogger } from "./server.ts";
 
 const forbidden = new Set([3100, 3101, 3102, 5433, 3300]);
 const port = Number(process.env.API_PORT ?? "3201");
@@ -14,37 +19,49 @@ if (!Number.isInteger(port) || forbidden.has(port)) {
 }
 const config = loadRuntimeConfig(process.env, "APP_DATABASE_URL");
 
-function otpSender(): OtpSender {
-  const sink = process.env.SINK_URL;
-  if (config.environment === "production" || !sink) {
-    // No live SMS adapter is authorized yet; production refuses to boot rather than drop codes.
-    throw new Error("no OTP delivery adapter: live SMS is not configured or authorized");
-  }
-  return {
-    async sendOtp(to, code) {
-      const response = await fetch(new URL("/messages", sink), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ channel: "sms-otp", to, body: `Seats sign-in code ${code}`, delivery: "mock" }),
-      });
-      if (!response.ok) {
-        throw new Error(`sink refused OTP: ${response.status}`);
-      }
-    },
-  };
-}
-
+// Entry mode is mandatory for main; policy contains no credentials and has no defaults.
+const policyJSON=process.env.LOCAL_ENTRY_POLICY_JSON;
+if(!policyJSON)throw new Error("Explicit local account entry policy required.");
 const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 4 });
-const auth = createAuth({
-  pool,
-  secret: config.authSecret,
-  publicOrigin: config.publicBaseUrl,
-  otp: otpSender(),
-  secureCookies: config.environment === "production",
-});
+// Ruling T2-008 item 1: Secure cookies, except the one labelled local-http exception (a local or
+// test stack served over plain http). Production always uses https (config refuses http there).
+const secureCookies = config.environment === "production" || new URL(config.publicBaseUrl).protocol === "https:";
+const clock=systemClock();
+const {auth,sessionResolver,entry}=createLocalEntryRuntime({pool,clock,config,policyJSON,fetch:globalThis.fetch});
+// Explicit server-only qualified source selection; no fixture or timing-policy
+// defaults. The owner pool exists only for bootstrap identity attestation and is
+// closed before any route is built. Actual source provisioning is a separate
+// privileged operation; a packet cannot assert that it has happened. V2 names
+// an explicit supported ownerProfile; V1 retains its T6-only compatibility.
+// No AgentOps/private file path supplies or invents current source admission.
+const publication = await (async () => {
+  const selectionJSON = process.env.LOCAL_PUBLICATION_SOURCE_JSON;
+  const firstSundayJSON = process.env.LOCAL_PUBLICATION_FIRST_SUNDAY_JSON;
+  if (selectionJSON === undefined) {
+    if (firstSundayJSON !== undefined) throw new Error("Local publication facts require a source selection.");
+    return undefined;
+  }
+  if (config.environment === "production") throw new Error("Local publication source unavailable.");
+  const ownerDatabaseURL = process.env.LOCAL_PUBLICATION_OWNER_DATABASE_URL;
+  if (!ownerDatabaseURL) throw new Error("Explicit local publication owner probe required.");
+  const selection = parseLocalPublicationSourceSelection(selectionJSON);
+  assertLocalPublicationProbeTarget(config.databaseUrl, ownerDatabaseURL, selection);
+  const firstSunday = firstSundayJSON === undefined ? undefined : parseLocalFirstSundayFacts(firstSundayJSON, config.publicBaseUrl);
+  const ownerPool = new pg.Pool({ connectionString: ownerDatabaseURL, max: 1 });
+  try {
+    return await createLocalPublicationRuntime({ pool, ownerPool, environment: config.environment,
+      databaseURL: config.databaseUrl, ownerDatabaseURL, selectionJSON,
+      ...(firstSunday === undefined ? {} : { readSundayFacts: async () => firstSunday }) });
+  } finally { await ownerPool.end(); }
+})();
 // /ready requires every migration this build ships; application start never migrates.
 const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "packages", "db", "migrations");
 const requiredMigrations = readdirSync(migrationsDir).filter((name) => name.endsWith(".sql")).map((name) => name.replace(/\.sql$/, "")).sort();
-const app = await buildApp({ pool, clock: systemClock(), auth, publicOrigin: config.publicBaseUrl, requiredMigrations });
+const logger = apiLogger(process.env.LOG_LEVEL ?? "info");
+const calendar = config.environment === "local" || config.environment === "test" ? { invalidate: invalidateEventRevision } : undefined;
+const app = await buildApp({ pool, clock, auth, sessionResolver, entry, publication, publicOrigin: config.publicBaseUrl, requiredMigrations, logger,
+  ...(calendar === undefined ? {} : { calendar }) });
 await app.listen({ host, port });
-process.stdout.write(`${JSON.stringify({ service: "api", host, port, environment: config.environment })}\n`);
+const cookie = secureCookies ? { cookie_secure: true } : { cookie_secure: false, cookie_exception: "local-http" };
+process.stdout.write(`${JSON.stringify({ service: "api", host, port, environment: config.environment, ...cookie })}\n`);
+

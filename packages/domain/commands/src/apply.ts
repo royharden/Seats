@@ -6,8 +6,7 @@ export interface Tx {
   query<T extends Record<string, unknown>>(sql: string, params?: readonly unknown[]): Promise<T[]>;
 }
 
-interface MarkerPayload {
-  marker_id: string;
+export interface MarkerPayload {
   label: string;
   intent: string;
 }
@@ -17,18 +16,45 @@ interface ReceiptRow extends Record<string, unknown> {
   result: CommandResult;
 }
 
-function markerPayload(value: unknown): MarkerPayload {
-  if (!value || typeof value !== "object") {
-    throw new Error("marker payload required");
+const PAYLOAD_KEYS = new Set(["label", "intent"]);
+const TENANT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Exactly { label, intent }, short non-empty strings. The marker id is never the client's to choose
+// (addition 012 item 1): the server generates it, so a client cannot collide with an existing row.
+// The API calls this before any database work and answers a typed 422 when it returns null.
+export function parseMarkerPayload(value: unknown): MarkerPayload | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
   }
   const record = value as Record<string, unknown>;
-  const markerId = record.marker_id;
-  const label = record.label;
-  const intent = record.intent;
-  if (typeof markerId !== "string" || typeof label !== "string" || typeof intent !== "string") {
-    throw new Error("marker payload required");
+  if (Object.keys(record).some((key) => !PAYLOAD_KEYS.has(key))) {
+    return null;
   }
-  return { marker_id: markerId, label, intent };
+  const { label, intent } = record;
+  if (typeof label !== "string" || typeof intent !== "string") {
+    return null;
+  }
+  if (label.length < 1 || label.length > 200 || !/^[a-z][a-z0-9_.-]{0,99}$/.test(intent)) {
+    return null;
+  }
+  return { label, intent };
+}
+
+export type FoundationCommandPayload =
+  | { kind: "create"; payload: MarkerPayload }
+  | { kind: "legacy-replay"; payload: MarkerPayload & { marker_id: string } };
+
+// Version-1 recorded intent adapter, replay only. Legacy strings retain their original
+// digest semantics; they are never admitted by the strict new-creation parser.
+export function parseFoundationCommandPayload(value: unknown): FoundationCommandPayload | null {
+  const fresh = parseMarkerPayload(value);
+  if (fresh) return { kind: "create", payload: fresh };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).length !== 3 || Object.keys(record).some((key) => !["marker_id", "label", "intent"].includes(key))) return null;
+  if (typeof record.marker_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(record.marker_id)
+    || typeof record.label !== "string" || typeof record.intent !== "string") return null;
+  return { kind: "legacy-replay", payload: { marker_id: record.marker_id, label: record.label, intent: record.intent } };
 }
 
 async function readReceipt(tx: Tx, authorized: AuthorizedContext, commandId: string): Promise<ReceiptRow | undefined> {
@@ -85,15 +111,22 @@ export async function applyFoundationCommand(
   envelope: CommandEnvelope,
   clock: Clock,
 ): Promise<CommandResult> {
+  // Shape validation precedes SQL; legacy admission grants only an owned receipt lookup.
+  const parsed = parseFoundationCommandPayload(envelope.payload);
+  if (!parsed) throw new Error("marker payload required");
+  // A mismatched envelope cannot retrieve even this actor's receipt in its authorized tenant.
+  if (typeof envelope.tenant_context !== "string" || typeof authorized.tenantId !== "string"
+    || !TENANT_UUID.test(envelope.tenant_context) || !TENANT_UUID.test(authorized.tenantId)
+    || envelope.tenant_context.toLowerCase() !== authorized.tenantId.toLowerCase()) return { family: "forbidden" };
   const digest = canonicalDigest(envelope.payload);
-  const createdAt = clock.now().toISOString();
   const existing = await readReceipt(tx, authorized, envelope.command_id);
   if (existing) {
     return replay(existing, digest, envelope.command_id);
   }
-  if (envelope.tenant_context !== authorized.tenantId) {
-    return refuse(tx, authorized, envelope, digest, { family: "forbidden" }, createdAt);
-  }
+  // No matching receipt means no legacy creation, version advance, refusal write or outbox.
+  if (parsed.kind === "legacy-replay") return { family: "forbidden" };
+  const payload = parsed.payload;
+  const createdAt = clock.now().toISOString();
   // Conditional optimistic advance (ruling T2-004 item 3): the row lock serializes racers, and the
   // loser re-reads version after the winner commits, so it matches zero rows instead of also
   // committing version N+1.
@@ -113,10 +146,10 @@ export async function applyFoundationCommand(
       currentVersion === undefined ? { family: "forbidden" } : { family: "version_conflict", currentVersion };
     return refuse(tx, authorized, envelope, digest, result, createdAt);
   }
-  const payload = markerPayload(envelope.payload);
+  const markerId = randomUUID();
   await tx.query("INSERT INTO tenant_marker (tenant_id, marker_id, label) VALUES ($1::uuid, $2::uuid, $3)", [
     authorized.tenantId,
-    payload.marker_id,
+    markerId,
     payload.label,
   ]);
   const outboxId = randomUUID();
@@ -128,7 +161,7 @@ export async function applyFoundationCommand(
       outboxId,
       envelope.command_id,
       payload.intent,
-      JSON.stringify({ marker_id: payload.marker_id, label: payload.label }),
+      JSON.stringify({ marker_id: markerId, label: payload.label }),
       createdAt,
     ],
   );

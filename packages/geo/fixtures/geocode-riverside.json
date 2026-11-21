@@ -1,0 +1,38 @@
+{
+  "_label": "recorded fixture, fictional, not a live provider response",
+  "_note": "Riverside Ward and every street here are invented. Coordinates sit near 0,0 in open ocean so they cannot point at a real home.",
+  "provider": "geoapify",
+  "product_version": "recorded-fixture/geocode-v1",
+  "coordinate_revision": 1,
+  "storage_policy_id": "fixture-geoapify-geocode",
+  "persistence_allowed": true,
+  "attribution": "Recorded fixture (fictional data)",
+  "generated_at": "2026-10-07T15:00:00Z",
+  "freshness_expires_at": "2026-10-14T15:00:00Z",
+  "responses": {
+    "48 Willow Bend Lane, Riverside": [
+      { "candidateId": "c-wb-lane", "matchKind": "address_point", "houseNumber": "48", "street": "Willow Bend Lane", "locality": "Riverside", "postcode": "84000", "unit": null, "formatted": "48 Willow Bend Lane, Riverside 84000", "lat": 0.5012, "lon": 0.4987, "confidence": 0.82 },
+      { "candidateId": "c-wb-court", "matchKind": "address_point", "houseNumber": "48", "street": "Willow Bend Court", "locality": "Riverside", "postcode": "84000", "unit": null, "formatted": "48 Willow Bend Court, Riverside 84000", "lat": 0.5047, "lon": 0.4931, "confidence": 0.79 },
+      { "candidateId": "c-wb-far", "matchKind": "address_point", "houseNumber": "48", "street": "Willowby Road", "locality": "Eastfork", "postcode": "84100", "unit": null, "formatted": "48 Willowby Road, Eastfork", "lat": 0.6201, "lon": 0.6110, "confidence": 0.21 }
+    ],
+    "Apt 3B, 112 Cedar Hollow Road, Riverside": [
+      { "candidateId": "c-cedar-112", "matchKind": "address_point", "houseNumber": "112", "street": "Cedar Hollow Road", "locality": "Riverside", "postcode": "84000", "unit": "Unit 9", "formatted": "Unit 9, 112 Cedar Hollow Rd, Riverside 84000", "lat": 0.5103, "lon": 0.5022, "confidence": 0.93 }
+    ],
+    "شقة 4، 19 Juniper Terrace, Riverside": [
+      { "candidateId": "c-juniper-19", "matchKind": "address_point", "houseNumber": "19", "street": "Juniper Terrace", "locality": "Riverside", "postcode": "84000", "unit": "Apt 7", "formatted": "Apt 7, 19 Juniper Terrace, Riverside", "lat": 0.4966, "lon": 0.5071, "confidence": 0.9 }
+    ],
+    "Old Mill somewhere near the creek": [],
+    "Larkspur Road, Riverside": [
+      { "candidateId": "c-larkspur-seg", "matchKind": "road_segment", "houseNumber": null, "street": "Larkspur Road", "locality": "Riverside", "postcode": "84000", "unit": null, "formatted": "Larkspur Road, Riverside", "lat": 0.5150, "lon": 0.4902, "confidence": 0.74 }
+    ],
+    "Riverside 84000": [
+      { "candidateId": "c-postal-84000", "matchKind": "postal_code_centre", "houseNumber": null, "street": null, "locality": "Riverside", "postcode": "84000", "unit": null, "formatted": "Riverside 84000", "lat": 0.5000, "lon": 0.5000, "confidence": 0.95 }
+    ],
+    "7 Distant Ridge Trail, Far Valley": [
+      { "candidateId": "c-distant-7", "matchKind": "address_point", "houseNumber": "7", "street": "Distant Ridge Trail", "locality": "Far Valley", "postcode": "86500", "unit": null, "formatted": "7 Distant Ridge Trail, Far Valley 86500", "lat": 2.9310, "lon": 3.4120, "confidence": 0.91 }
+    ],
+    "12 Quince Court, Riverside": [
+      { "candidateId": "c-quince-bad", "matchKind": "address_point", "houseNumber": "12", "street": "Quince Court", "locality": "Riverside", "postcode": "84000", "unit": null, "formatted": "12 Quince Court, Riverside", "lat": 123.4, "lon": 0.5, "confidence": 0.97 }
+    ]
+  }
+}

@@ -1,3 +1,4 @@
+// CONSTRUCTION ONLY / NOT RUN: real DB setup/migrations and raw sign-in below remain held; ROOT must supply reviewed account-entry mounting without restoring denied raw routes or skipping assertions.
 // The production bootstrap (apps/api/src/bootstrap/routes.ts buildApp, what main.ts runs) mounts every
 // integrated package's routes with { pool, clock, auth }, and addition 012's app-level rules cover
 // them: no-store on every response, a typed 422 for a body the server cannot parse, a neutral 404.
@@ -6,14 +7,14 @@ import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 import pg from "pg";
 import { fixedClock } from "@seats/shared";
-import { createAuth } from "../../../apps/api/src/bootstrap/auth.ts";
+import { createSessionServices } from "../../../apps/api/src/bootstrap/session-services.ts";
 import { buildApp } from "../../../apps/api/src/bootstrap/routes.ts";
 import { buildServer } from "../../../apps/api/src/bootstrap/server.ts";
 import { migrate } from "../src/index.ts";
 import { type ScratchDatabase, createScratchDatabase, migrationsDir, passwords } from "./support.ts";
 
 const ORIGIN = "http://127.0.0.1:3200";
-const MIGRATIONS = ["0001_foundation", "0002_identity_worker", "0003_tenant_rls_authorize", "0004_people"];
+const MIGRATIONS = ["0001_foundation", "0002_identity_worker", "0003_tenant_rls_authorize", "0004_people", "0005_identity_forced_rls", "0006_matching_calendar_core", "0007_confirmed_demand_core", "0008_supply_matching_core"];
 // WP-02 (f143569) routes, by method and path.
 const WP02_ROUTES: Array<[string, string]> = [
   ["GET", "/v1/me"],
@@ -50,8 +51,8 @@ after(async () => {
 });
 
 function options() {
-  const auth = createAuth({ pool: appPool, secret: "api-wiring-test-secret-0123456789abcdef", publicOrigin: ORIGIN, otp: { sendOtp: async () => {} }, secureCookies: false });
-  return { pool: appPool, clock: fixedClock("2026-10-11T15:00:00.000Z"), auth, publicOrigin: ORIGIN, requiredMigrations: MIGRATIONS };
+  const { auth, sessionResolver } = createSessionServices({ pool: appPool, secret: "api-wiring-test-secret-0123456789abcdef", publicOrigin: ORIGIN, otp: { sendOtp: async () => {} }, secureCookies: false });
+  return { pool: appPool, clock: fixedClock("2026-10-11T15:00:00.000Z"), auth, sessionResolver, publicOrigin: ORIGIN, requiredMigrations: MIGRATIONS };
 }
 
 test("the production app mounts every WP-02 route; the bare foundation server does not", async () => {
@@ -102,10 +103,10 @@ test("an unexpected error on a mounted route is the app's neutral 500", async ()
   // Sessions live on the real pool; the routes' own database work goes to a pool that cannot connect.
   const deadPool = new pg.Pool({ connectionString: "postgres://seats_app:x@127.0.0.1:1/none", connectionTimeoutMillis: 300 });
   const codes = new Map<string, string>();
-  const auth = createAuth({ pool: appPool, secret: "api-wiring-test-secret-0123456789abcdef", publicOrigin: ORIGIN, otp: { sendOtp: async (to, code) => void codes.set(to, code) }, secureCookies: false });
-  const app = await buildApp({ pool: deadPool, clock: fixedClock("2026-10-11T15:00:00.000Z"), auth, publicOrigin: ORIGIN, requiredMigrations: MIGRATIONS });
+  const { auth, sessionResolver } = createSessionServices({ pool: appPool, secret: "api-wiring-test-secret-0123456789abcdef", publicOrigin: ORIGIN, otp: { sendOtp: async (to, code) => void codes.set(to, code) }, secureCookies: false });
+  const app = await buildApp({ pool: deadPool, clock: fixedClock("2026-10-11T15:00:00.000Z"), auth, sessionResolver, publicOrigin: ORIGIN, requiredMigrations: MIGRATIONS });
   try {
-    const headers = { origin: ORIGIN, "content-type": "application/json" };
+    const headers = { host: new URL(ORIGIN).host, origin: ORIGIN, "content-type": "application/json" };
     const phone = "+15555550301";
     assert.equal((await app.inject({ method: "POST", url: "/v1/auth/phone-number/send-otp", headers, payload: { phoneNumber: phone } })).statusCode, 200);
     const verified = await app.inject({ method: "POST", url: "/v1/auth/phone-number/verify", headers, payload: { phoneNumber: phone, code: codes.get(phone) } });

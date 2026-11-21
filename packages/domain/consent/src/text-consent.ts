@@ -10,6 +10,7 @@ import type { Tx } from "@seats/db";
 import {
   CAPABILITY,
   ageOn,
+  assertIsoDate,
   currentHouseholdId,
   has,
   loadProfile,
@@ -324,13 +325,124 @@ export interface PlannedRecipient {
 
 async function textStatus(tx: Tx, profile: Profile): Promise<{ status: RecipientStatus; phone: string | null }> {
   const phone = await textPhone(tx, profile.personId);
-  if (!phone) return { status: "consent absent", phone: null };
-  const consent = await consentFor(tx, profile.personId, phone.phone);
-  if (!consent) return { status: "consent absent", phone: phone.phone };
-  if (consent.state === "stopped") return { status: "opted out", phone: phone.phone };
-  if (consent.state === "disputed") return { status: "consent disputed", phone: phone.phone };
-  if (!profile.messageLanguage) return { status: "language needed", phone: phone.phone };
-  return { status: "receiving", phone: phone.phone };
+  const consent = phone ? await consentFor(tx, profile.personId, phone.phone) : null;
+  return noticeTextStatus(profile, {phone: phone?.phone ?? null, consent: consent?.state ?? "absent"});
+}
+
+export type NoticeProfileFacts = Readonly<Pick<Profile,
+ "personId" | "givenName" | "birthDate" | "accountState" | "messageLanguage" | "householdNotices">>;
+export interface NoticeTextFacts {readonly personId: string; readonly phone: string | null; readonly consent: TextConsentState}
+export interface NoticeSubjectFacts {
+ readonly personId: string;
+ readonly guardians: readonly {readonly adultId: string; readonly noticesOn: boolean}[];
+ readonly householdMembers: readonly {readonly personId: string;
+  /** Null is allowed only when the age/channel rule does not need this fact. */
+  readonly guardianHistory: {readonly accepted: boolean; readonly pastAcceptance: boolean} | null}[];
+}
+export type NoticeRecipientScope = {readonly kind: "all"} | {readonly kind: "selected-recipient"; readonly personId: string};
+/** DATA only, never a lease, current-purpose grant or complete directory by implication.
+ * A selected-recipient projection must contain every requested subject profile
+ * and its scoped relationships; missing required facts return null, not []. */
+export interface NoticePlanningFacts {
+ readonly on: IsoDate; readonly riderIds: readonly string[]; readonly scope: NoticeRecipientScope;
+ readonly profiles: readonly NoticeProfileFacts[]; readonly subjects: readonly NoticeSubjectFacts[];
+ readonly texts: readonly NoticeTextFacts[];
+}
+function noticeTextStatus(profile: Pick<NoticeProfileFacts, "messageLanguage">,
+ text: Pick<NoticeTextFacts, "phone" | "consent">): {status: RecipientStatus; phone: string | null} {
+ if (text.phone === null || text.consent === "absent") return {status: "consent absent", phone: text.phone};
+ if (text.consent === "stopped") return {status: "opted out", phone: text.phone};
+ if (text.consent === "disputed") return {status: "consent disputed", phone: text.phone};
+ if (!profile.messageLanguage) return {status: "language needed", phone: text.phone};
+ return {status: "receiving", phone: text.phone};
+}
+interface NoticeCandidate {profile: NoticeProfileFacts; channel: PlannedRecipient["channel"]; about: string; gate: RecipientStatus | null}
+/** One canonical own/guardian/household algorithm, shared by both data and SQL entrypoints. */
+function noticeCandidates(facts: NoticePlanningFacts): NoticeCandidate[] | null {
+ if (!facts || !Array.isArray(facts.riderIds) || !Array.isArray(facts.profiles) || !Array.isArray(facts.subjects)
+  || !facts.scope || !["all", "selected-recipient"].includes(facts.scope.kind)) return null;
+ try { assertIsoDate(facts.on); } catch { return null; }
+ const selected = facts.scope.kind === "selected-recipient" ? facts.scope.personId : null;
+ if (selected !== null && (typeof selected !== "string" || !selected)) return null;
+ const profiles = new Map<string, NoticeProfileFacts>(), subjects = new Map<string, NoticeSubjectFacts>();
+ for (const p of facts.profiles) {
+  if (!p || typeof p.personId !== "string" || !p.personId || profiles.has(p.personId) || typeof p.givenName !== "string"
+   || !["record", "claimed", "merged"].includes(p.accountState) || typeof p.householdNotices !== "boolean"
+   || (p.messageLanguage !== null && !["en", "es", "pt-BR"].includes(p.messageLanguage))) return null;
+  try { if (p.birthDate !== null) assertIsoDate(p.birthDate); } catch { return null; }
+  profiles.set(p.personId, p);
+ }
+ if (selected !== null && !profiles.has(selected)) return null;
+ for (const s of facts.subjects) {
+  if (!s || typeof s.personId !== "string" || subjects.has(s.personId) || !Array.isArray(s.guardians)
+   || !Array.isArray(s.householdMembers)
+   || s.guardians.some((g: NoticeSubjectFacts["guardians"][number]) => !g || typeof g.adultId !== "string" || typeof g.noticesOn !== "boolean")
+   || s.householdMembers.some((m: NoticeSubjectFacts["householdMembers"][number]) => !m || typeof m.personId !== "string" || (m.guardianHistory !== null
+    && (!m.guardianHistory || typeof m.guardianHistory.accepted !== "boolean" || typeof m.guardianHistory.pastAcceptance !== "boolean")))
+   || new Set(s.guardians.map((g: NoticeSubjectFacts["guardians"][number]) => g.adultId)).size !== s.guardians.length
+   || new Set(s.householdMembers.map((m: NoticeSubjectFacts["householdMembers"][number]) => m.personId)).size !== s.householdMembers.length) return null;
+  subjects.set(s.personId, s);
+ }
+ const planned = new Map<string, NoticeCandidate>();
+ const add = (profile: NoticeProfileFacts, channel: PlannedRecipient["channel"], about: string, gate: RecipientStatus | null) => {
+  if (selected !== null && profile.personId !== selected) return;
+  const key = `${profile.personId}:${about}`;
+  if (!planned.has(key)) planned.set(key, {profile, channel, about, gate});
+ };
+ for (const riderId of facts.riderIds) {
+  if (typeof riderId !== "string" || !riderId) return null;
+  const rider = profiles.get(riderId);
+  if (selected !== null && (!rider || !subjects.has(riderId))) return null;
+  if (!rider) continue;
+  const age = rider.birthDate ? ageOn(rider.birthDate, facts.on) : null;
+  if (rider.accountState === "claimed" && (age === null || age >= 14)) add(rider, "own", riderId, null);
+ }
+ for (const riderId of facts.riderIds) {
+  const rider = profiles.get(riderId); if (!rider) continue;
+  const subject = subjects.get(riderId); if (!subject) return null;
+  const age = rider.birthDate ? ageOn(rider.birthDate, facts.on) : null, minor = age !== null && age < 18;
+  if (minor) for (const guardian of subject.guardians) {
+   if (selected !== null && guardian.adultId !== selected) continue;
+   const profile = profiles.get(guardian.adultId);
+   if (!profile) { if (selected !== null) return null; continue; }
+   // An accepted link does not preserve adult status after the current DOB is corrected.
+   const guardianAge = profile.birthDate ? ageOn(profile.birthDate, facts.on) : null;
+   if (guardianAge === null || guardianAge < 18) continue;
+   add(profile, "guardian", riderId, guardian.noticesOn ? null : "guardian notice off");
+  }
+  for (const member of subject.householdMembers) {
+   if (selected !== null && member.personId !== selected) continue;
+   const profile = profiles.get(member.personId);
+   if (!profile || member.personId === riderId) continue;
+   const memberAge = profile.birthDate ? ageOn(profile.birthDate, facts.on) : null;
+   if (memberAge === null || memberAge < 18) continue;
+   if (!minor) {
+    if (!member.guardianHistory) return null;
+    if (member.guardianHistory.accepted || (age !== null && age >= 18 && member.guardianHistory.pastAcceptance)) continue;
+   }
+   add(profile, "household", riderId, profile.householdNotices ? null : "household notices muted");
+  }
+ }
+ return [...planned.values()];
+}
+/** Pure synchronous calculation. It has no Tx, SQL, auth or provider callback.
+ * The caller owns actual lease/source/recipient scope and final reauthorization. */
+export function planNoticesFromFacts(facts: NoticePlanningFacts): PlannedRecipient[] | null {
+ const candidates = noticeCandidates(facts); if (!candidates || !Array.isArray(facts.texts)) return null;
+ const texts = new Map<string, NoticeTextFacts>();
+ for (const text of facts.texts) {
+  if (!text || typeof text.personId !== "string" || texts.has(text.personId)
+   || (text.phone !== null && typeof text.phone !== "string") || !["given", "stopped", "disputed", "absent"].includes(text.consent)) return null;
+  texts.set(text.personId, text);
+ }
+ const result: PlannedRecipient[] = [];
+ for (const c of candidates) {
+  const text = texts.get(c.profile.personId); if (!text) return null;
+  const status = noticeTextStatus(c.profile, text);
+  result.push({personId: c.profile.personId, name: c.profile.givenName, channel: c.channel, about: c.about,
+   status: c.gate ?? status.status, phone: status.phone, language: c.profile.messageLanguage});
+ }
+ return result;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -395,75 +507,61 @@ export async function usableContact(tx: Tx, personId: string): Promise<UsableCon
  * household, so a guardian who turned off one child's notices is not reached through the household.
  */
 export async function planNotices(tx: Tx, riderIds: readonly string[], on: IsoDate): Promise<PlannedRecipient[]> {
-  const planned = new Map<string, PlannedRecipient>();
-  const riders = await loadProfiles(tx, riderIds);
-  const add = async (profile: Profile, channel: PlannedRecipient["channel"], about: string, gate: RecipientStatus | null) => {
-    const key = `${profile.personId}:${about}`;
-    if (planned.has(key)) return;
-    const text = await textStatus(tx, profile);
-    planned.set(key, {
-      personId: profile.personId,
-      name: profile.givenName,
-      channel,
-      about,
-      status: gate ?? text.status,
-      phone: text.phone,
-      language: profile.messageLanguage,
+  const riders = await loadProfiles(tx, riderIds), profiles = new Map<string, NoticeProfileFacts>();
+  const remember = (loaded: ReadonlyMap<string, Profile>) => {
+    for (const [id, p] of loaded) if (!profiles.has(id)) profiles.set(id, {
+      personId: p.personId, givenName: p.givenName, birthDate: p.birthDate, accountState: p.accountState,
+      messageLanguage: p.messageLanguage, householdNotices: p.householdNotices,
     });
   };
-  for (const riderId of riderIds) {
-    const rider = riders.get(riderId);
-    if (!rider) continue;
-    const riderAge = rider.birthDate ? ageOn(rider.birthDate, on) : null;
-    // Review F5: a claimed account gets its own notice even with a declined birth date (BL-011 A2 lets
-    // anyone decline it; BL-005 A1 says each consenting adult gets the notice). Claiming already
-    // requires 18+ by sign-in or 14+ by invitation, so only a known age under 14 is excluded.
-    if (rider.accountState === "claimed" && (riderAge === null || riderAge >= 14)) await add(rider, "own", riderId, null);
-  }
-  for (const riderId of riderIds) {
-    const rider = riders.get(riderId);
-    if (!rider) continue;
+  remember(riders);
+  const subjects: NoticeSubjectFacts[] = [];
+  for (const riderId of [...new Set(riderIds)]) {
+    const rider = riders.get(riderId); if (!rider) continue;
     const riderAge = rider.birthDate ? ageOn(rider.birthDate, on) : null;
     const minor = riderAge !== null && riderAge < 18;
-    if (minor) {
-      const guardians = await tx.query<{ adult_id: string; notices_on: boolean }>(
-        `SELECT adult_id::text, notices_on FROM guardian_link WHERE tenant_id = ${TENANT} AND minor_id = $1::uuid AND state = 'accepted'`,
-        [riderId],
-      );
-      const adults = await loadProfiles(tx, guardians.map((row) => row.adult_id));
-      for (const row of guardians) {
-        const adult = adults.get(row.adult_id);
-        if (adult) await add(adult, "guardian", riderId, row.notices_on ? null : "guardian notice off");
-      }
-    }
+    const guardians = minor ? await tx.query<{adult_id: string; notices_on: boolean}>(
+      `SELECT adult_id::text, notices_on FROM guardian_link WHERE tenant_id = ${TENANT} AND minor_id = $1::uuid AND state = 'accepted'`, [riderId]) : [];
+    remember(await loadProfiles(tx, guardians.map(g => g.adult_id)));
     const householdId = await currentHouseholdId(tx, riderId);
-    if (!householdId) continue;
-    const members = await tx.query<{ person_id: string }>(
-      `SELECT person_id::text FROM household_member WHERE tenant_id = ${TENANT} AND household_id = $1::uuid AND left_on IS NULL`,
-      [householdId],
-    );
-    const profiles = await loadProfiles(tx, members.map((row) => row.person_id));
+    const members = householdId ? await tx.query<{person_id: string}>(
+      `SELECT person_id::text FROM household_member WHERE tenant_id = ${TENANT} AND household_id = $1::uuid AND left_on IS NULL`, [householdId]) : [];
+    remember(await loadProfiles(tx, members.map(m => m.person_id)));
+    const householdMembers: NoticeSubjectFacts["householdMembers"][number][] = [];
     for (const member of members) {
       const profile = profiles.get(member.person_id);
-      if (!profile || member.person_id === riderId) continue;
-      const memberAge = profile.birthDate ? ageOn(profile.birthDate, on) : null;
-      if (memberAge === null || memberAge < 18) continue;
-      if (!minor && (await formerGuardian(tx, member.person_id, riderId))) {
-        // BL-003 G1: once the rider is 18, a former parent-or-guardian gets no notices of their rides.
-        continue;
-      }
-      await add(profile, "household", riderId, profile.householdNotices ? null : "household notices muted");
+      const age = profile?.birthDate ? ageOn(profile.birthDate, on) : null;
+      const guardianHistory = !minor && member.person_id !== riderId && age !== null && age >= 18
+        ? await noticeGuardianHistory(tx, member.person_id, riderId) : null;
+      householdMembers.push({personId: member.person_id, guardianHistory});
     }
+    subjects.push({personId: riderId, guardians: guardians.map(g => ({adultId: g.adult_id, noticesOn: g.notices_on})), householdMembers});
   }
-  return [...planned.values()];
+  const facts: NoticePlanningFacts = {on, riderIds, scope: {kind: "all"}, profiles: [...profiles.values()], subjects, texts: []};
+  const candidates = noticeCandidates(facts);
+  if (!candidates) throw new Error("Current notice facts unavailable.");
+  const texts: NoticeTextFacts[] = [];
+  // Collect the canonical selected number and its exact consent once per person;
+  // the same pure planner decides every recipient/about channel and status.
+  for (const personId of new Set(candidates.map(c => c.profile.personId))) {
+    const phone = await textPhone(tx, personId), consent = phone ? await consentFor(tx, personId, phone.phone) : null;
+    texts.push({personId, phone: phone?.phone ?? null, consent: consent?.state ?? "absent"});
+  }
+  const plan = planNoticesFromFacts({...facts, texts});
+  if (!plan) throw new Error("Current notice facts unavailable.");
+  return plan;
 }
 
-async function formerGuardian(tx: Tx, adultId: string, riderId: string): Promise<boolean> {
-  const rows = await tx.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM guardian_link WHERE tenant_id = ${TENANT} AND adult_id = $1::uuid AND minor_id = $2::uuid AND state = 'accepted'`,
-    [adultId, riderId],
-  );
-  return (rows[0]?.n ?? 0) > 0;
+// Raw current/history facts, not a second consent/age/channel algorithm.
+async function noticeGuardianHistory(tx: Tx, adultId: string, riderId: string): Promise<{accepted: boolean; pastAcceptance: boolean}> {
+  const rows = await tx.query<{state: string; accepted_once: boolean}>(
+    `SELECT state, (accepted_at IS NOT NULL) AS accepted_once FROM guardian_link
+     WHERE tenant_id = ${TENANT} AND adult_id = $1::uuid AND minor_id = $2::uuid
+       AND state IN ('accepted', 'removed', 'disputed')`, [adultId, riderId]);
+  if (rows.some(r => !["accepted", "removed", "disputed"].includes(r.state) || typeof r.accepted_once !== "boolean"))
+    throw new Error("Current guardian history unavailable.");
+  return {accepted: rows.some(r => r.state === "accepted"),
+    pastAcceptance: rows.some(r => (r.state === "removed" || r.state === "disputed") && r.accepted_once)};
 }
 
 /** BL-005 A2/A4. What the requesting adult reads for the others in the plan. */

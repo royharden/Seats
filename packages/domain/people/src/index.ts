@@ -1,4 +1,7 @@
 // Postgres-backed WP-02 people domain (attempt 2).
+export { readCurrentMemberFacts } from "./current-member-facts.ts";
+export type { CurrentMemberFacts, CurrentPersonFacts } from "./current-member-facts.ts";
+export { readSelfDriverFacts, saveSelfMissionaryFact } from "./driver-facts.ts";
 export { PLACEHOLDER_COMMAND_RUNNER, runCommand } from "./command.ts";
 export type { CommandOutcome } from "./command.ts";
 export { ageOn, assertIsoDate, localDate } from "./dates.ts";
@@ -74,6 +77,16 @@ export {
 } from "./invitation.ts";
 export type { InvitationPurpose, OpenedInvitation } from "./invitation.ts";
 export { UNUSABLE_LINK, acceptHouseholdLink, leaveHousehold, offerHouseholdLink, tokenDigest } from "./links.ts";
+export {
+  ageBand,
+  ageYears,
+  guardianApplies,
+  memberFactPowers,
+  parentFact,
+  requestAuthority,
+  sameHousehold,
+} from "./profile-authority.ts";
+export type { AgeBand, GuardianFacts, ParentFact, RequestAuthority } from "./profile-authority.ts";
 export { DRIVERS_18, driverEligibility, guardiansTold, requestGate, signInOptions, teenHome } from "./teen.ts";
 export {
   MESSAGE_LANGUAGES,

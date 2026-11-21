@@ -26,6 +26,16 @@ export async function isOwnChild(tx: Tx, adultId: string, minorId: string, on: I
   return (await parentRecord(tx, adultId, minorId, on)) === "recorded";
 }
 
+/**
+ * Command-path guardian authority. An accepted link ends for commands on the date
+ * the subject turns 18. A household link is not an input and cannot extend it.
+ */
+export async function guardianAuthorityOn(tx: Tx, adultId: string, minorId: string, on: IsoDate): Promise<boolean> {
+  if (!(await liveGuardianLink(tx, adultId, minorId))) return false;
+  const minor = await loadProfile(tx, minorId);
+  return Boolean(minor?.birthDate && ageOn(minor.birthDate, on) < 18);
+}
+
 async function minorOn(tx: Tx, minorId: string, on: IsoDate): Promise<Result<true>> {
   const minor = await loadProfile(tx, minorId);
   if (!minor) return refuse("not_found", "minor", "That person is not in this household.");

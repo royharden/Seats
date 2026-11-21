@@ -9,16 +9,17 @@
  * the session on each call through seats_authorize (ruling T2-009 item 4), so a removed seat or ended
  * authority takes effect on the next request. Bodies of refusals carry only the domain's neutral message.
  */
-import { authorizeActor, setTransactionContext, withTransaction, type Tx } from "@seats/db";
+import { setTransactionContext, withTransaction, type Tx } from "@seats/db";
 import type { AuthorizedContext, Clock } from "@seats/shared";
-import { fromNodeHeaders } from "better-auth/node";
+import { SessionUnavailable } from "../../platform/canonical-session.ts";
+import type { AuthContext } from "../../platform/session.ts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import type { SessionIdentity } from "@seats/auth";
 import { refuse, type Refusal, type Result } from "@seats/people";
 import type { SeatsAuth } from "../../bootstrap/auth.ts";
 
-/** The single seam D13's cookie helper replaces (ruling 008); until then Better Auth's own session read. */
+/** Legacy exported label retained for compatibility; canonicalContext is mandatory below. */
 export const PLACEHOLDER_COOKIE_AUTH = "ruling-008 cookie auth";
 /** The single seam D13's CSRF verifier replaces (ruling 008, card addition 013). */
 export const PLACEHOLDER_CSRF = "ruling-008 csrf";
@@ -73,19 +74,23 @@ export function scoped(app: FastifyInstance, routes: (scope: FastifyInstance) =>
 }
 
 /**
- * PLACEHOLDER(ruling-008 cookie auth). The signed-in identity from the foundation's session cookie, or
- * null. Better Auth reads only its HTTP-only cookie here (no bearer plugin is installed), so an
- * Authorization header authenticates nothing.
+ * Canonical cookie admission only, never a direct SDK or bearer fallback.
+ * Protected work additionally uses currentSession/ward in the caller transaction.
  */
-export async function sessionIdentity(deps: RouteDeps, request: FastifyRequest): Promise<SessionIdentity | null> {
-  const session = await deps.auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
-  return session ? { authUserId: session.user.id } : null;
+function canonicalContext(request: FastifyRequest): AuthContext {
+  const auth = request.server.seatsAuth;
+  if (!auth || typeof auth.session !== "function" || typeof auth.currentSession !== "function"
+    || typeof auth.ward !== "function" || typeof auth.csrfAllows !== "function") throw new SessionUnavailable();
+  return auth;
+}
+export async function sessionIdentity(_deps: RouteDeps, request: FastifyRequest): Promise<SessionIdentity | null> {
+  const identity = await canonicalContext(request).session(request);
+  return identity ? { authUserId: identity.userId } : null;
 }
 
 /**
- * PLACEHOLDER(ruling-008 csrf). State-changing requests must come from this site: an Origin header
- * whose host is the request's Host. D13's verifier adds the per-session `x-seats-csrf` token check at
- * integration; until then this seam checks Origin only.
+ * Legacy exported helper. Transaction wrappers below require canonical csrfAllows
+ * (configured Origin, actual Host, per-session token); this helper grants no bypass.
  */
 export function sameOrigin(request: FastifyRequest): boolean {
   if (!STATE_CHANGING.has(request.method)) return true;
@@ -145,16 +150,17 @@ export async function asMember<T>(
   reply: FastifyReply,
   fn: (tx: Tx, actor: AuthorizedContext, identity: SessionIdentity) => Promise<Result<T>>,
 ): Promise<FastifyReply> {
-  const identity = await sessionIdentity(deps, request);
+  const auth = canonicalContext(request);
+  const identity = await auth.session(request);
   if (!identity) return reply.code(401).send(SIGN_IN_REQUIRED);
   const ward = namedWard(request);
-  if (!sameOrigin(request) || !ward) return reply.code(403).send(NOT_ALLOWED);
+  if (!auth.csrfAllows(request, identity) || !ward) return reply.code(403).send(NOT_ALLOWED);
   return guarded(reply, () =>
     withTransaction(deps.pool, async (tx) => {
-      const actor = await authorizeActor(tx, identity.authUserId, ward);
-      if (!actor) return null;
-      await setTransactionContext(tx, actor);
-      return fn(tx, actor, identity);
+      const current = await auth.ward(tx, request, ward);
+      if (!current.ok) return null;
+      await setTransactionContext(tx, current.actor);
+      return fn(tx, current.actor, { authUserId: identity.userId });
     }),
   );
 }
@@ -169,10 +175,14 @@ export async function asSignedIn<T>(
   reply: FastifyReply,
   fn: (tx: Tx, identity: SessionIdentity) => Promise<Result<T>>,
 ): Promise<FastifyReply> {
-  const identity = await sessionIdentity(deps, request);
+  const auth = canonicalContext(request);
+  const identity = await auth.session(request);
   if (!identity) return reply.code(401).send(SIGN_IN_REQUIRED);
-  if (!sameOrigin(request)) return reply.code(403).send(NOT_ALLOWED);
-  return guarded(reply, () => withTransaction(deps.pool, (tx) => fn(tx, identity)));
+  if (!auth.csrfAllows(request, identity)) return reply.code(403).send(NOT_ALLOWED);
+  return guarded(reply, () => withTransaction(deps.pool, async tx => {
+    const current = await auth.currentSession(tx, request);
+    return current ? fn(tx, { authUserId: current.userId }) : null;
+  }));
 }
 
 /**
@@ -180,7 +190,9 @@ export async function asSignedIn<T>(
  * refused like any other (403); the domain function decides everything else.
  */
 export async function asPublic<T>(deps: RouteDeps, request: FastifyRequest, reply: FastifyReply, fn: (tx: Tx) => Promise<Result<T>>): Promise<FastifyReply> {
-  if (!sameOrigin(request)) return reply.code(403).send(NOT_ALLOWED);
+  const auth = canonicalContext(request);
+  const identity = await auth.session(request);
+  if (!auth.csrfAllows(request, identity)) return reply.code(403).send(NOT_ALLOWED);
   return guarded(reply, () => withTransaction(deps.pool, fn));
 }
 

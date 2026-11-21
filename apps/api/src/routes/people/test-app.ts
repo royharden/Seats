@@ -1,3 +1,5 @@
+// CONSTRUCTION ONLY / NOT RUN: raw signIn endpoints below are now denied.
+// ROOT must supply a separately reviewed account-entry mount before this harness can run; do not restore raw routes or skip assertions.
 /**
  * Test-only API harness for the WP-02 route plugins (never imported by production code). Builds the
  * production app (D13's buildApp + createAuth, read-only use) on the lead database, which mounts the
@@ -8,7 +10,7 @@
  */
 import type { FastifyInstance } from "fastify";
 import type { Clock } from "@seats/shared";
-import { createAuth } from "../../bootstrap/auth.ts";
+import { createSessionServices } from "../../bootstrap/session-services.ts";
 import { buildApp } from "../../bootstrap/routes.ts";
 import type { Harness } from "@seats/people/test-harness";
 import { WARD_HEADER } from "./http.ts";
@@ -49,7 +51,7 @@ export interface TestApp {
 
 export async function openTestApp(h: Harness, clock: Clock, mount?: (app: FastifyInstance) => void): Promise<TestApp> {
   const codes = new Map<string, string>();
-  const auth = createAuth({
+  const { auth, sessionResolver } = createSessionServices({
     pool: h.appPool,
     secret: SECRET,
     publicOrigin: ORIGIN,
@@ -57,7 +59,7 @@ export async function openTestApp(h: Harness, clock: Clock, mount?: (app: Fastif
     secureCookies: false,
   });
   // The production wiring: D13's buildApp mounts the three WP-02 plugins and applies the app's policies.
-  const app = await buildApp({ pool: h.appPool, clock, auth, publicOrigin: ORIGIN, requiredMigrations: [] });
+  const app = await buildApp({ pool: h.appPool, clock, auth, sessionResolver, publicOrigin: ORIGIN, requiredMigrations: [] });
   mount?.(app);
   await app.ready();
 

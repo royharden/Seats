@@ -61,6 +61,34 @@ function line(name: string, status: RecipientStatus): string | null {
   }
 }
 
+export type ProfileAgeBand = "undated" | "child" | "independent-teen" | "adult";
+export type HouseholdLinkState = "linked" | "separate";
+
+/** View of facts the API already decided. A household link is never a parent record. */
+export function memberFactLine(input: {
+  ageBand: ProfileAgeBand;
+  household: HouseholdLinkState;
+  parentRecord: HouseholdRow["parentRecord"];
+}): string {
+  if (input.household === "separate") {
+    return "Not in this household. A separated household grants no household authority.";
+  }
+  if (input.parentRecord === "ended at 18") {
+    return "Parent or guardian record ended at 18. The household link does not restore it.";
+  }
+  if (input.parentRecord === "recorded") {
+    return input.ageBand === "independent-teen"
+      ? "Independent teen. A parent or guardian record is separate from the household link."
+      : "Parent or guardian record. It is separate from the household link.";
+  }
+  if (input.ageBand === "adult") return "Adult in this household. A household link is not a parent record.";
+  if (input.ageBand === "independent-teen") {
+    return "Independent teen. They request rides for themselves. A household link is not a parent record.";
+  }
+  if (input.ageBand === "child") return "Child in this household. No parent or guardian record is on file.";
+  return "Birth date is unknown. No parent record is inferred from the household link.";
+}
+
 export function householdScreen(
   rows: ReadonlyArray<{ personId: string; name: string; status: RecipientStatus; parentRecord?: HouseholdRow["parentRecord"] }>,
 ): HouseholdRow[] {

@@ -7,12 +7,12 @@ import { randomUUID } from "node:crypto";
 import type { Tx } from "@seats/db";
 import type { AuthorizedContext, Clock } from "@seats/shared";
 import { ageOn, assertIsoDate, type IsoDate } from "./dates.ts";
-import { attestParent } from "./guardian.ts";
+import { attestParent, guardianAuthorityOn } from "./guardian.ts";
+import { ageYears, memberFactPowers } from "./profile-authority.ts";
 import {
   CAPABILITY,
   currentHouseholdId,
   has,
-  liveGuardianLink,
   loadProfile,
   loadProfiles,
   shareHousehold,
@@ -192,7 +192,7 @@ export async function mayManage(tx: Tx, actor: AuthorizedContext, target: Profil
   if (target.personId === actor.actorId) return true;
   if (target.accountState !== "record") return false;
   if (await newAdultControls(tx, target, on)) return false;
-  if (await liveGuardianLink(tx, actor.actorId, target.personId)) return true;
+  if (await guardianAuthorityOn(tx, actor.actorId, target.personId, on)) return true;
   return (await isAdultOn(tx, actor.actorId, on)) && (await shareHousehold(tx, actor.actorId, target.personId));
 }
 
@@ -202,8 +202,12 @@ export async function mayManage(tx: Tx, actor: AuthorizedContext, target: Profil
  * themselves (BL-003, review F13). Requesting gives no authority over anyone's account.
  */
 export async function mayRequestFor(tx: Tx, actor: AuthorizedContext, personId: string, on: IsoDate): Promise<boolean> {
-  if (personId === actor.actorId) return true;
-  if (await liveGuardianLink(tx, actor.actorId, personId)) return true;
+  if (personId === actor.actorId) {
+    const self = await loadProfile(tx, personId);
+    const age = self?.birthDate ? ageYears(self.birthDate, on) : null;
+    return memberFactPowers(age).mayRequestForSelf;
+  }
+  if (await guardianAuthorityOn(tx, actor.actorId, personId, on)) return true;
   return (await isAdultOn(tx, actor.actorId, on)) && (await shareHousehold(tx, actor.actorId, personId));
 }
 
@@ -256,14 +260,15 @@ export async function travelerFacts(tx: Tx, personIds: readonly string[], on: Is
   return personIds.map((personId) => {
     const profile = profiles.get(personId);
     if (!profile) return { personId, sex: "unspecified", age: null, carSeatNeed: "unknown", missing: ["sex", "birth_date", "car_seat_need"] };
+    const age = ageYears(profile.birthDate, on);
     const missing: TravelerFacts["missing"] = [];
     if (profile.sex === "unspecified") missing.push("sex");
-    if (profile.birthDate === null) missing.push("birth_date");
+    if (age === null) missing.push("birth_date");
     if (profile.carSeatNeed === "unknown") missing.push("car_seat_need");
     return {
       personId,
       sex: profile.sex,
-      age: profile.birthDate ? ageOn(profile.birthDate, on) : null,
+      age,
       carSeatNeed: profile.carSeatNeed,
       missing,
     };

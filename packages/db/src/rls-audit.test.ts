@@ -57,6 +57,8 @@ test("an expression that only mentions the ward setting, or ORs the equality, do
     "(other_id = (NULLIF(current_setting('seats.tenant_id'::text, true), ''::text))::uuid)",
     "(m.tenant_id = (NULLIF(current_setting('seats.tenant_id'::text, true), ''::text))::uuid)",
     "('tenant_id = x AND y' = 'z')",
+    `${EQUALITY}\nOR true`,
+    `NOT (${EQUALITY})`,
     "",
   ]) {
     assert.equal(restrictsToWard(expression), false, expression);

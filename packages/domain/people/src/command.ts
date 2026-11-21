@@ -14,7 +14,9 @@
  */
 import type { Tx } from "@seats/db";
 import { canonicalDigest, type AuthorizedContext, type Clock, type CommandEnvelope } from "@seats/shared";
-import type { Refusal, Result } from "./result.ts";
+import { mayRequestFor, updateFacts, type FactPatch } from "./household.ts";
+import { NOT_AVAILABLE, wardToday } from "./records.ts";
+import { ok, refuse, type Refusal, type Result } from "./result.ts";
 
 export const PLACEHOLDER_COMMAND_RUNNER = "seats-d02-command-runner";
 
@@ -103,4 +105,32 @@ export async function runCommand<T>(
   if (committedVersion === undefined) throw new Error("tenant stream moved while locked");
   await writeReceipt(tx, actor, envelope, digest, { family: "committed", value: result.value }, committedVersion, clock);
   return { family: "committed", commandId: envelope.command_id, committedVersion, value: result.value };
+}
+
+/** Command path: request authority after guardian end at 18 and household separation. */
+export function commitRequestFor(
+  tx: Tx,
+  actor: AuthorizedContext,
+  envelope: CommandEnvelope,
+  clock: Clock,
+  personId: string,
+): Promise<CommandOutcome<{ personId: string }>> {
+  return runCommand(tx, actor, envelope, clock, async () => {
+    const on = await wardToday(tx, actor.tenantId, clock.now());
+    if (!(await mayRequestFor(tx, actor, personId, on))) return refuse("not_found", "person", NOT_AVAILABLE);
+    return ok({ personId });
+  });
+}
+
+/** Command path: fact edits use the same manage rules, including guardian end and household separation. */
+export function commitFactUpdate(
+  tx: Tx,
+  actor: AuthorizedContext,
+  envelope: CommandEnvelope,
+  clock: Clock,
+  personId: string,
+  expectedRevision: number,
+  patch: FactPatch,
+): Promise<CommandOutcome<{ revision: number }>> {
+  return runCommand(tx, actor, envelope, clock, () => updateFacts(tx, actor, clock, personId, expectedRevision, patch));
 }

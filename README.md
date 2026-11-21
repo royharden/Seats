@@ -10,4 +10,4 @@ This is the editable private source tree. A separately generated public projecti
 
 ## Current stage
 
-Project foundation only. The runtime stack and product implementation are deliberately not selected yet. Requirements discovery and small, reviewable ADRs come before feature work.
+Updated 21 Nov 2026. The stack is selected (Fastify API, pg-boss worker, React web, PostgreSQL 17; pins in `infra/local/TOOLCHAIN.md`) and most features exist as source with component tests. The product has not yet been run end to end. Current goal and work packages: `../AGENTS.md` and `../docs/WORK-PACKAGES.md`.

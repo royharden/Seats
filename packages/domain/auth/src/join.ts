@@ -171,13 +171,15 @@ export async function joinFromApprovedRequest(
   if (!request) return refuse("not_found", "request", "Waiting for approval");
   if (!input.roles.rider && !input.roles.driver) return refuse("invalid", "roles", "Choose rider, driver or both.");
   await tx.query("SELECT set_config('seats.tenant_id', $1, true)", [request.tenant_id]);
-  const rows = await tx.query<{ given_name: string; birth_date: string; phone: string; person_id: string | null; decided_by: string }>(
-    `SELECT given_name, birth_date::text AS birth_date, phone, person_id::text, decided_by::text FROM join_request
+  const rows = await tx.query<{ given_name: string; birth_date: string; phone: string; person_id: string | null; decided_by: string; state: string }>(
+    `SELECT given_name, birth_date::text AS birth_date, phone, person_id::text, decided_by::text, state FROM join_request
      WHERE tenant_id = $1::uuid AND request_id = $2::uuid FOR UPDATE`,
     [request.tenant_id, request.request_id],
   );
   const row = rows[0];
-  if (!row) return refuse("not_found", "request", "Waiting for approval");
+  // Approval was read before waiting for this row lock. A competing accept/decline
+  // can change it while blocked; never create another contact/link from stale approval.
+  if (!row || row.state !== "approved") return refuse("not_found", "request", "Waiting for approval");
   const phone = await verifiedPhone(tx, identity);
   if (!phone) return refuse("invalid", "number", SIGN_IN_FIRST);
   if (phone !== row.phone) return refuse("invalid", "number", OTHER_NUMBER);

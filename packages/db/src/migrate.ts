@@ -77,16 +77,29 @@ export async function installJobQueue(
   boss.on("error", (error) => {
     process.stderr.write(`pg-boss install error: ${String(error)}\n`);
   });
-  await boss.start();
+  let primary: unknown;
+  let failed = false;
   try {
+    await boss.start();
     for (const queue of OUTBOX_QUEUES) {
       if (!(await boss.getQueue(queue))) {
         await boss.createQueue(queue);
       }
     }
     return { schemaVersion: await boss.schemaVersion(), queues: [...OUTBOX_QUEUES] };
+  } catch (error) {
+    primary = error;
+    failed = true;
+    throw error;
   } finally {
-    await boss.stop({ graceful: false });
+    try {
+      await boss.stop({ graceful: false });
+    } catch (cleanup) {
+      if (failed) {
+        throw new AggregateError([primary, cleanup], "pg-boss installation failed and cleanup is uncertain", { cause: primary });
+      }
+      throw cleanup;
+    }
   }
 }
 

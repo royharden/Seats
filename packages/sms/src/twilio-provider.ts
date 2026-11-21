@@ -1,0 +1,282 @@
+/** Twilio Programmable Messaging (US api.twilio.com) source adapter.
+ * No configuration lookup, activation, credential read, logging or background work.
+ * Official contracts checked 2026-10-18:
+ * https://www.twilio.com/docs/messaging/api/message-resource
+ * https://www.twilio.com/docs/usage/requests-to-twilio
+ * https://www.twilio.com/docs/usage/twilios-response
+ * https://www.twilio.com/docs/api/errors/20500
+ * https://www.twilio.com/docs/api/errors/21610
+ * https://www.twilio.com/docs/api/errors/21211
+ *
+ * A successful creation receipt does not establish delivery. An unknown POST
+ * outcome is not retried. The documented Messages API has no clientRef fetch
+ * contract; lookup returns null, requiring verified callbacks/operator evidence.
+ */
+import { createHmac, timingSafeEqual } from "node:crypto";
+import type { KnownProviderSubmission, ProviderResourceReceipt, ProviderResourceStatus, ProviderSubmissionWitness,
+  ProviderSubmit, SmsProvider, SubmitOutcome } from "../../domain/messaging/src/support.ts";
+
+export type TwilioCredentials =
+  | { kind: "api-key"; apiKeySid: string; apiKeySecret: string }
+  | { kind: "auth-token"; authToken: string };
+export type TwilioSender =
+  | { kind: "messaging-service"; messagingServiceSid: string }
+  | { kind: "phone"; from: string };
+export interface TwilioProviderConfig {
+  accountSid: string;
+  credentials: TwilioCredentials;
+  sender: TwilioSender;
+  /** Explicit local whole-request budget, including response body, 1..60000ms. */
+  timeoutMs: number;
+  /** Optional configured endpoint; its authentic signature handler is separate. */
+  statusCallbackUrl?: string;
+  /** Provisional explicit external custody. No key/default/environment lookup.
+   * A factory without this binding cannot prepare or submit a real message. */
+  submissionKey?: { keyId: string; secret: Uint8Array };
+}
+
+export interface TwilioHttpRequest {
+  readonly method: "POST" | "GET";
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body?: string;
+  readonly signal: AbortSignal;
+  readonly redirect: "error";
+  readonly credentials: "omit";
+  readonly cache: "no-store";
+  readonly referrerPolicy: "no-referrer";
+}
+/** Trusted transport seam. Production default is one native fetch invocation. */
+export type TwilioHttpTransport = (url: string, request: TwilioHttpRequest) => Promise<{
+  status: number;
+  headers: { get(name: string): string | null };
+  body: ReadableStream<Uint8Array> | null;
+}>;
+
+const ACCOUNT = /^AC[0-9a-fA-F]{32}$/;
+const API_KEY = /^SK[0-9a-fA-F]{32}$/;
+const SERVICE = /^MG[0-9a-fA-F]{32}$/;
+const MESSAGE = /^(SM|MM)[0-9a-fA-F]{32}$/;
+const PHONE = /^\+[1-9][0-9]{6,14}$/;
+// Receipt validation only: the configured Messaging Service selects the sender.
+// https://www.twilio.com/docs/numbers-and-senders/short-codes (3..7 digits)
+// https://www.twilio.com/docs/messaging/guides/sending-international-sms-guide
+const SHORT_CODE = /^[0-9]{3,7}$/;
+const ALPHA_SENDER = /^(?=.*[A-Za-z])[A-Za-z0-9 .+&_-]{1,11}$/;
+const smsSender = (value: unknown): value is string => typeof value === "string"
+  && (PHONE.test(value) || SHORT_CODE.test(value) || ALPHA_SENDER.test(value));
+const CLIENT_REF = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const MAX_RESPONSE_BYTES = 65536; // Local memory guard, not provider retention/policy.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LOST: SubmitOutcome = Object.freeze({ kind: "lost_response" });
+const isText = (value: unknown): value is string => typeof value === "string";
+const validSecret = (value: unknown): value is string => isText(value)
+  && value.length > 0 && value.length <= 4096 && !/[\x00-\x20\x7f]/.test(value);
+const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+function captureConfig(config: TwilioProviderConfig) {
+  try {
+    const { accountSid, timeoutMs, credentials, sender, statusCallbackUrl, submissionKey } = config;
+    if (!isText(accountSid) || !ACCOUNT.test(accountSid) || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) throw null;
+    let username: string, password: string;
+    if (credentials.kind === "api-key") {
+      username = credentials.apiKeySid; password = credentials.apiKeySecret;
+      if (!isText(username) || !API_KEY.test(username) || !validSecret(password)) throw null;
+    } else if (credentials.kind === "auth-token") {
+      username = accountSid; password = credentials.authToken;
+      if (!validSecret(password)) throw null;
+    } else throw null;
+    let from: string | null = null, service: string | null = null;
+    if (sender.kind === "phone") {
+      from = sender.from;
+      if (!isText(from) || !PHONE.test(from)) throw null;
+    } else if (sender.kind === "messaging-service") {
+      service = sender.messagingServiceSid;
+      if (!isText(service) || !SERVICE.test(service)) throw null;
+    } else throw null;
+    let callback: string | null = null;
+    if (statusCallbackUrl !== undefined) {
+      if (!isText(statusCallbackUrl) || statusCallbackUrl.length > 2048 || /\s/.test(statusCallbackUrl)) throw null;
+      const url = new URL(statusCallbackUrl);
+      if (url.protocol !== "https:" || !url.hostname || url.hostname.includes("_") || url.username || url.password || url.hash) throw null;
+      // Preserve the configured spelling for the future signature verifier.
+      callback = statusCallbackUrl;
+    }
+    let key: Readonly<{ keyId: string; bytes: Buffer }> | null = null;
+    if (submissionKey !== undefined) {
+      if (!CLIENT_REF.test(submissionKey.keyId) || !(submissionKey.secret instanceof Uint8Array) || submissionKey.secret.byteLength !== 32) throw null;
+      key = Object.freeze({ keyId: submissionKey.keyId, bytes: Buffer.from(submissionKey.secret) });
+    }
+    return Object.freeze({ accountSid, timeoutMs, from, service, callback, key,
+      url: `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`,
+      authorization: `Basic ${Buffer.from(`${username}:${password}`, "utf8").toString("base64")}` });
+  } catch {
+    // Never propagate a URL parser/accessor/credential error containing secrets.
+    throw new Error("Twilio provider configuration invalid");
+  }
+}
+
+function captureMessage(message: ProviderSubmit): Readonly<ProviderSubmit> {
+  try {
+    const { clientRef, to, body } = message;
+    if (!isText(clientRef) || !CLIENT_REF.test(clientRef) || !isText(to) || !PHONE.test(to)
+      || !isText(body) || body.length === 0 || body.length > 1600 || LONE_SURROGATE.test(body)) throw null;
+    return Object.freeze({ clientRef, to, body });
+  } catch {
+    throw new Error("Twilio submission input invalid");
+  }
+}
+
+function captureWitness(value: unknown): ProviderSubmissionWitness | null {
+  try {
+    if (!record(value) || value.version !== "v1" || !isText(value.keyId) || !CLIENT_REF.test(value.keyId)
+      || !isText(value.mac) || !/^[0-9a-f]{64}$/.test(value.mac)) return null;
+    return Object.freeze({ version: "v1", keyId: value.keyId, mac: value.mac });
+  } catch { return null; }
+}
+
+export function createTwilioProvider(config: TwilioProviderConfig, transport?: TwilioHttpTransport): SmsProvider {
+  const pinned = captureConfig(config);
+  if (transport !== undefined && typeof transport !== "function") throw new Error("Twilio transport invalid");
+  const send: TwilioHttpTransport = transport ?? globalThis.fetch.bind(globalThis);
+  const now = performance.now.bind(performance);
+  function witness(input: Pick<ProviderSubmit, "clientRef" | "to" | "body">): ProviderSubmissionWitness | null {
+    if (!pinned.key) return null;
+    const fields = [input.clientRef, pinned.accountSid, pinned.service !== null ? "messaging-service" : "phone",
+      pinned.service ?? pinned.from!, input.to, input.body];
+    const framed: Buffer[] = [Buffer.from("Seats/provider/submission/v1\0", "utf8")];
+    for (const field of fields) {
+      const bytes = Buffer.from(field, "utf8"), size = Buffer.alloc(4);
+      size.writeUInt32BE(bytes.byteLength); framed.push(size, bytes);
+    }
+    return Object.freeze({ version: "v1", keyId: pinned.key.keyId,
+      mac: createHmac("sha256", pinned.key.bytes).update(Buffer.concat(framed)).digest("hex") });
+  }
+  function matches(actual: ProviderSubmissionWitness | null, expected: ProviderSubmissionWitness): boolean {
+    return actual !== null && actual.version === expected.version && actual.keyId === expected.keyId
+      && timingSafeEqual(Buffer.from(actual.mac, "hex"), Buffer.from(expected.mac, "hex"));
+  }
+  interface Reply { status: number; value: Record<string, unknown> }
+  async function request(method: "POST" | "GET", url: string, body?: string): Promise<Reply | null> {
+      const controller = new AbortController();
+      const endsAt = now() + pinned.timeoutMs;
+      let expired = false;
+      let cancelReader: (() => void) | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timely = () => !expired && !controller.signal.aborted && now() < endsAt;
+      const deadline = new Promise<null>(resolve => {
+        timer = setTimeout(() => { expired = true; controller.abort(); cancelReader?.(); resolve(null); }, pinned.timeoutMs);
+      });
+      const operation = (async (): Promise<Reply | null> => {
+        // Exactly one invocation. Redirects fail instead of forwarding credentials.
+        const headers: Record<string, string> = { Authorization: pinned.authorization, Accept: "application/json" };
+        if (method === "POST") headers["Content-Type"] = "application/x-www-form-urlencoded";
+        const response = await send(url, Object.freeze({ method, headers: Object.freeze(headers),
+          ...(body !== undefined ? { body } : {}), signal: controller.signal, redirect: "error" as const,
+          credentials: "omit" as const, cache: "no-store" as const, referrerPolicy: "no-referrer" as const }));
+        if (!timely()) { void response.body?.cancel().catch(() => {}); return null; }
+        const status = response.status;
+        const mime = response.headers.get("content-type");
+        const length = response.headers.get("content-length");
+        if (!Number.isInteger(status) || !mime || !/^application\/json(?:\s*;|$)/i.test(mime)
+          || (length !== null && (!/^[0-9]+$/.test(length) || Number(length) > MAX_RESPONSE_BYTES)) || !response.body) {
+          void response.body?.cancel().catch(() => {}); return null;
+        }
+        const reader = response.body.getReader();
+        cancelReader = () => { try { void reader.cancel().catch(() => {}); } catch { /* redacted cancellation failure */ } };
+        const decoder = new TextDecoder("utf-8", { fatal: true });
+        let bytes = 0, text = "";
+        try {
+          while (true) {
+            const chunk = await reader.read();
+            if (!timely()) return null;
+            if (chunk.done) break;
+            bytes += chunk.value.byteLength;
+            if (bytes > MAX_RESPONSE_BYTES) { cancelReader(); return null; }
+            text += decoder.decode(chunk.value, { stream: true });
+          }
+          text += decoder.decode();
+        } finally {
+          // A stalled custom transport cannot hold up the caller's deadline.
+          cancelReader?.(); cancelReader = undefined;
+          try { reader.releaseLock(); } catch { /* pending custom read; abort/cancel already requested */ }
+        }
+        if (!timely() || text.length === 0) return null;
+        const value: unknown = JSON.parse(text);
+        return timely() && record(value) ? { status, value } : null;
+      })().catch((): null => null); // No raw transport/provider errors escape.
+      try { return await Promise.race([operation, deadline]); }
+      finally { if (timer !== undefined) clearTimeout(timer); controller.abort(); cancelReader?.(); }
+  }
+  function bindResource(value: Record<string, unknown>, input: Readonly<ProviderSubmit>, expectedSid?: string): ProviderResourceReceipt | null {
+        if (!isText(value.sid) || !MESSAGE.test(value.sid) || (expectedSid !== undefined && value.sid !== expectedSid)
+          || value.account_sid !== pinned.accountSid || value.to !== input.to || value.body !== input.body
+          || value.direction !== "outbound-api") return null;
+        if (pinned.service !== null) {
+          if (value.messaging_service_sid !== pinned.service || !(value.from === null || smsSender(value.from))) return null;
+        } else if (value.from !== pinned.from) return null;
+        const accepted = value.status === "queued" || value.status === "sending" || value.status === "sent"
+          || (pinned.service !== null && value.status === "accepted");
+        let status: ProviderResourceStatus = value.status === "delivered" ? "delivered"
+          : value.status === "failed" ? "failed" : value.status === "undelivered" ? "undelivered" : accepted ? "accepted" : "unknown";
+        if ((status === "accepted" || status === "delivered") && value.error_code !== null && value.error_code !== undefined) status = "unknown";
+        let providerTime: Date | null = null;
+        if (isText(value.date_updated) && /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (0[1-9]|[12][0-9]|3[01]) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} ([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9] (\+0000|GMT)$/.test(value.date_updated)) {
+          const parsed = Date.parse(value.date_updated);
+          if (Number.isFinite(parsed) && new Date(parsed).toUTCString() === value.date_updated.replace(/\+0000$/, "GMT")) providerTime = new Date(parsed);
+        }
+        return { sid: value.sid, status, providerTime };
+  }
+  return Object.freeze({
+    prepareSubmission(message: ProviderSubmit): ProviderSubmissionWitness | null { return witness(captureMessage(message)); },
+    async submit(message: ProviderSubmit): Promise<SubmitOutcome> {
+      const input = captureMessage(message);
+      let stored: ProviderSubmissionWitness | null;
+      try { stored = captureWitness(message.witness); } catch { stored = null; }
+      if (!stored || !matches(witness(input), stored)) throw new Error("Twilio submission witness unavailable");
+      const form = new URLSearchParams({ To: input.to, Body: input.body });
+      if (pinned.service !== null) form.set("MessagingServiceSid", pinned.service); else form.set("From", pinned.from!);
+      if (pinned.callback !== null) form.set("StatusCallback", pinned.callback);
+      // clientRef remains local correlation, never a provider idempotency field.
+      const reply = await request("POST", pinned.url, form.toString());
+      if (!reply) return LOST;
+      const { status, value } = reply;
+      if (status === 400 && value.status === 400 && !("sid" in value)) {
+        if (value.code === 21610) return { kind: "rejected", reason: "opted_out" };
+        if (value.code === 21211) return { kind: "rejected", reason: "invalid_number" };
+      }
+      // Documented definite no-create 4xx failures are distinct from opt-out and
+      // number validity. Other statuses (including 5xx) remain uncertain.
+      if ([400,401,403,404,405,422].includes(status) && value.status === status && !("sid" in value)
+        && isText(value.message) && (value.code === undefined || (Number.isSafeInteger(value.code) && Number(value.code) >= 10000 && Number(value.code) <= 99999))) {
+        return { kind: "rejected", reason: "provider_rejected", httpStatus: status,
+          ...(typeof value.code === "number" ? { providerCode: value.code } : {}) };
+      }
+      if (status !== 201) return LOST;
+      const receipt = bindResource(value, input);
+      return receipt ? { kind: "created", ...receipt } : LOST;
+    },
+    async lookup(clientRef: string) {
+      if (!isText(clientRef) || !CLIENT_REF.test(clientRef)) throw new Error("Twilio lookup input invalid");
+      // No clientRef lookup/idempotency claim; null is not evidence of no-send.
+      return null;
+    },
+    async fetchKnown(submission: KnownProviderSubmission): Promise<ProviderResourceReceipt | null> {
+      let expectedSid: string, clientRef: string, stored: ProviderSubmissionWitness | null;
+      try {
+        expectedSid = submission.sid; clientRef = submission.clientRef; stored = captureWitness(submission.witness);
+        if (!isText(expectedSid) || !MESSAGE.test(expectedSid) || !isText(clientRef) || !CLIENT_REF.test(clientRef)) throw null;
+      }
+      catch { throw new Error("Twilio known message input invalid"); }
+      if (!stored || !pinned.key || stored.keyId !== pinned.key.keyId) return null;
+      const url = `${pinned.url.slice(0, -5)}/${expectedSid}.json`;
+      const reply = await request("GET", url);
+      // 404/deletion/no response never establishes no-send or authorizes retry.
+      if (reply?.status !== 200) return null;
+      let input: Readonly<ProviderSubmit>;
+      try { input = captureMessage({ clientRef, to: reply.value.to as string, body: reply.value.body as string }); }
+      catch { return null; }
+      if (!matches(witness(input), stored)) return null;
+      return bindResource(reply.value, input, expectedSid);
+    },
+  });
+}

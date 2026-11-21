@@ -27,7 +27,9 @@ export function createWebServer(apiUpstream: URL, dist = DIST): http.Server {
           port: apiUpstream.port,
           method: request.method,
           path: `${url.pathname}${url.search}`,
-          headers: { ...request.headers, host: `${apiUpstream.hostname}:${apiUpstream.port}` },
+          // Preserve the browser-facing actual Host. Canonical CSRF compares it
+          // with the configured public origin; upstream routing uses host/port above.
+          headers: { ...request.headers },
         },
         (reply) => {
           response.writeHead(reply.statusCode ?? 502, reply.headers);

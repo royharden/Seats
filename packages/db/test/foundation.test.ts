@@ -1,3 +1,4 @@
+// CONSTRUCTION ONLY / NOT RUN: preserve raw phone/get-session assertions below; denied raw routes require a new reviewed entry harness, not a fake resolver or restored forwarding.
 // WP-01 foundation on real PostgreSQL: fresh migrations, privilege boundaries, forced tenant RLS
 // with no-context denial, transaction-local context, conditional optimistic versions under a real
 // two-connection race, refusal receipts, overlap constraints, the shared RLS catalog check, and the
@@ -7,9 +8,10 @@ import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 import pg from "pg";
 import { applyFoundationCommand } from "@seats/commands";
-import { fixedClock, type AuthorizedContext, type CommandEnvelope } from "@seats/shared";
+import { fixedClock, type AuthorizedContext, type CommandEnvelope, type CommandResult } from "@seats/shared";
 import { getMigrations } from "better-auth/db/migration";
 import { createAuth } from "../../../apps/api/src/bootstrap/auth.ts";
+import { createSessionServices } from "../../../apps/api/src/bootstrap/session-services.ts";
 import { buildServer } from "../../../apps/api/src/bootstrap/server.ts";
 import {
   asTx,
@@ -34,7 +36,9 @@ import {
 
 const clock = fixedClock("2026-10-11T15:00:00.000Z");
 const ORIGIN = "http://127.0.0.1:3200";
-const ALL_MIGRATIONS = ["0001_foundation", "0002_identity_worker", "0003_tenant_rls_authorize", "0004_people"];
+const PRIOR_IDENTITY_MIGRATIONS = ["0001_foundation", "0002_identity_worker", "0003_tenant_rls_authorize", "0004_people"];
+const ALL_MIGRATIONS = [...PRIOR_IDENTITY_MIGRATIONS, "0005_identity_forced_rls", "0006_matching_calendar_core", "0007_confirmed_demand_core", "0008_supply_matching_core"];
+const IDENTITY_TABLES = ["identity_account", "identity_session", "identity_user", "identity_verification"];
 let db: ScratchDatabase;
 let fixture: Fixture;
 let appPool: pg.Pool;
@@ -62,8 +66,30 @@ async function streamVersion(): Promise<number> {
   return rows[0]!.version;
 }
 
-function marker(commandId: string, markerId: string, version: number, label = "foundation marker"): CommandEnvelope {
-  return { command_id: commandId, expected_version: version, tenant_context: fixture.tenant_id, payload: { marker_id: markerId, label, intent: "foundation.marker" } };
+function marker(commandId: string, version: number, label = "foundation marker"): CommandEnvelope {
+  return { command_id: commandId, expected_version: version, tenant_context: fixture.tenant_id, payload: { label, intent: "foundation.marker" } };
+}
+
+// Bind the generated marker to the exact command/outbox, never a client-selected UUID.
+async function committedMarker(command: CommandEnvelope, result: CommandResult) {
+  assert.equal(result.family, "committed");
+  if (result.family !== "committed") assert.fail("expected a committed marker command");
+  const rows = await ownerQuery<{ marker_id: string; outbox_id: string; command_id: string; label: string }>(
+    db.ownerUrl,
+    `SELECT m.marker_id::text, o.outbox_id::text, o.command_id::text, m.label
+     FROM domain_outbox o JOIN tenant_marker m
+       ON m.tenant_id = o.tenant_id AND m.marker_id = (o.payload->>'marker_id')::uuid
+     WHERE o.tenant_id = $1::uuid AND o.command_id = $2::uuid`,
+    [fixture.tenant_id, command.command_id],
+  );
+  assert.equal(rows.length, 1, "one marker/outbox effect for this command");
+  const row = rows[0]!;
+  assert.match(row.marker_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.notEqual(row.marker_id, command.command_id);
+  assert.equal(row.command_id, command.command_id);
+  assert.equal(row.outbox_id, result.outboxId);
+  assert.equal(row.label, (command.payload as { label: string }).label);
+  return row;
 }
 
 function run(envelope: CommandEnvelope, who: AuthorizedContext = riverside()) {
@@ -101,7 +127,7 @@ test("roles stay inside their boundaries", async () => {
   const worker = new pg.Client({ connectionString: db.workerUrl });
   await worker.connect();
   try {
-    for (const table of ["tenant_marker", "membership", "person"]) {
+    for (const table of ["tenant_marker", "membership", "person", ...IDENTITY_TABLES]) {
       const denied = await worker.query(`SELECT count(*) FROM ${table}`).catch((error: { code?: string }) => error.code);
       assert.equal(denied, "42501", table);
     }
@@ -176,11 +202,72 @@ test("seats_authorize answers only for one identity in one ward", async () => {
   await ownerQuery(db.ownerUrl, "DELETE FROM identity_user WHERE id = $1", [user]);
 });
 
+async function assertIdentityProtection(ownerUrl: string) {
+  const flags = await ownerQuery<{ table_name: string; enabled: boolean; forced: boolean; worker_access: boolean }>(ownerUrl,
+    `SELECT c.relname AS table_name, c.relrowsecurity AS enabled, c.relforcerowsecurity AS forced,
+            has_table_privilege('seats_worker', c.oid, 'SELECT,INSERT,UPDATE,DELETE') AS worker_access
+     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relname = ANY($1::text[]) ORDER BY c.relname`, [IDENTITY_TABLES]);
+  assert.deepEqual(flags, IDENTITY_TABLES.map((table_name) => ({ table_name, enabled: true, forced: true, worker_access: false })));
+  const policies = await ownerQuery(ownerUrl,
+    `SELECT tablename, policyname, permissive, roles::text, cmd, qual, with_check FROM pg_policies
+     WHERE schemaname = 'public' AND tablename = ANY($1::text[]) ORDER BY tablename, policyname`, [IDENTITY_TABLES]);
+  assert.deepEqual(policies, IDENTITY_TABLES.map((tablename) => ({ tablename, policyname: "identity_auth_service",
+    permissive: "PERMISSIVE", roles: "{seats_app}", cmd: "ALL", qual: "true", with_check: "true" })));
+  const publicGrants = await ownerQuery(ownerUrl,
+    `SELECT c.relname, a.privilege_type FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
+     WHERE n.nspname = 'public' AND c.relname = ANY($1::text[]) AND a.grantee = 0`, [IDENTITY_TABLES]);
+  assert.deepEqual(publicGrants, [], "no PUBLIC identity-table privileges");
+}
+
 test("every table the app role can write has forced tenant RLS (shared catalog check)", async () => {
   // what_bug_this_catches: a new tenant table shipped without forced RLS; leads call this helper too.
   const audit = await assertWritableTablesForceRls(db.ownerUrl);
   assert.ok(audit.writable.includes("tenant_marker") && audit.writable.includes("command_receipt"));
   assert.deepEqual(audit.allowedGlobal, ["identity_account", "identity_session", "identity_user", "identity_verification"]);
+  await assertIdentityProtection(db.ownerUrl);
+});
+
+test("populated 0004 identity rows survive the additive RLS upgrade and repeated migration", async () => {
+  // what_bug_this_catches: a fresh-only fix that recreates identity data or cannot upgrade safely.
+  // Target grant must include this exact additional scratch suffix before this case runs.
+  const prior = await createScratchDatabase("foundation_upgrade");
+  try {
+    const rolePasswords = await passwords();
+    assert.deepEqual(await migrate(prior.ownerUrl, migrationsDir, rolePasswords, PRIOR_IDENTITY_MIGRATIONS), PRIOR_IDENTITY_MIGRATIONS);
+    const userId = "90000000-0000-4000-8000-000000000001";
+    const stamp = clock.now().toISOString();
+    await ownerQuery(prior.ownerUrl,
+      `INSERT INTO identity_user (id, name, email, email_verified, updated_at)
+       VALUES ($1, 'Synthetic upgrade identity', 'identity-upgrade@seats.invalid', false, $2)`, [userId, stamp]);
+    await ownerQuery(prior.ownerUrl,
+      `INSERT INTO identity_session (id, expires_at, token, updated_at, user_id)
+       VALUES ('90000000-0000-4000-8000-000000000002', '2026-12-31T00:00:00Z', 'synthetic-upgrade-not-a-live-token', $2, $1)`, [userId, stamp]);
+    await ownerQuery(prior.ownerUrl,
+      `INSERT INTO identity_account (id, account_id, provider_id, user_id, updated_at)
+       VALUES ('90000000-0000-4000-8000-000000000003', 'synthetic-account', 'synthetic-provider', $1, $2)`, [userId, stamp]);
+    await ownerQuery(prior.ownerUrl,
+      `INSERT INTO identity_verification (id, identifier, value, expires_at, updated_at)
+       VALUES ('90000000-0000-4000-8000-000000000004', 'synthetic-upgrade', 'synthetic-verification', '2026-12-31T00:00:00Z', $1)`, [stamp]);
+    const rows = async () => {
+      const snapshot: Record<string, unknown[]> = {};
+      for (const table of IDENTITY_TABLES) {
+        snapshot[table] = await ownerQuery(prior.ownerUrl, `SELECT row_to_json(t)::text AS row FROM ${table} t ORDER BY id`);
+        assert.equal(snapshot[table]!.length, 1, `populated ${table}`);
+      }
+      return snapshot;
+    };
+    const beforeRows = await rows();
+    assert.deepEqual(await migrate(prior.ownerUrl, migrationsDir, rolePasswords, ["0005_identity_forced_rls"]), ["0005_identity_forced_rls"]);
+    assert.deepEqual(await rows(), beforeRows);
+    await assertIdentityProtection(prior.ownerUrl);
+    assert.deepEqual(await migrate(prior.ownerUrl, migrationsDir, rolePasswords, ["0005_identity_forced_rls"]), []);
+    assert.deepEqual(await rows(), beforeRows);
+    await assertIdentityProtection(prior.ownerUrl);
+  } finally {
+    await prior.drop();
+  }
 });
 
 test("control: the catalog check names an unprotected, an unforced and a policy-less writable table", async () => {
@@ -212,7 +299,8 @@ test("control: the catalog check names an unprotected, an unforced and a policy-
 test("RLS context is transaction-local and hides the other ward", async () => {
   // what_bug_this_catches: a pooled connection leaking ward context into the next transaction.
   const version = await streamVersion();
-  assert.equal((await run(marker("60000000-0000-4000-8000-000000000001", fixture.marker_id, version, fixture.label))).family, "committed");
+  const first = marker("60000000-0000-4000-8000-000000000001", version, fixture.label);
+  await committedMarker(first, await run(first));
   const leaked = await withTransaction(appPool, async (tx) => {
     const context = await readContext(tx);
     const rows = await tx.query<{ count: string }>("SELECT count(*)::text AS count FROM tenant_marker");
@@ -227,34 +315,37 @@ test("RLS context is transaction-local and hides the other ward", async () => {
   assert.equal(other, "0");
 });
 
-test("a mismatched envelope tenant is refused, keeps a refusal receipt and writes nothing else", async () => {
-  // what_bug_this_catches: a body tenant acting as authority, or a refusal that a retry re-evaluates.
+test("a mismatched envelope tenant is refused before receipt lookup and writes no effects", async () => {
+  // what_bug_this_catches: a mismatched body tenant reaching an owned receipt or creating effects.
   const version = await streamVersion();
-  const envelope = { ...marker("60000000-0000-4000-8000-000000000002", "30000000-0000-4000-8000-000000000099", version, "should not land"), tenant_context: fixture.other_tenant_id };
+  const envelope = { ...marker("60000000-0000-4000-8000-000000000002", version, "should not land"), tenant_context: fixture.other_tenant_id };
   assert.deepEqual(await run(envelope), { family: "forbidden" });
   assert.deepEqual(await run(envelope), { family: "forbidden" });
-  const markers = await ownerQuery<{ n: string }>(db.ownerUrl, "SELECT count(*)::text AS n FROM tenant_marker WHERE marker_id = '30000000-0000-4000-8000-000000000099'");
+  const markers = await ownerQuery<{ n: string }>(db.ownerUrl, "SELECT count(*)::text AS n FROM tenant_marker WHERE label = 'should not land'");
   assert.equal(markers[0]?.n, "0");
   const receipt = await ownerQuery<{ family: string; committed_version: number | null }>(
     db.ownerUrl,
     "SELECT result->>'family' AS family, committed_version FROM command_receipt WHERE command_id = '60000000-0000-4000-8000-000000000002'",
   );
-  assert.deepEqual(receipt, [{ family: "forbidden", committed_version: null }]);
+  assert.deepEqual(receipt, [], "tenant mismatch cannot read or write a command receipt");
+  const outbox = await ownerQuery<{ n: string }>(db.ownerUrl, "SELECT count(*)::text AS n FROM domain_outbox WHERE command_id = $1::uuid", [envelope.command_id]);
+  assert.equal(outbox[0]?.n, "0");
   assert.equal(await streamVersion(), version);
 });
 
 test("a refused command replays its refusal; a fresh command id with the current version commits", async () => {
   // what_bug_this_catches: a retry silently re-running a refused command (ruling T2-004 item 2).
   const version = await streamVersion();
-  const stale = marker("60000000-0000-4000-8000-000000000003", "30000000-0000-4000-8000-000000000003", version - 1, "retry marker");
+  const stale = marker("60000000-0000-4000-8000-000000000003", version - 1, "retry marker");
   assert.deepEqual(await run(stale), { family: "version_conflict", currentVersion: version });
   assert.deepEqual(await run({ ...stale, expected_version: version }), { family: "version_conflict", currentVersion: version });
-  const fresh = marker("60000000-0000-4000-8000-000000000004", "30000000-0000-4000-8000-000000000003", version, "retry marker");
+  const fresh = marker("60000000-0000-4000-8000-000000000004", version, "retry marker");
   const committed = await run(fresh);
-  assert.equal(committed.family, "committed");
+  const generated = await committedMarker(fresh, committed);
   assert.equal(await streamVersion(), version + 1);
   assert.deepEqual(await run(fresh), { family: "already_applied", commandId: fresh.command_id, committedVersion: version + 1 });
   assert.deepEqual(await run({ ...fresh, payload: { ...(fresh.payload as object), label: "different" } }), { family: "idempotency_conflict" });
+  assert.deepEqual(await committedMarker(fresh, committed), generated, "retry and conflict create no duplicate effects");
 });
 
 // Run two commands that expect the same version on two connections, forcing the second to wait on
@@ -298,10 +389,10 @@ async function race(
 test("two connections racing for one version: one commits, the other gets version_conflict and only a refusal receipt", async () => {
   // what_bug_this_catches: read-then-write versioning where both racers commit version N+1 (review F1).
   const version = await streamVersion();
-  const winner = marker("60000000-0000-4000-8000-000000000005", "30000000-0000-4000-8000-000000000005", version, "race winner");
-  const loser = marker("60000000-0000-4000-8000-000000000006", "30000000-0000-4000-8000-000000000006", version, "race loser");
+  const winner = marker("60000000-0000-4000-8000-000000000005", version, "race winner");
+  const loser = marker("60000000-0000-4000-8000-000000000006", version, "race loser");
   const [resultA, resultB] = await race(winner, loser, applyFoundationCommand);
-  assert.equal(resultA.family, "committed");
+  await committedMarker(winner, resultA);
   assert.deepEqual(resultB, { family: "version_conflict", currentVersion: version + 1 });
   assert.equal(await streamVersion(), version + 1);
   const markers = await ownerQuery<{ label: string }>(db.ownerUrl, "SELECT label FROM tenant_marker WHERE label LIKE 'race %' ORDER BY label");
@@ -319,8 +410,8 @@ test("two connections racing for one version: one commits, the other gets versio
   ]);
   // The loser's retry replays the conflict; a fresh id with the fresh version commits.
   assert.deepEqual(await run({ ...loser, expected_version: version + 1 }), { family: "version_conflict", currentVersion: version + 1 });
-  const again = await run(marker("60000000-0000-4000-8000-000000000007", "30000000-0000-4000-8000-000000000006", version + 1, "race loser retried"));
-  assert.equal(again.family, "committed");
+  const again = marker("60000000-0000-4000-8000-000000000007", version + 1, "race loser retried");
+  await committedMarker(again, await run(again));
 });
 
 test("control: the race harness catches an unconditional version update", async () => {
@@ -333,8 +424,8 @@ test("control: the race harness catches an unconditional version update", async 
     return { family: "committed", commandId: envelope.command_id, committedVersion: current + 1, outboxId: "control" };
   };
   const [first, second] = await race(
-    marker("60000000-0000-4000-8000-000000000008", "30000000-0000-4000-8000-000000000008", version, "control"),
-    marker("60000000-0000-4000-8000-000000000009", "30000000-0000-4000-8000-000000000009", version, "control"),
+    marker("60000000-0000-4000-8000-000000000008", version, "control"),
+    marker("60000000-0000-4000-8000-000000000009", version, "control"),
     unconditional,
   );
   assert.deepEqual([first.family, second.family], ["committed", "committed"]);
@@ -365,11 +456,13 @@ test("resource intervals reject a cross-ward overlap and allow an adjacent range
 
 test("health is liveness without the database; ready checks the database and migrations", async () => {
   // what_bug_this_catches: a liveness probe that crash-loops on the database, or ready while a migration is missing.
-  const auth = createAuth({ pool: appPool, secret: "foundation-test-secret-0123456789abcdef", publicOrigin: ORIGIN, otp: { sendOtp: async () => {} }, secureCookies: false });
-  const ready = await buildServer({ pool: appPool, clock, auth, publicOrigin: ORIGIN, requiredMigrations: ALL_MIGRATIONS });
-  const behind = await buildServer({ pool: appPool, clock, auth, publicOrigin: ORIGIN, requiredMigrations: [...ALL_MIGRATIONS, "0099_future"] });
+  const { auth, sessionResolver } = createSessionServices({ pool: appPool, secret: "foundation-test-secret-0123456789abcdef", publicOrigin: ORIGIN, otp: { sendOtp: async () => {} }, secureCookies: false });
+  const ready = await buildServer({ pool: appPool, clock, auth, sessionResolver, publicOrigin: ORIGIN, requiredMigrations: ALL_MIGRATIONS });
+  const behind = await buildServer({ pool: appPool, clock, auth, sessionResolver, publicOrigin: ORIGIN, requiredMigrations: [...ALL_MIGRATIONS, "0099_future"] });
   const deadPool = new pg.Pool({ connectionString: "postgres://seats_app:x@127.0.0.1:1/none", connectionTimeoutMillis: 500 });
-  const offline = await buildServer({ pool: deadPool, clock, auth, publicOrigin: ORIGIN, requiredMigrations: ALL_MIGRATIONS });
+  const offlineServices = createSessionServices({ pool: deadPool, secret: "foundation-test-secret-0123456789abcdef",
+    publicOrigin: ORIGIN, otp: { sendOtp: async () => {} }, secureCookies: false });
+  const offline = await buildServer({ pool: deadPool, clock, ...offlineServices, publicOrigin: ORIGIN, requiredMigrations: ALL_MIGRATIONS });
   try {
     assert.deepEqual((await ready.inject({ method: "GET", url: "/v1/ready" })).json(), { ready: true, service: "api", database: "ok" });
     const missing = await behind.inject({ method: "GET", url: "/v1/ready" });
@@ -390,12 +483,15 @@ test("health is liveness without the database; ready checks the database and mig
 test("phone sign-in authenticates, and only a person link plus membership authorizes", async () => {
   // what_bug_this_catches: a session alone acting in a ward, or a ward chosen by the request body.
   const codes = new Map<string, string>();
-  const auth = createAuth({ pool: appPool, secret: "foundation-test-secret-0123456789abcdef", publicOrigin: ORIGIN, otp: { sendOtp: async (to, code) => void codes.set(to, code) }, secureCookies: false });
-  const app = await buildServer({ pool: appPool, clock, auth, publicOrigin: ORIGIN, requiredMigrations: ALL_MIGRATIONS });
+  const { auth, sessionResolver } = createSessionServices({ pool: appPool, secret: "foundation-test-secret-0123456789abcdef", publicOrigin: ORIGIN, otp: { sendOtp: async (to, code) => void codes.set(to, code) }, secureCookies: false });
+  const app = await buildServer({ pool: appPool, clock, auth, sessionResolver, publicOrigin: ORIGIN, requiredMigrations: ALL_MIGRATIONS });
   const phone = "+15555550101";
-  const headers = { origin: ORIGIN, "content-type": "application/json" };
+  const headers = { host: new URL(ORIGIN).host, origin: ORIGIN, "content-type": "application/json" };
   try {
     assert.equal((await app.inject({ method: "POST", url: "/v1/commands", headers, payload: {} })).statusCode, 401);
+    const unsignedCsrf = await app.inject({ method: "GET", url: "/v1/auth/csrf", headers });
+    assert.equal(unsignedCsrf.statusCode, 401);
+    assert.equal(unsignedCsrf.headers["cache-control"], "no-store");
     assert.equal((await app.inject({ method: "POST", url: "/v1/auth/phone-number/send-otp", headers, payload: { phoneNumber: "555-0101" } })).statusCode, 400);
     const sent = await app.inject({ method: "POST", url: "/v1/auth/phone-number/send-otp", headers, payload: { phoneNumber: phone } });
     assert.equal(sent.statusCode, 200, sent.body);
@@ -409,21 +505,77 @@ test("phone sign-in authenticates, and only a person link plus membership author
     const setCookie = verified.headers["set-cookie"];
     const cookie = (Array.isArray(setCookie) ? setCookie : [setCookie ?? ""]).map((value) => value.split(";")[0]).join("; ");
     assert.match(cookie, /seats\.session_token=/);
-    const userId = ((await app.inject({ method: "GET", url: "/v1/auth/get-session", headers: { origin: ORIGIN, cookie } })).json() as { user: { id: string } }).user.id;
-    const post = (payload: object) => app.inject({ method: "POST", url: "/v1/commands", headers: { ...headers, cookie }, payload });
-    const command = (commandId: string, version: number, tenant: string, markerId: string) => ({ command_id: commandId, expected_version: version, tenant_context: tenant, payload: { marker_id: markerId, label: "http marker", intent: "foundation.marker" } });
+    const sessionResponse = await app.inject({ method: "GET", url: "/v1/auth/get-session", headers: { ...headers, cookie } });
+    assert.equal(sessionResponse.statusCode, 200);
+    const userId = (sessionResponse.json() as { user: { id: string } }).user.id;
+    // Acquire the issued per-session token through the public route, never the helper or SQL.
+    const csrfResponse = await app.inject({ method: "GET", url: "/v1/auth/csrf", headers: { ...headers, cookie } });
+    assert.equal(csrfResponse.statusCode, 200);
+    assert.equal(csrfResponse.headers["cache-control"], "no-store");
+    const csrfToken = (csrfResponse.json() as { csrfToken: string }).csrfToken;
+    assert.equal(typeof csrfToken, "string");
+    assert.notEqual(csrfToken, "");
+    const sessionHeaders = { ...headers, cookie, "x-seats-csrf": csrfToken };
+    const post = async (payload: CommandEnvelope, overrides: Record<string, string> = {}) => {
+      const response = await app.inject({ method: "POST", url: "/v1/commands",
+        headers: { ...sessionHeaders, "x-seats-ward": payload.tenant_context, ...overrides }, payload });
+      assert.equal(response.headers["cache-control"], "no-store");
+      return response;
+    };
+    const command = (commandId: string, version: number, tenant: string): CommandEnvelope => ({
+      command_id: commandId, expected_version: version, tenant_context: tenant,
+      payload: { label: "http marker", intent: "foundation.marker" },
+    });
 
     const version = await streamVersion();
-    assert.deepEqual((await post(command("60000000-0000-4000-8000-000000000010", version, fixture.tenant_id, "30000000-0000-4000-8000-000000000010"))).json(), { family: "forbidden" });
+    const unlinked = await post(command("60000000-0000-4000-8000-000000000010", version, fixture.tenant_id));
+    assert.equal(unlinked.statusCode, 403);
+    assert.deepEqual(unlinked.json(), { family: "forbidden" });
     await ownerQuery(db.ownerUrl, "INSERT INTO person_auth_link (person_id, auth_user_id, linked_at) VALUES ($1, $2, $3)", [fixture.actor_id, userId, clock.now().toISOString()]);
-    assert.deepEqual((await post(command("60000000-0000-4000-8000-000000000011", 0, fixture.other_tenant_id, "30000000-0000-4000-8000-000000000011"))).json(), { family: "forbidden" });
-    assert.equal(((await post(command("60000000-0000-4000-8000-000000000012", version, fixture.tenant_id, "30000000-0000-4000-8000-000000000012"))).json() as { family: string }).family, "committed");
+    const foreign = await post(command("60000000-0000-4000-8000-000000000011", 0, fixture.other_tenant_id));
+    assert.equal(foreign.statusCode, 403);
+    assert.deepEqual(foreign.json(), unlinked.json(), "neutral membership/ward refusal");
+    const unrecordedLegacy = command("60000000-0000-4000-8000-000000000016", version, fixture.tenant_id);
+    unrecordedLegacy.payload = { ...(unrecordedLegacy.payload as object), marker_id: fixture.marker_id };
+    const legacyDenied = await post(unrecordedLegacy);
+    assert.equal(legacyDenied.statusCode, 200); // A valid replay shape, but no authorized receipt.
+    assert.deepEqual(legacyDenied.json(), { family: "forbidden" });
+    const legacyEffects = await ownerQuery<{ n: string }>(db.ownerUrl,
+      "SELECT count(*)::text AS n FROM domain_outbox WHERE command_id = $1::uuid", [unrecordedLegacy.command_id]);
+    assert.equal(legacyEffects[0]?.n, "0", "client marker ID must not become new creation");
+    const valid = command("60000000-0000-4000-8000-000000000012", version, fixture.tenant_id);
+    const mismatchedWard = await post(valid, { "x-seats-ward": fixture.other_tenant_id });
+    assert.equal(mismatchedWard.statusCode, 403);
+    assert.deepEqual(mismatchedWard.json(), { family: "forbidden" });
+    const badCsrf = await post(valid, { "x-seats-csrf": "wrong" });
+    assert.equal(badCsrf.statusCode, 403);
+    assert.deepEqual(badCsrf.json(), { family: "forbidden" });
+    const wrongHost = await post(valid, { host: "foreign.invalid" });
+    assert.equal(wrongHost.statusCode, 403);
+    assert.equal(await streamVersion(), version, "denied attempts cannot advance the stream");
+    const committedResponse = await post(valid);
+    assert.equal(committedResponse.statusCode, 200, committedResponse.body);
+    const committed = committedResponse.json() as CommandResult;
+    const generated = await committedMarker(valid, committed);
+    const repeated = await post(valid); // Reuse the exact command ID and payload after a lost response.
+    assert.equal(repeated.statusCode, 200);
+    assert.deepEqual(repeated.json(), { family: "already_applied", commandId: valid.command_id, committedVersion: version + 1 });
+    assert.deepEqual(await committedMarker(valid, committed), generated);
+    assert.equal(await streamVersion(), version + 1);
     await ownerQuery(db.ownerUrl, "UPDATE person_auth_link SET revoked_at = $2 WHERE person_id = $1", [fixture.actor_id, clock.now().toISOString()]);
-    assert.deepEqual((await post(command("60000000-0000-4000-8000-000000000013", version + 1, fixture.tenant_id, "30000000-0000-4000-8000-000000000013"))).json(), { family: "forbidden" });
+    const revoked = await post(command("60000000-0000-4000-8000-000000000013", version + 1, fixture.tenant_id));
+    assert.equal(revoked.statusCode, 403);
+    assert.deepEqual(revoked.json(), { family: "forbidden" });
     const landed = await ownerQuery<{ marker_id: string }>(db.ownerUrl, "SELECT marker_id::text FROM tenant_marker WHERE label = 'http marker' ORDER BY marker_id");
-    assert.deepEqual(landed.map((row) => row.marker_id), ["30000000-0000-4000-8000-000000000012"]);
-    assert.equal((await app.inject({ method: "POST", url: "/v1/auth/sign-out", headers: { ...headers, cookie }, payload: {} })).statusCode, 200);
-    assert.equal((await post(command("60000000-0000-4000-8000-000000000014", version + 1, fixture.tenant_id, "30000000-0000-4000-8000-000000000014"))).statusCode, 401);
+    assert.deepEqual(landed.map((row) => row.marker_id), [generated.marker_id]);
+    const deniedSignout = await app.inject({ method: "POST", url: "/v1/auth/sign-out", headers: { ...sessionHeaders, "x-seats-csrf": "wrong" }, payload: {} });
+    assert.equal(deniedSignout.statusCode, 403);
+    assert.equal(deniedSignout.headers["cache-control"], "no-store");
+    const signedOut = await app.inject({ method: "POST", url: "/v1/auth/sign-out", headers: sessionHeaders, payload: {} });
+    assert.equal(signedOut.statusCode, 200, signedOut.body);
+    assert.equal(signedOut.headers["cache-control"], "no-store");
+    assert.equal((await post(command("60000000-0000-4000-8000-000000000014", version + 1, fixture.tenant_id))).statusCode, 401);
+    assert.equal((await app.inject({ method: "GET", url: "/v1/auth/csrf", headers: { ...headers, cookie } })).statusCode, 401);
   } finally {
     await app.close();
   }

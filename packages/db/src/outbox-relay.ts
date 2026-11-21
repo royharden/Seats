@@ -57,7 +57,10 @@ export async function relayOutbox(
       await boss.send(
         row.intent,
         { tenant_id: row.tenant_id, outbox_id: row.outbox_id, command_id: row.command_id, payload: row.payload },
-        { id: row.outbox_id, db },
+        // The native publication worker requires an initial attempt only.
+        // Its uncertain business COMMIT must go to reconciliation, never an
+        // automatic pg-boss retry. Keep unrelated queue policies unchanged.
+        { id: row.outbox_id, db, ...(row.intent === "messaging.dispatch" ? { retryLimit: 0 } : {}) },
       );
       await options.afterSend?.(row.outbox_id);
       await client.query(

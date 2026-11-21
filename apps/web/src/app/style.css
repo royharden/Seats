@@ -1,0 +1,21 @@
+:root { font-family: system-ui, sans-serif; color: #17372f; background: #f6f8f5; line-height: 1.5; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 68rem; margin: auto; padding: clamp(.75rem, 3vw, 2rem); }
+header { border-bottom: 3px solid #568b72; margin-bottom: 1rem; }
+h1, h2, h3 { line-height: 1.2; }
+nav { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: 1rem; }
+section { margin-block: 1rem; min-width: 0; }
+section section { padding: 1rem; border: 1px solid #cbd8cf; border-radius: .5rem; background: white; }
+form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin-block: 1rem; }
+label { display: flex; flex-direction: column; gap: .25rem; max-width: 100%; }
+input, select, textarea, button { font: inherit; max-width: 100%; min-height: 2.75rem; }
+input, select, textarea { border: 1px solid #71877a; border-radius: .25rem; padding: .5rem; }
+input[type=checkbox], input[type=radio] { min-height: 1.4rem; }
+button { color: white; background: #245d48; border: 1px solid #245d48; border-radius: .3rem; padding: .5rem .8rem; cursor: pointer; }
+button:disabled { cursor: default; opacity: .6; }
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 3px solid #c38224; outline-offset: 3px; }
+[role=status], [role=alert] { overflow-wrap: anywhere; }
+table { border-collapse: collapse; width: 100%; }
+td, th { text-align: left; border-bottom: 1px solid #cbd8cf; padding: .5rem; overflow-wrap: anywhere; }
+@media (max-width: 36rem) { form { align-items: stretch; } form > label, form > button, nav > button { flex: 1 1 100%; } }

@@ -1,0 +1,21 @@
+{
+  "_label": "recorded fixture, fictional, not a live provider response",
+  "_note": "Riverside Ward drive-time cells, invented. Place ids are pseudonymous; revisions are exact. Sunday 2026-10-11 meeting 11:00 local is bucket 2026-10-11T16 (UTC); return leaves at bucket 2026-10-11T19.",
+  "provider": "geoapify",
+  "product_version": "recorded-fixture/matrix-v1",
+  "coordinate_revision": 1,
+  "profile": "drive",
+  "generated_at": "2026-10-10T17:00:00Z",
+  "freshness_expires_at": "2026-10-17T17:00:00Z",
+  "storage_policy_id": "fixture-geoapify-matrix",
+  "persistence_allowed": true,
+  "attribution": "Recorded fixture (fictional data)",
+  "cells": [
+    { "from": { "placeId": "pl_drv_ana1", "revision": 1 }, "to": { "placeId": "pl_leila01", "revision": 2 }, "departureBucket": "2026-10-11T16", "seconds": 610, "measured": true },
+    { "from": { "placeId": "pl_leila01", "revision": 2 }, "to": { "placeId": "pl_church01", "revision": 1 }, "departureBucket": "2026-10-11T16", "seconds": 900, "measured": true },
+    { "from": { "placeId": "pl_church01", "revision": 1 }, "to": { "placeId": "pl_leila01", "revision": 2 }, "departureBucket": "2026-10-11T19", "seconds": 960, "measured": true },
+    { "from": { "placeId": "pl_drv_ana1", "revision": 1 }, "to": { "placeId": "pl_drv_ana1", "revision": 1 }, "departureBucket": "2026-10-11T16", "seconds": 0, "measured": true },
+    { "from": { "placeId": "pl_dana001", "revision": 3 }, "to": { "placeId": "pl_church01", "revision": 1 }, "departureBucket": "2026-10-11T15", "seconds": 1200, "measured": true },
+    { "from": { "placeId": "pl_tomas01", "revision": 2 }, "to": { "placeId": "pl_church01", "revision": 1 }, "departureBucket": "2026-10-11T16", "seconds": 700, "measured": true, "freshness_expires_at": "2026-10-09T00:00:00Z" }
+  ]
+}

@@ -91,23 +91,44 @@ function conjuncts(expression: string): string[] | null {
   const parts: string[] = [];
   let depth = 0;
   let quoted = false;
+  let escapedString = false;
   let start = 0;
-  const upper = text.toUpperCase();
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
-    if (char === "'") quoted = !quoted;
-    if (quoted) continue;
+    if (quoted) {
+      if (escapedString && char === "\\") {
+        if (index + 1 >= text.length) return null;
+        index += 1;
+      } else if (char === "'") {
+        if (text[index + 1] === "'") index += 1;
+        else { quoted = false; escapedString = false; }
+      }
+      continue;
+    }
+    if (char === "'") {
+      quoted = true;
+      escapedString = /[eE]/.test(text[index - 1] ?? "")
+        && (index < 2 || !/[A-Za-z0-9_$]/.test(text[index - 2] ?? ""));
+      continue;
+    }
+    // Unsupported quoting/comments are rejected, never normalized into authority.
+    if (char === '"' || char === "$" || char === "\\" || char === ";"
+      || text.startsWith("--", index) || text.startsWith("/*", index)) return null;
     if (char === "(") depth += 1;
-    else if (char === ")") depth -= 1;
-    else if (depth === 0 && /\s/.test(char ?? "")) {
-      if (upper.startsWith(" OR ", index)) return null;
-      if (upper.startsWith(" AND ", index)) {
+    else if (char === ")") {
+      depth -= 1;
+      if (depth < 0) return null;
+    } else if (depth === 0 && /[ \t\n\r\f\v]/.test(char ?? "")) {
+      const keyword = /^[ \t\n\r\f\v]+(AND|OR)(?=[ \t\n\r\f\v])/i.exec(text.slice(index));
+      if (keyword?.[1]?.toUpperCase() === "OR") return null;
+      if (keyword?.[1]?.toUpperCase() === "AND") {
         parts.push(text.slice(start, index));
-        start = index + 5;
-        index += 4;
+        start = index + keyword[0].length;
+        index = start - 1;
       }
     }
   }
+  if (quoted || depth !== 0) return null;
   parts.push(text.slice(start));
   return parts.map((part) => stripOuterParens(part));
 }
