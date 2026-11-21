@@ -56,7 +56,7 @@ function command(tenantId: string, actorId: string, commandId: string, version: 
     return applyFoundationCommand(
       tx,
       authorized,
-      { command_id: commandId, expected_version: version, tenant_context: tenantId, payload: { marker_id: markerId, label: "outbox", intent: "foundation.marker" } },
+      { command_id: commandId, expected_version: version, tenant_context: tenantId, payload: { label: "outbox", intent: "foundation.marker" } },
       clock,
     );
   });
@@ -70,7 +70,7 @@ test("a rolled-back command leaves no outbox row and the relay makes no job", as
       const result = await applyFoundationCommand(
         tx,
         authorized,
-        { command_id: "60000000-0000-4000-8000-0000000000b1", expected_version: 0, tenant_context: fixture.tenant_id, payload: { marker_id: "30000000-0000-4000-8000-0000000000b1", label: "rolls back", intent: "foundation.marker" } },
+        { command_id: "60000000-0000-4000-8000-0000000000b1", expected_version: 0, tenant_context: fixture.tenant_id, payload: { label: "rolls back", intent: "foundation.marker" } },
         clock,
       );
       assert.equal(result.family, "committed");
