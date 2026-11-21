@@ -6,7 +6,8 @@ import type { Pool } from "pg";
 import { publicationAuthenticatedCurrentDecisionFrame } from "../../../../apps/worker/src/bootstrap/publication-current-decision-v3.ts";
 
 const read = (relative: string) => readFileSync(new URL(relative, import.meta.url), "utf8");
-const draft = read("../sql/proposed-publication-enqueue-finalize.sql");
+const draft = read("../../../db/migrations/0061_publication_enqueue_finalize.sql");
+const grants = read("../../../db/migrations/0062_local_notice_dispatch.sql").replace(/--[^\n]*/g, "");
 const rpc = read("../../../../apps/worker/src/bootstrap/publication-worker-rpc.ts");
 const sql = draft.replace(/--[^\n]*/g, "");
 const signature = "uuid,uuid,uuid,text,text,bigint,uuid,text,text,text,text,text,text,text";
@@ -23,9 +24,29 @@ test("SQL argument order and result match the current worker RPC only", () => {
   assert.match(sql,/RETURNS TABLE\(intent_id uuid,created boolean,intent_state text,outcome text\)/);
 });
 
-test("real proposal stops before intent or receipt writes while v3 verification is missing", () => {
-  const hold = sql.indexOf("RAISE EXCEPTION 'Current v3 publication decision verifier unavailable'");
+test("finalizer stops before intent or receipt writes unless the database is admitted for local mock delivery", () => {
+  const hold = sql.indexOf("RAISE EXCEPTION 'Current v3 publication decision verifier unavailable' USING ERRCODE='55000'");
   assert.ok(hold > sql.indexOf("INTO STRICT frame") && hold < sql.indexOf("INSERT INTO public.message_intent AS i"));
+  // RD-4: the stop is no longer unconditional, but its only way past is the admission marker,
+  // which no login can create and which the migration runner creates for local/test only.
+  const finalizer = sql.slice(sql.indexOf("CREATE FUNCTION public.seats_finalize_publication_enqueue"));
+  assert.match(finalizer, /IF NOT public\.seats_local_mock_delivery_admitted\(\) THEN\s+RAISE EXCEPTION 'Current v3 publication decision verifier unavailable' USING ERRCODE='55000';\s+END IF;/);
+  assert.equal(finalizer.split("seats_local_mock_delivery_admitted").length, 2);
+  assert.equal(finalizer.split("RAISE EXCEPTION 'Current v3").length, 2);
+  const admitted = sql.split("AS $admit$")[1]!.split("$admit$")[0]!;
+  assert.match(admitted, /FROM pg_catalog\.pg_roles r WHERE r\.rolname='seats_local_mock_delivery'/);
+  assert.doesNotMatch(admitted, /current_setting|seats\.env/); // never a session-settable switch
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.seats_local_mock_delivery_admitted\(\) FROM PUBLIC,seats_app,seats_worker/);
+  // The login's EXECUTE lives in 0062, and every 0062 entry point carries the same refusal.
+  assert.match(grants, /GRANT EXECUTE ON FUNCTION public\.seats_finalize_publication_enqueue\(uuid,uuid,uuid,text,text,bigint,uuid,text,text,text,text,text,text,text\)\s+TO seats_worker/);
+  for (const name of ["seats_claim_local_notice_dispatch", "seats_witness_local_notice_dispatch", "seats_record_local_notice_outcome"]) {
+    const body = grants.split("CREATE FUNCTION public." + name)[1]!.split("ALTER FUNCTION")[0]!;
+    assert.match(body, /BEGIN\s+IF NOT public\.seats_local_mock_delivery_admitted\(\) THEN\s+RAISE EXCEPTION '[^']+' USING ERRCODE='55000';\s+END IF;/, name);
+    assert.match(body, /public\.seats_publication_worker_source\(NULL,p_source\)/, name);
+  }
+  // The login gains EXECUTE only, never a table privilege on the messaging storage.
+  assert.doesNotMatch(grants, /GRANT[^;]*ON (?:TABLE )?public\.(?:message_intent|delivery_attempt)[^;]*TO[^;]*\bseats_(?:worker|app)\b/);
+  assert.match(grants, /CREATE UNIQUE INDEX delivery_attempt_one_per_intent ON public\.delivery_attempt\(tenant_id,intent_id\)/);
   assert.doesNotMatch(sql,/GRANT EXECUTE|INSERT INTO public.delivery_attempt|UPDATE public.delivery_attempt/i);
   const fields = Array.from({length:21}, (_,i) => String(i+1));
   const actual = publicationAuthenticatedCurrentDecisionFrame(fields);

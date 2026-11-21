@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
-const proposal = readFileSync(new URL("../sql/proposed-publication-enqueue-prepare.sql", import.meta.url), "utf8");
+const proposal = readFileSync(new URL("../../../db/migrations/0060_publication_enqueue_prepare.sql", import.meta.url), "utf8");
 function sql(pattern: RegExp): string {
   const match = pattern.exec(proposal);
   assert.ok(match, "expected SQL fragment in reservation proposal");

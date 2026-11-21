@@ -60,6 +60,28 @@ export async function migrate(
   }
 }
 
+/** Name of the NOLOGIN marker role read by public.seats_local_mock_delivery_admitted() (0061). */
+export const LOCAL_MOCK_DELIVERY_MARKER = "seats_local_mock_delivery";
+
+// Admit local/test mock delivery of publication notices in this database cluster by creating the
+// marker role. Any other environment value (including an absent one) creates nothing, so the 0061
+// finalizer and the 0062 dispatch functions keep refusing with SQLSTATE 55000. This never removes
+// a marker: a database once admitted as local must not be promoted to production.
+export async function admitLocalMockDelivery(connectionString: string, environment: string | undefined): Promise<boolean> {
+  if (environment !== "local" && environment !== "test") return false;
+  const client = new pg.Client({ connectionString });
+  await client.connect();
+  try {
+    const existing = await client.query("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1", [LOCAL_MOCK_DELIVERY_MARKER]);
+    if (!existing.rowCount) {
+      await client.query(`CREATE ROLE ${LOCAL_MOCK_DELIVERY_MARKER} NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT`);
+    }
+    return true;
+  } finally {
+    await client.end();
+  }
+}
+
 // Install or upgrade pg-boss's private schema as seats_worker (its owner) and create the outbox
 // queues. Runs at migration time only; the running worker starts with migrate: false.
 export async function installJobQueue(
@@ -115,5 +137,6 @@ if (entry && import.meta.url === pathToFileURL(path.resolve(entry)).href) {
   const directory = path.resolve(path.dirname(entry), "..", "migrations");
   const versions = await migrate(connectionString, directory, { app, worker });
   const queue = await installJobQueue(workerConnectionString);
-  process.stdout.write(`${JSON.stringify({ applied: versions, pgboss: queue })}\n`);
+  const localMockDelivery = await admitLocalMockDelivery(connectionString, process.env.SEATS_ENV);
+  process.stdout.write(`${JSON.stringify({ applied: versions, pgboss: queue, localMockDelivery })}\n`);
 }
