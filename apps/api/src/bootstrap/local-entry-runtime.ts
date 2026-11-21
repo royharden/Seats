@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import type { Clock, RuntimeConfig } from "@seats/shared";
 import type { Pool } from "pg";
 import type { AuthContext } from "../platform/session.ts";
-import { createLocalMockEntryProvider, type MockSinkReply } from "../platform/local-mock-entry-provider.ts";
+import { createLocalMockEntryProvider, LOCAL_SINK_HOSTS, type MockSinkReply } from "../platform/local-mock-entry-provider.ts";
 import { createAccountEntryRateGate } from "../platform/account-entry-rate-gate.ts";
 import { ENTRY_RATE_ROUTES, type EntryRateRoute, type EntryRouteBudgets } from "../platform/account-entry-rate-limit.ts";
 import type { AccountEntryService, AccountEntryRateGate } from "../routes/auth/account-entry.ts";
@@ -44,7 +44,7 @@ function sink(value: unknown): string {
   if (typeof value !== "string") throw unavailable();
   let url: URL;
   try { url = new URL(value); } catch { throw unavailable(); }
-  if (!["http:","https:"].includes(url.protocol) || !["127.0.0.1","[::1]"].includes(url.hostname)
+  if (!["http:","https:"].includes(url.protocol) || !LOCAL_SINK_HOSTS.includes(url.hostname)
     || url.pathname !== "/messages" || url.username || url.password || url.search || url.hash) throw unavailable();
   return url.href;
 }
