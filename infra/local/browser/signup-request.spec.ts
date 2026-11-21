@@ -271,9 +271,11 @@ test("leader, driver and rider sign up, the leader approves, the rider requests 
   }, { requestId: committed.requestId, occurrence: occurrenceId, wards: [other.wardId, ward.wardId] });
   expect(asked).toHaveLength(4);
   for (const answer of asked) {
-    // The request itself is refused. The outsider's own-request index for that occurrence may also
-    // answer with an empty list: the same answer an unknown occurrence gets, naming nothing.
-    if (answer.path.startsWith("/v1/demand/own-requests") && answer.status === 200) {
+    // The request itself is always refused. Under the first ward's header the outsider is no member,
+    // so everything is refused. Under their OWN ward's header they are a real member asking for
+    // their own requests on an occurrence id that ward does not have: that index is an empty list,
+    // the same answer any unknown occurrence id gets, and it names nothing.
+    if (answer.path.startsWith("/v1/demand/own-requests") && answer.ward === other.wardId && answer.status === 200) {
       expect(JSON.parse(answer.body), `${answer.path} as ward ${answer.ward}`).toEqual({ value: { requestIds: [] } });
     } else {
       expect([403, 404], `${answer.path} as ward ${answer.ward}`).toContain(answer.status);

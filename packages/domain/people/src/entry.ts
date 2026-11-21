@@ -67,6 +67,8 @@ export async function submitJoinCode(
   tx: Tx,
   clock: Clock,
   input: { code: string; givenName: string; birthDate: IsoDate; phone: string; origin: string },
+  /** Server configuration only (never a request field). Omitted values are the working defaults above. */
+  limits: { perContact?: number; perOrigin?: number } = {},
 ): Promise<Result<{ statusToken: string; message: string }>> {
   if (!input.givenName.trim() || !input.phone.trim()) return refuse("invalid", "details", "Enter your first name, birth date and phone number.");
   assertIsoDate(input.birthDate);
@@ -75,7 +77,7 @@ export async function submitJoinCode(
   // cannot be guessed without bound and one source cannot use up another's allowance.
   const attempt = await tx.query<{ tenant_id: string | null; limited: boolean }>(
     `SELECT tenant_id::text, limited FROM seats_people_join_attempt($1, $2, $3, $4::timestamptz, $5::interval, $6, $7)`,
-    [hashCode(input.code), keyOf("contact", input.phone), keyOf("origin", input.origin), now.toISOString(), "1 hour", JOIN_LIMIT_PER_CONTACT, JOIN_LIMIT_PER_ORIGIN],
+    [hashCode(input.code), keyOf("contact", input.phone), keyOf("origin", input.origin), now.toISOString(), "1 hour", limits.perContact ?? JOIN_LIMIT_PER_CONTACT, limits.perOrigin ?? JOIN_LIMIT_PER_ORIGIN],
   );
   if (attempt[0]?.limited) return refuse("known_policy_denial", "rate", TRY_LATER);
   const tenantId = attempt[0]?.tenant_id;

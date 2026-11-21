@@ -79,6 +79,9 @@ services:
       AUTH_SECRET: ${AUTH_SECRET:-${COMPOSE_PROJECT_NAME}-local-fixture-auth-secret-not-for-production}
       PUBLIC_BASE_URL: http://127.0.0.1:${WEB_PORT}
       SINK_URL: http://sink:3202
+      # Every browser of a journey reaches the API from the web container, one origin. Local and test
+      # only; production ignores it and keeps five join requests an hour per origin.
+      LOCAL_JOIN_LIMIT_PER_ORIGIN: "60"
       # RD-3: local compose publication profile (apps/api/src/bootstrap/main.ts). The owner URL is
       # used once at start for a read-only identity probe and then closed. Set
       # LOCAL_PUBLICATION_PROFILE= (empty) in the stack env file to leave it off.
