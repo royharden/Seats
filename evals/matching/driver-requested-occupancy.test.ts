@@ -113,7 +113,7 @@ test("each intended route is individually feasible; selected-pair compatibility 
 
 test("independent occupant census catches overlap and preserves adjacent intervals", () => {
   const assignments = [{ offerId: "offer-a", legIds: ["adult-c:outbound"] },
-    { offerId: "offer-b", legIds: ["requested-adult:return"] }] as MatchResult["assignments"];
+    { offerId: "offer-b", legIds: ["requested-adult:return"] }] as unknown as MatchResult["assignments"];
   assert.deepEqual(occupantConflicts(fixture(), { assignments }), [{ personId: "adult-a",
     offers: ["offer-a", "offer-b"], vehicles: ["vehicle-a", "vehicle-b"] }]);
   assert.deepEqual(occupantConflicts(fixture(ADJACENT), { assignments }), []);

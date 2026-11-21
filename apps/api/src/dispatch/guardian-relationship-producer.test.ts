@@ -36,7 +36,7 @@ test("guardian head selects the bound login, exact ward, oriented pair, witness 
       .replaceAll("least(","min(").replaceAll("greatest(","max(")
       .replace(/\b(ward|occ|coverage|rider|driver|binding|graph|review)\b/g,"$$$1");
     const tx={async query(_q:string,v:string[]){
-      const [ward,occ,coverage,rider,driver,binding,graph,review]=v;
+      const [ward,occ,coverage,rider,driver,binding,graph,review]=v as [string,string,string,string,string,string,string,string];
       return db.prepare(select).all({ward,occ,coverage,rider,driver,binding,graph,review});
     }} as unknown as PublicationTx;
     assert.deepEqual(await readGuardianPosition(tx,s),{acceptedPosition:"1",sourceEdition:"edition"});

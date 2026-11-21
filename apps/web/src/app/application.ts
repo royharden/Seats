@@ -211,7 +211,7 @@ export function mountSeats(element: HTMLElement, url = new URL(element.ownerDocu
             calendar.hidden = true;
             host.hidden = true;
             try {
-              const own = await createAccountClient({ wardId, fetch: scope.fetcher }).me();
+              const own = await createAccountClient({ wardId: wardId!, fetch: scope.fetcher }).me();
               if (!scope.current() || page !== pageRequest) return;
               if (own.personId !== person.personId) { lost(); return; }
               mounted.update({ context: { key, access: "denied", candidatePersonIds: [] }, onCommitted });

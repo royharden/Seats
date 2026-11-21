@@ -120,7 +120,7 @@ test("resolver-owned values can change while SQL runs without changing the check
   const f = fixture(sharedGrant);
   f.sources.dueJob = async () => sharedTimer;
   const query = f.tx.query.bind(f.tx);
-  f.tx.query = async function<T>(sql: string, args?: readonly unknown[]) {
+  f.tx.query = async function<T extends Record<string, unknown>>(sql: string, args?: readonly unknown[]) {
     const result = await query<T>(sql, args);
     if (sql.includes("domain_outbox")) sharedGrant.authorityRevision = "replacement";
     if (sql.includes("public.event_timer")) sharedTimer.dueAt = sharedTimer.expiresAt;
