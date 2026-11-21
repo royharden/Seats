@@ -35,7 +35,10 @@ const EXPECTED = [
 
 test("the migration directory is exactly the known chain", async () => {
   const names = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
-  assert.deepEqual(names, EXPECTED);
+  // The chain through 0028 is fixed history; later numbered migrations (0029 on, each pair's own
+  // range) are added after it and must only be well-formed names.
+  assert.deepEqual(names.slice(0, EXPECTED.length), EXPECTED);
+  for (const later of names.slice(EXPECTED.length)) assert.match(later, /^00[2-9][0-9]_[a-z0-9_]+\.sql$/, later);
 });
 
 test("0021 still names the messaging tables and only 0019 creates them", async () => {

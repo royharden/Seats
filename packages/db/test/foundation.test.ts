@@ -32,12 +32,13 @@ import {
   passwords,
   readFixture,
   seedWards,
+  ALL_MIGRATION_VERSIONS,
 } from "./support.ts";
 
 const clock = fixedClock("2026-10-11T15:00:00.000Z");
 const ORIGIN = "http://127.0.0.1:3200";
 const PRIOR_IDENTITY_MIGRATIONS = ["0001_foundation", "0002_identity_worker", "0003_tenant_rls_authorize", "0004_people"];
-const ALL_MIGRATIONS = [...PRIOR_IDENTITY_MIGRATIONS, "0005_identity_forced_rls", "0006_matching_calendar_core", "0007_confirmed_demand_core", "0008_supply_matching_core"];
+const ALL_MIGRATIONS = [...ALL_MIGRATION_VERSIONS];
 const IDENTITY_TABLES = ["identity_account", "identity_session", "identity_user", "identity_verification"];
 let db: ScratchDatabase;
 let fixture: Fixture;
@@ -105,7 +106,7 @@ test("a fresh database takes every migration and the pg-boss install", async () 
   const versions = await ownerQuery<{ version: string }>(db.ownerUrl, "SELECT version FROM schema_migrations ORDER BY version");
   assert.deepEqual(versions.map((row) => row.version), applied);
   assert.equal(typeof queueInstall.schemaVersion, "number");
-  assert.deepEqual(queueInstall.queues, ["foundation.marker"]);
+  assert.deepEqual(queueInstall.queues, ["foundation.marker", "messaging.dispatch"]);
   const owner = await ownerQuery<{ owner: string }>(db.ownerUrl, "SELECT pg_get_userbyid(nspowner) AS owner FROM pg_namespace WHERE nspname = 'pgboss'");
   assert.equal(owner[0]?.owner, "seats_worker");
   assert.deepEqual(await migrate(db.ownerUrl, migrationsDir, await passwords()), []);
