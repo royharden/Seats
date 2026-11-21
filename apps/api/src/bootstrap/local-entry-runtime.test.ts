@@ -27,6 +27,9 @@ test("strict explicit nonsecret policy refuses missing, unknown, invalid and liv
  for(const key of Object.keys(source)){const bad={...source};delete (bad as Record<string,unknown>)[key];assert.throws(()=>parseLocalEntryPolicy(JSON.stringify(bad)));}
  for(const bad of [{...source,secret:"private"},{...source,timeoutMs:0},{...source,maxAckBytes:Infinity},{...source,mode:"production"},{...source,syntheticPhones:["+12025550200"]},{...source,sinkURL:"https://remote.invalid/messages"},{...source,budgets:{}}])assert.throws(()=>parseLocalEntryPolicy(JSON.stringify(bad)),/^Error: Local account entry configuration unavailable\.$/);
  assert.throws(()=>parseLocalEntryPolicy("private invalid JSON"),/^Error: Local account entry configuration unavailable\.$/);
+ // The Compose stack's own sink service is the one non-loopback host a local policy may name.
+ assert.equal(parseLocalEntryPolicy(JSON.stringify({...source,sinkURL:"http://sink:3202/messages"})).sinkURL,"http://sink:3202/messages");
+ for(const sinkURL of ["http://sink.example.org/messages","http://localhost:3202/messages","http://api:3202/messages"])assert.throws(()=>parseLocalEntryPolicy(JSON.stringify({...source,sinkURL})));
 });
 test("rate key is 32-byte domain-separated HMAC of actual provided authSecret",()=>{
  const key=deriveEntryRateSecret(fixtureSecret);assert.equal(key.byteLength,32);
