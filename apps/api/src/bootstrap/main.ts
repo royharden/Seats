@@ -6,7 +6,7 @@ import pg from "pg";
 import { createLocalEntryRuntime } from "./local-entry-runtime.ts";
 import { parseLocalFirstSundayFacts } from "./publication-startup-source.ts";
 import { invalidateEventRevision } from "../../../../packages/domain/calendar/src/event-revision-invalidation.ts";
-import { assertLocalPublicationProbeTarget, createLocalPublicationRuntime, parseLocalPublicationSourceSelection } from "./publication-runtime.ts";
+import { assertLocalPublicationProbeTarget, createLocalComposePublicationRuntime, createLocalPublicationRuntime, parseLocalPublicationSourceSelection } from "./publication-runtime.ts";
 
 import { buildApp } from "./routes.ts";
 import { apiLogger } from "./server.ts";
@@ -39,7 +39,22 @@ const publication = await (async () => {
   const firstSundayJSON = process.env.LOCAL_PUBLICATION_FIRST_SUNDAY_JSON;
   if (selectionJSON === undefined) {
     if (firstSundayJSON !== undefined) throw new Error("Local publication facts require a source selection.");
-    return undefined;
+    // RD-3 local compose profile: no pre-baked target, ward, occurrence or coverage. An empty value
+    // is unset (compose passes it through). Production refuses it outright; in local/test a failed
+    // attestation leaves the source-backed routes unmounted, exactly as when the profile is absent.
+    const profile = process.env.LOCAL_PUBLICATION_PROFILE;
+    if (profile === undefined || profile === "") return undefined;
+    if (config.environment === "production" || profile !== "local-compose") throw new Error("Local publication source unavailable.");
+    const composeOwnerURL = process.env.LOCAL_PUBLICATION_OWNER_DATABASE_URL;
+    if (!composeOwnerURL) throw new Error("Explicit local publication owner probe required.");
+    const composeOwnerPool = new pg.Pool({ connectionString: composeOwnerURL, max: 1 });
+    try {
+      return await createLocalComposePublicationRuntime({ pool, ownerPool: composeOwnerPool, environment: config.environment,
+        databaseURL: config.databaseUrl, ownerDatabaseURL: composeOwnerURL });
+    } catch {
+      process.stdout.write(`${JSON.stringify({ service: "api", local_publication_profile: "local-compose", mounted: false })}\n`);
+      return undefined;
+    } finally { await composeOwnerPool.end().catch(() => undefined); }
   }
   if (config.environment === "production") throw new Error("Local publication source unavailable.");
   const ownerDatabaseURL = process.env.LOCAL_PUBLICATION_OWNER_DATABASE_URL;

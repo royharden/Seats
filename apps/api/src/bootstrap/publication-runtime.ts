@@ -7,6 +7,7 @@ import type { Pool } from "pg";
 import {databaseTimestampMicros as micros} from "../../../../packages/shared/src/database-clock.ts";
 import type { Tx } from "@seats/db";
 import { allowsLocalSyntheticSource, attestLocalSyntheticRuntime,
+  attestLocalComposeRuntime, scopeLocalComposeRuntime, LOCAL_COMPOSE_MAX_VALIDITY_MS,
   localSyntheticOwnerLogin, type LocalSyntheticOwnerProfile, type LocalSyntheticTarget,
   type SyntheticSourceScope, type VerifiedLocalSyntheticRuntime } from "../../../../packages/db/src/local-synthetic-runtime.ts";
 import type { SupplyRouteDeps } from "../routes/supply/index.ts";
@@ -177,6 +178,66 @@ function ownSundayFacts(facts: SundayPublicationFacts, selection: Readonly<Local
 /** Separate closure scope: neither the owner pool nor either credential-bearing
  * URL is reachable from the mounted callbacks. */
 function createSourceMount(pool: Pool, selection: Readonly<LocalPublicationSourceSelection>, seal: VerifiedLocalSyntheticRuntime, sunday?: SundayPublicationSource): LocalPublicationMount {
+  const supplyForRequest = boundSupplyForRequest(selection, seal);
+  const mount = Object.freeze({}) as LocalPublicationMount;
+  mounts.set(mount, Object.freeze({ pool, supplyForRequest, ...(sunday ? { sunday } : {}) }));
+  return mount;
+}
+
+/** Fixed provisioned-source identity of a local compose stack. These refs select
+ * rows provisioned for the stack; they are data, never a permission. */
+export const LOCAL_COMPOSE_SOURCE = Object.freeze({ fixtureRef: "local-compose-stack-v1",
+  authorityRef: "local-compose-stack-authority-v1", sourceRevision: 1 });
+
+/** Local compose profile (SEATS_ENV local or test only): no pre-bound ward,
+ * occurrence or coverage. The cluster attestation happens once at start; each
+ * request derives its exact ward scope from the canonical actor and its
+ * occurrence from the canonical own-offer purpose, then runs the same bound
+ * supply checks as the pre-selected path. Publication writes are not mounted by
+ * this function. */
+export async function createLocalComposePublicationRuntime(input: {
+  pool: Pool;
+  ownerPool: Pick<Pool, "connect">;
+  environment: string;
+  databaseURL: string;
+  ownerDatabaseURL: string;
+  validForMs?: number;
+}): Promise<LocalPublicationMount> {
+  const { pool, ownerPool, environment, databaseURL, ownerDatabaseURL } = input;
+  const validForMs = input.validForMs ?? LOCAL_COMPOSE_MAX_VALIDITY_MS;
+  if (environment !== "local" && environment !== "test") throw unavailable();
+  const ownerConnect = ownerPool.connect.bind(ownerPool), applicationConnect = pool.connect.bind(pool);
+  const runtime = await (async () => {
+    const owner = await ownerConnect();
+    const ownerQuery = owner.query.bind(owner), ownerRelease = owner.release.bind(owner);
+    try {
+      const application = await applicationConnect();
+      const applicationQuery = application.query.bind(application), applicationRelease = application.release.bind(application);
+      try {
+        return await attestLocalComposeRuntime({ environment, databaseURL, ownerDatabaseURL, validForMs,
+          ownerProbe: { query: sql => ownerQuery(sql) }, applicationProbe: { query: sql => applicationQuery(sql) } });
+      } finally { applicationRelease(); }
+    } finally { ownerRelease(); }
+  })().catch(() => { throw unavailable(); });
+  const seals = new Map<string, VerifiedLocalSyntheticRuntime>();
+  const supplyForRequest: SupplyRouteDeps["supplyForRequest"] = async context => {
+    const tenantId = context.actor.tenantId, occurrenceId = context.purpose.occurrenceId;
+    if (!uuid(tenantId) || !uuid(occurrenceId)) throw unavailable();
+    const scope = Object.freeze({ tenantId, ...LOCAL_COMPOSE_SOURCE });
+    let seal = seals.get(tenantId);
+    if (!seal) {
+      try { seal = scopeLocalComposeRuntime(runtime, scope); } catch { throw unavailable(); }
+      seals.set(tenantId, seal);
+    }
+    return boundSupplyForRequest({ scope, occurrenceId }, seal)(context);
+  };
+  const mount = Object.freeze({}) as LocalPublicationMount;
+  mounts.set(mount, Object.freeze({ pool, supplyForRequest }));
+  return mount;
+}
+
+function boundSupplyForRequest(selection: Readonly<Pick<LocalPublicationSourceSelection, "scope" | "occurrenceId">>,
+  seal: VerifiedLocalSyntheticRuntime): SupplyRouteDeps["supplyForRequest"] {
   const source = createRequestBoundSupplyFactory(createCanonicalStoredSourceOptions(selection.scope));
   const qualifies = async (tx: Tx) => allowsLocalSyntheticSource(seal,
     { query: async sql => ({ rows: await tx.query(sql) }) }, selection.scope);
@@ -210,9 +271,7 @@ function createSourceMount(pool: Pool, selection: Readonly<LocalPublicationSourc
       },
     };
   };
-  const mount = Object.freeze({}) as LocalPublicationMount;
-  mounts.set(mount, Object.freeze({ pool, supplyForRequest, ...(sunday ? { sunday } : {}) }));
-  return mount;
+  return supplyForRequest;
 }
 
 /** Check module provenance and actual pool before registering any routes. A
