@@ -155,3 +155,67 @@ export async function observeLocalSyntheticSource(context:unknown,tx:RuntimeIden
 export async function allowsLocalSyntheticSource(context:unknown,tx:RuntimeIdentityQuery,scope:SyntheticSourceScope):Promise<boolean>{
  return (await observeLocalSyntheticSource(context,tx,scope))!==null;
 }
+
+/** Local compose stack profile (RD-3, t678u item 4). Active only for SEATS_ENV
+ * local or test; production and every other value refuse. Unlike the scratch
+ * profile above it accepts the compose service endpoint (postgres:5432) as well
+ * as a published loopback port, the stack's own database name and POSTGRES_USER
+ * owner, and it READS the database OID and cluster identifier from the live
+ * owner probe instead of requiring them in configuration. It still requires a
+ * real superuser owner login, the non-superuser/non-bypass seats_app login on
+ * the same database/server, and a validity window on the database clock. */
+declare const localComposeBrand: unique symbol;
+export interface LocalComposeRuntime { readonly [localComposeBrand]: true }
+const composeIssued=new WeakMap<object,Omit<Sealed,"scope">>();
+const composeName=/^seats_[a-z0-9_]{1,56}$/;
+const serviceLogins=new Set(["seats_app","seats_worker","seats_publication_worker","seats_authorizer","seats_entry_rate_authorizer"]);
+export const LOCAL_COMPOSE_MAX_VALIDITY_MS=7*24*60*60*1000;
+function composeEndpoint(raw:string):{host:string;port:string;database:string;login:string} {
+ const url=new URL(raw);
+ const loopback=["127.0.0.1","[::1]"].includes(url.hostname) && /^\d+$/.test(url.port) && Number(url.port)>=20000 && Number(url.port)<=29999;
+ const service=url.hostname==="postgres" && url.port==="5432";
+ if(!["postgres:","postgresql:"].includes(url.protocol) || (!loopback && !service) || url.search || url.hash)throw unavailable();
+ return {host:url.hostname,port:url.port,database:decodeURIComponent(url.pathname.slice(1)),login:decodeURIComponent(url.username)};
+}
+export async function attestLocalComposeRuntime(input:{
+ environment: string;
+ databaseURL: string;
+ ownerDatabaseURL: string;
+ validForMs: number;
+ ownerProbe: RuntimeIdentityQuery;
+ applicationProbe: RuntimeIdentityQuery;
+}):Promise<LocalComposeRuntime>{
+ try{
+  const {environment,databaseURL,ownerDatabaseURL,validForMs,ownerProbe,applicationProbe}=input;
+  const ownerQuery=ownerProbe.query,applicationQuery=applicationProbe.query;
+  if(environment!=="local" && environment!=="test")throw unavailable();
+  if(!Number.isSafeInteger(validForMs) || validForMs<1 || validForMs>LOCAL_COMPOSE_MAX_VALIDITY_MS)throw unavailable();
+  const app=composeEndpoint(databaseURL),own=composeEndpoint(ownerDatabaseURL);
+  if(app.host!==own.host || app.port!==own.port || app.database!==own.database || !composeName.test(app.database)
+   || app.login!=="seats_app" || !composeName.test(own.login) || serviceLogins.has(own.login))throw unavailable();
+  const owner=(await ownerQuery.call(ownerProbe,ownerIdentitySQL)).rows;
+  if(owner.length!==1)throw unavailable();const o=owner[0]!;
+  if(o.database!==app.database || typeof o.oid!=="string" || !/^[1-9][0-9]*$/.test(o.oid)
+   || typeof o.system_identifier!=="string" || !/^[1-9][0-9]*$/.test(o.system_identifier)
+   || o.login!==own.login || o.effective!==own.login || o.superuser!==true
+   || typeof o.address!=="string" || !o.address || o.port!==5432)throw unavailable();
+  const validFrom=rowNow(o);
+  const sealed=Object.freeze({target:Object.freeze({database:app.database,databaseOid:o.oid,systemIdentifier:o.system_identifier,login:"seats_app" as const}),
+   validFrom,validUntil:validFrom+BigInt(validForMs)*1000n,serverAddress:o.address});
+  const rows=(await applicationQuery.call(applicationProbe,identitySQL)).rows;
+  if(rows.length!==1 || !applicationIdentity(rows[0]!,{...sealed,scope:{tenantId:"",fixtureRef:"",authorityRef:"",sourceRevision:0}}))throw unavailable();
+  const context=Object.freeze({}) as LocalComposeRuntime;composeIssued.set(context,sealed);return context;
+ }catch{throw unavailable();}
+}
+/** Mint the per-ward source context the existing consumers already check. The
+ * compose attestation is cluster-wide; each ward gets its own exact scope, so a
+ * context for one ward never qualifies another ward's transaction scope. */
+export function scopeLocalComposeRuntime(runtime:unknown,scope:SyntheticSourceScope):VerifiedLocalSyntheticRuntime {
+ const sealed=runtime && typeof runtime==="object" ? composeIssued.get(runtime) : undefined;
+ const selected=Object.freeze({...scope});
+ if(!sealed || !uuid.test(selected.tenantId) || typeof selected.fixtureRef!=="string" || !selected.fixtureRef.trim()
+  || typeof selected.authorityRef!=="string" || !selected.authorityRef.trim()
+  || !Number.isSafeInteger(selected.sourceRevision) || selected.sourceRevision<1)throw unavailable();
+ const context=Object.freeze({}) as VerifiedLocalSyntheticRuntime;
+ issued.set(context,Object.freeze({...sealed,scope:selected}));return context;
+}

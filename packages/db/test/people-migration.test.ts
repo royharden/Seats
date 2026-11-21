@@ -13,7 +13,10 @@ import path from "node:path";
 import test, { after, before } from "node:test";
 import pg from "pg";
 import { GLOBAL_IDENTITY_TABLES, assertWritableTablesForceRls, migrate } from "../src/index.ts";
-import { type Fixture, type ScratchDatabase, createScratchDatabase, migrationsDir, ownerQuery, passwords, readFixture, seatsBts, seedWards } from "./support.ts";
+import { type Fixture, type ScratchDatabase, ALL_MIGRATION_VERSIONS, createScratchDatabase, migrationsDir, ownerQuery, passwords, readFixture, seatsBts, seedWards } from "./support.ts";
+
+// Everything after 0004_people, whatever the chain has grown to.
+const LATER_THAN_PEOPLE = ALL_MIGRATION_VERSIONS.filter((version) => version > "0004_people");
 
 const REVIEWED_BLOB = "ae0c6b4bd7484c18fb58a6250f621c77e199e631";
 const THROUGH_0003 = ["0001_foundation", "0002_identity_worker", "0003_tenant_rls_authorize"];
@@ -90,7 +93,7 @@ before(async () => {
   }
 
   // Keep the frozen 0004 reference SQL above; add only the later core migrations.
-  assert.deepEqual(await migrate(reviewed.ownerUrl, migrationsDir, await passwords(), ["0005_identity_forced_rls", "0006_matching_calendar_core", "0007_confirmed_demand_core", "0008_supply_matching_core"]), ["0005_identity_forced_rls", "0006_matching_calendar_core", "0007_confirmed_demand_core", "0008_supply_matching_core"]);
+  assert.deepEqual(await migrate(reviewed.ownerUrl, migrationsDir, await passwords(), LATER_THAN_PEOPLE), LATER_THAN_PEOPLE);
 
   upgradedDb = await createScratchDatabase("people_upgrade");
   assert.deepEqual(await migrate(upgradedDb.ownerUrl, migrationsDir, await passwords(), THROUGH_0003), THROUGH_0003);
@@ -139,7 +142,7 @@ test("migrations alone build the same schema as the reviewed SQL applied after 0
 
 test("an upgrade from 0003 applies 0004 through 0008 and retains every foundation row", async () => {
   // what_bug_this_catches: a migration that rewrites or drops foundation data on a kept volume.
-  assert.deepEqual(upgraded, ["0004_people", "0005_identity_forced_rls", "0006_matching_calendar_core", "0007_confirmed_demand_core", "0008_supply_matching_core"]);
+  assert.deepEqual(upgraded, ["0004_people", ...LATER_THAN_PEOPLE]);
   assert.deepEqual(await snapshotRows(upgradedDb.ownerUrl), beforeRows);
   assert.deepEqual(await catalog(upgradedDb.ownerUrl), await catalog(fresh.ownerUrl));
   assert.deepEqual(await migrate(upgradedDb.ownerUrl, migrationsDir, await passwords()), []);

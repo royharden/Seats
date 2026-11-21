@@ -5,7 +5,7 @@ import {DatabaseSync} from "node:sqlite";
 import type {PublicationTx} from "../../../../packages/domain/dispatch/src/publication-sql.ts";
 import {completeGuardianReview, readGuardianPosition} from "./guardian-relationship-producer.ts";
 
-const sql=readFileSync(new URL("../../../../packages/domain/dispatch/sql/proposed-first-sunday-guardian.sql",import.meta.url),"utf8");
+const sql=readFileSync(new URL("../../../../packages/db/migrations/0053_first_sunday_guardian.sql",import.meta.url),"utf8");
 const s={tenantId:"ward",occurrenceId:"sun",coverageId:"coverage",riderId:"a",driverId:"b",
   bindingId:"guardian",graphRevision:"7",reviewRef:"review"};
 function body(start:string) {
