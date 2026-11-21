@@ -242,7 +242,14 @@ export async function createLocalComposePublicationRuntime(input: {
     const occurrenceId = context.purpose.occurrenceId;
     const { scope, seal } = wardSource(context.actor.tenantId);
     if (!uuid(occurrenceId)) throw unavailable();
-    return boundSupplyForRequest({ scope, occurrenceId }, seal)(context);
+    const ports = await boundSupplyForRequest({ scope, occurrenceId }, seal)(context);
+    // Local compose only: a UI-made offer has no provisioned timing source, so store the synthetic
+    // rows for this driver's own vehicle (migration 0055) just before the unchanged timing read.
+    const { provisionLocalComposeOfferFacts } = await import("../dispatch/local-compose-offer-facts.ts");
+    return { ...ports, async timing(tx, input) {
+      await provisionLocalComposeOfferFacts(tx, input, LOCAL_COMPOSE_SOURCE);
+      return ports.timing(tx, input);
+    } };
   };
   // Publication writes: the route has already admitted this actor for this ward and occurrence.
   // One short read-only application transaction selects the stored facts; the publication
