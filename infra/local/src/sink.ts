@@ -69,7 +69,9 @@ export function createSink(label: string): http.Server {
 
 if (process.argv[1]?.endsWith("sink.ts")) {
   const label = process.env.SINK_LABEL ?? "unlabelled";
-  createSink(label).listen(3202, "0.0.0.0", () => {
-    process.stdout.write(`${JSON.stringify({ service: "sink", label, port: 3202, delivery: "mock" })}\n`);
+  // Containers keep 3202 on all interfaces; a process started on the host names its claimed loopback port.
+  const port = Number(process.env.SINK_LISTEN_PORT ?? "3202"), host = process.env.SINK_LISTEN_HOST ?? "0.0.0.0";
+  createSink(label).listen(port, host, () => {
+    process.stdout.write(`${JSON.stringify({ service: "sink", label, port, delivery: "mock" })}\n`);
   });
 }

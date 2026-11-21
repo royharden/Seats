@@ -61,7 +61,9 @@ export function createWebServer(apiUpstream: URL, dist = DIST): http.Server {
 
 if (process.argv[1]?.endsWith("web-serve.ts")) {
   const upstream = new URL(process.env.API_UPSTREAM ?? "http://api:3201");
-  createWebServer(upstream).listen(3200, "0.0.0.0", () => {
-    process.stdout.write(`${JSON.stringify({ service: "web", port: 3200, api: upstream.origin })}\n`);
+  // Containers keep 3200 on all interfaces; a process started on the host names its claimed loopback port.
+  const port = Number(process.env.WEB_LISTEN_PORT ?? "3200"), host = process.env.WEB_LISTEN_HOST ?? "0.0.0.0";
+  createWebServer(upstream).listen(port, host, () => {
+    process.stdout.write(`${JSON.stringify({ service: "web", port, api: upstream.origin })}\n`);
   });
 }

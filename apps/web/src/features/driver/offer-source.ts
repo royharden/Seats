@@ -1,4 +1,4 @@
-import { resourceConflict } from "../../../../../packages/matching/src/solve.ts";
+import { resourceConflict } from "../../../../../packages/matching/src/resource-conflict.ts";
 import type { Direction, DriverOffer } from "../../../../../packages/matching/src/types.ts";
 
 /** T6 consumer contract v2. Foundation supplies lifecycle/CSRF; D48 reconciles
