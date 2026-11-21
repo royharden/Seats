@@ -1,5 +1,5 @@
--- RD-3 (Pair 3, range 0050-0059): promoted verbatim from packages/domain/dispatch/sql/proposed-first-sunday-graph.sql on 21 Nov 2026.
--- Fixture graph epoch, pair witness and dispatch_current_fixture_pair. Creates spouse_pair/person_block: RD-2 (0040+) must not create them too.
+-- RD-3 (Pair 3, range 0050-0059): promoted from packages/domain/dispatch/sql/proposed-first-sunday-graph.sql on 21 Nov 2026.
+-- Fixture graph epoch, pair witness and dispatch_current_fixture_pair. Creates spouse_pair/person_block: RD-2 (0040+) must not create them too. RD-3 added ward scoping for people_profile/guardian_link guards (marked "RD-3 scoping").
 -- NOT YET APPLIED TO ANY DATABASE: promoted source-side only, no PostgreSQL run.
 -- Unnumbered companion to proposed-first-sunday-coverage.sql. Restricted synthetic target only.
 -- Where the canonical spouse/block relations already exist, bind their recorded rows and
@@ -46,10 +46,21 @@ CREATE TABLE public.dispatch_fixture_pair_witness (
 -- goes through the statement trigger, before the executor locks target tuples.
 -- Fail fast if an earlier operation in this transaction already holds rows.
 -- On 55P03 roll back the WHOLE transaction before retrying in canonical order.
+-- RD-3 scoping (not in the proposed draft): people_profile and guardian_link are written by
+-- every ward's ordinary sign-up and by the local ward seed. The fixture guards on those two
+-- canonical tables apply only to a ward enrolled in dispatch_fixture_graph_epoch; any other
+-- ward's writes are untouched. A boolean only; it reveals no fixture row.
+CREATE FUNCTION public.dispatch_fixture_ward_enrolled(ward uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+  SELECT ward IS NOT NULL AND EXISTS (SELECT 1 FROM public.dispatch_fixture_graph_epoch e WHERE e.tenant_id=ward)
+$$;
 CREATE FUNCTION public.dispatch_fixture_before_graph_dml() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
 DECLARE ward uuid := nullif(current_setting('seats.tenant_id',true),'')::uuid;
 BEGIN
+  IF TG_TABLE_NAME IN ('people_profile','guardian_link') AND NOT public.dispatch_fixture_ward_enrolled(ward) THEN
+    RETURN NULL; -- RD-3 scoping: the row trigger still guards every row of an enrolled ward.
+  END IF;
   IF ward IS NULL THEN RAISE EXCEPTION 'fixture writer ward required'; END IF;
   IF NOT pg_try_advisory_xact_lock(hashtextextended('seats-current-authority-v1',0)) THEN
     RAISE EXCEPTION 'fixture authority busy' USING ERRCODE='55P03';
@@ -75,6 +86,12 @@ DECLARE ward uuid;
 BEGIN
   IF TG_OP = 'TRUNCATE' THEN RAISE EXCEPTION 'fixture graph truncation unavailable'; END IF;
   IF TG_OP = 'DELETE' THEN ward := OLD.tenant_id; ELSE ward := NEW.tenant_id; END IF;
+  -- RD-3 scoping: an ordinary ward (neither side enrolled) is not a fixture graph.
+  IF TG_TABLE_NAME IN ('people_profile','guardian_link') AND NOT public.dispatch_fixture_ward_enrolled(ward)
+    AND NOT (TG_OP = 'UPDATE' AND public.dispatch_fixture_ward_enrolled(OLD.tenant_id)) THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
   IF ward::text IS DISTINCT FROM current_setting('seats.tenant_id',true) THEN RAISE EXCEPTION 'foreign fixture ward'; END IF;
   IF TG_OP = 'UPDATE' AND NEW.tenant_id <> OLD.tenant_id THEN RAISE EXCEPTION 'ward change unavailable'; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('seats:fixture-graph:' || ward::text,0));

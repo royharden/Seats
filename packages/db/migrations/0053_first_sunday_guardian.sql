@@ -1,5 +1,5 @@
--- RD-3 (Pair 3, range 0050-0059): promoted verbatim from packages/domain/dispatch/sql/proposed-first-sunday-guardian.sql on 21 Nov 2026.
--- Guardian enrollment/snapshot guard (r10). Requires 0052; meant to land with it, the runner applies them back to back.
+-- RD-3 (Pair 3, range 0050-0059): promoted from packages/domain/dispatch/sql/proposed-first-sunday-guardian.sql on 21 Nov 2026.
+-- Guardian enrollment/snapshot guard (r10). Requires 0052; meant to land with it, the runner applies them back to back. RD-3 added ward scoping for people_profile/guardian_link guards (marked "RD-3 scoping").
 -- NOT YET APPLIED TO ANY DATABASE: promoted source-side only, no PostgreSQL run.
 -- Unnumbered, fresh unprovisioned fixture only. Apply atomically with the r10
 -- guard change. No enrollment, grants, records, startup or roles are installed.
@@ -36,6 +36,10 @@ CREATE FUNCTION public.dispatch_emit_guardian_position(ward uuid, a uuid, b uuid
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public SET row_security=off AS $$
 DECLARE binding uuid; next_position bigint; event uuid:=gen_random_uuid();
 BEGIN
+  -- RD-3 scoping (not in the proposed draft): a ward with no active guardian producer has no
+  -- fixture pair depending on guardian_link, so its ordinary writes are not constrained here.
+  IF op<>'enroll' AND NOT EXISTS (SELECT FROM public.dispatch_pair_producer p
+      WHERE p.domain='guardian' AND p.revoked_at IS NULL AND p.tenant_id=ward) THEN RETURN; END IF;
   IF ward::text IS DISTINCT FROM current_setting('seats.tenant_id',true) OR current_setting('transaction_isolation')<>'read committed'
     THEN RAISE EXCEPTION 'guardian writer scope unavailable'; END IF;
   SELECT p.binding_id INTO binding FROM public.dispatch_pair_producer p
