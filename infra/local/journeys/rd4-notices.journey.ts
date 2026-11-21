@@ -83,8 +83,8 @@ async function stop(child: ChildProcess | undefined): Promise<void> {
 
 /** A committed publication, as the publication writer (packages/domain/dispatch/src/publication-sql.ts)
  * leaves it: one Sunday, one plan at revision 1, one outbound route, three riders on it, and four
- * messaging.dispatch outbox rows with their notices: driver, rider, a rider who stopped texts and a
- * rider whose membership has ended. Fictional people, 202-555-01xx numbers. */
+ * messaging.dispatch outbox rows with their notices: the driver and each rider. Everyone is a
+ * consenting member here; the test changes two of them afterwards. Fictional people, 202-555-01xx numbers. */
 async function seedPublication(db: pg.Client, publicBaseUrl: string): Promise<Seed> {
   const id = randomUUID;
   const ward = id(), otherWard = id(), occurrence = id(), plan = id(), proposal = id(), route = id(), command = id();
@@ -108,7 +108,7 @@ async function seedPublication(db: pg.Client, publicBaseUrl: string): Promise<Se
     }
     const members: [string, { id: string; name: string; phone: string }, string[], string][] = [
       ...Object.entries(people).map(([role, person]) =>
-        [ward, person, role === "ended" ? [] : role === "leader" ? ["member", "super-leader"] : ["member"], role === "stopped" ? "stopped" : "given"] as [string, typeof person, string[], string]),
+        [ward, person, role === "leader" ? ["member", "super-leader"] : ["member"], "given"] as [string, typeof person, string[], string]),
       [otherWard, stranger, ["member"], "given"],
     ];
     for (const [tenant, person, capabilities, consent] of members) {
@@ -202,8 +202,19 @@ test("RD-4: one mock notice each for rider and driver; none for stopped, ended o
     await until("sink listening", () => sinkLog.some(line => line.includes('"service":"sink"')), 20_000, sinkLog);
     assert.deepEqual(await sinkMessages(sinkPort), []);
 
-    // The stop and the ended membership are committed here, before any worker exists.
+    // At publication all four recipients are consenting members. Then, after the publication
+    // and its outbox rows are committed and before any worker exists, one rider stops texts
+    // (the statement the STOP ingress runs, messaging/src/ingress-repository.ts) and one
+    // rider loses the member capability.
     const seed = await seedPublication(db, publicBaseUrl);
+    const stoppedRow = await db.query(`UPDATE text_consent SET state='stopped',route='stop',recorded_at=clock_timestamp(),recorded_by=$2::uuid
+      WHERE tenant_id=$1::uuid AND person_id=$2::uuid AND phone=$3 AND state='given'`, [seed.tenantId, seed.stopped.personId, seed.stopped.phone]);
+    assert.equal(stoppedRow.rowCount, 1);
+    // The membership row cannot be deleted: dispatch_publication_notice references it (23503).
+    // Ended therefore means the row no longer carries the member capability.
+    const endedRow = await db.query(`UPDATE membership SET capabilities=array_remove(capabilities,'member'),revision=revision+1
+      WHERE tenant_id=$1::uuid AND person_id=$2::uuid AND 'member'=ANY(capabilities)`, [seed.tenantId, seed.ended.personId]);
+    assert.equal(endedRow.rowCount, 1);
     await startWorker();
 
     // 1. The worker relays the four outbox rows and delivers two.
