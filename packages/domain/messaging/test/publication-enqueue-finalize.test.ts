@@ -40,7 +40,7 @@ test("reservation selection binds every private identity and rejects single-fiel
     holder_id:"p_holder",source_fingerprint:"lease.source_fingerprint"};
   assert.deepEqual(Object.fromEntries(pairs),expected);
   const reservation = Object.fromEntries(pairs.map(([key])=>[key,key+"-value"]));
-  const inputs = Object.fromEntries(pairs.map(([key,parameter])=>[parameter,reservation[key]]));
+  const inputs = Object.fromEntries(pairs.map(([key,parameter])=>[parameter,reservation[key]!]));
   const matches = (actual:Record<string,string>) => pairs.every(([key,parameter])=>reservation[key]===actual[parameter]);
   assert.ok(matches(inputs));
   for (const [,parameter] of pairs) assert.equal(matches({...inputs,[parameter]:"foreign"}),false,parameter);

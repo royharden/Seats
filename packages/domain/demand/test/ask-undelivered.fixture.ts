@@ -78,7 +78,7 @@ export class AskUndeliveredTx {
         assert.deepEqual(params, [ids.tenant, candidate, ids.occurrence, ids.person, ids.now]);
         owner.insertCandidates.push(candidate as string);
         if (owner.mode === "insert") {
-          assert.deepEqual(owner.items, []);
+          assert.deepEqual(owner.items, [] as Item[]);
           const item = { tenantId: ids.tenant, itemId: candidate as string, occurrenceId: ids.occurrence, personId: ids.person, reason: "ask_undelivered", createdAt: ids.now };
           owner.items.push(item); rows = [{ item_id: item.itemId }]; writes = true;
         } else {
