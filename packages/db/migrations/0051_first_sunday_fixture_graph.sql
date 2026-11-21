@@ -58,15 +58,16 @@ CREATE FUNCTION public.dispatch_fixture_before_graph_dml() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
 DECLARE ward uuid := nullif(current_setting('seats.tenant_id',true),'')::uuid;
 BEGIN
-  IF TG_TABLE_NAME IN ('people_profile','guardian_link') AND NOT public.dispatch_fixture_ward_enrolled(ward) THEN
-    RETURN NULL; -- RD-3 scoping: the row trigger still guards every row of an enrolled ward.
-  END IF;
-  IF ward IS NULL THEN RAISE EXCEPTION 'fixture writer ward required'; END IF;
-  IF NOT pg_try_advisory_xact_lock(hashtextextended('seats-current-authority-v1',0)) THEN
-    RAISE EXCEPTION 'fixture authority busy' USING ERRCODE='55P03';
-  END IF;
-  IF NOT pg_try_advisory_xact_lock(hashtextextended('seats:fixture-graph:' || ward::text,0)) THEN
-    RAISE EXCEPTION 'fixture graph busy' USING ERRCODE='55P03';
+  -- RD-3 scoping: skipped only for the two canonical tables in a ward that is not enrolled.
+  -- The row trigger still guards every row of an enrolled ward.
+  IF NOT (TG_TABLE_NAME IN ('people_profile','guardian_link') AND NOT public.dispatch_fixture_ward_enrolled(ward)) THEN
+    IF ward IS NULL THEN RAISE EXCEPTION 'fixture writer ward required'; END IF;
+    IF NOT pg_try_advisory_xact_lock(hashtextextended('seats-current-authority-v1',0)) THEN
+      RAISE EXCEPTION 'fixture authority busy' USING ERRCODE='55P03';
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(hashtextextended('seats:fixture-graph:' || ward::text,0)) THEN
+      RAISE EXCEPTION 'fixture graph busy' USING ERRCODE='55P03';
+    END IF;
   END IF;
   RETURN NULL;
 END $$;
