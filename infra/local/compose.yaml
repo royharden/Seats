@@ -79,6 +79,9 @@ services:
       AUTH_SECRET: ${AUTH_SECRET:-${COMPOSE_PROJECT_NAME}-local-fixture-auth-secret-not-for-production}
       PUBLIC_BASE_URL: http://127.0.0.1:${WEB_PORT}
       SINK_URL: http://sink:3202
+      # Every browser of a journey reaches the API from the web container, one origin. Local and test
+      # only; production ignores it and keeps five join requests an hour per origin.
+      LOCAL_JOIN_LIMIT_PER_ORIGIN: "60"
       # Local account entry: one-time codes go to this stack's sink as mock messages, only for the
       # fictional numbers +1 202 555 0100 to 0199. main.ts refuses to start without this policy and
       # refuses it outright when SEATS_ENV is production. No credentials; shape is parsed in

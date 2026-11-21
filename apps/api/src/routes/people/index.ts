@@ -43,6 +43,20 @@ import { asMember, asPublic, body, scoped, invalidId, isUuid, observedOrigin, te
 
 const PRIVATE = NOT_AVAILABLE;
 
+/**
+ * Per-origin join limit from configuration. A local or test stack runs every browser from one
+ * address (127.0.0.1, or the web container), so the default of five join requests an hour per origin
+ * refuses the sixth sign-up of a journey. Those two environments may raise it with
+ * LOCAL_JOIN_LIMIT_PER_ORIGIN (a whole number from 1 to 1000). Production ignores the variable and
+ * always uses the domain default; so does a missing or malformed value.
+ */
+export function joinLimitsFromEnvironment(env: Readonly<Record<string, string | undefined>> = process.env): { perOrigin?: number } {
+  if (env.SEATS_ENV !== "local" && env.SEATS_ENV !== "test") return {};
+  const raw = env.LOCAL_JOIN_LIMIT_PER_ORIGIN;
+  if (raw === undefined || !/^[1-9][0-9]{0,3}$/.test(raw) || Number(raw) > 1000) return {};
+  return { perOrigin: Number(raw) };
+}
+
 export type OwnProfile = { personId: string; givenName: string } | { personId: string; state: "profile-needed" };
 
 export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): void {
@@ -50,6 +64,7 @@ export function registerPeopleRoutes(app: FastifyInstance, deps: RouteDeps): voi
 }
 
 function routes(app: FastifyInstance, deps: RouteDeps): void {
+  const joinLimits = joinLimitsFromEnvironment();
   // BL-004 G2: whose pages these are is decided by the session on each request, never by the device.
   app.get("/v1/me", (request, reply) =>
     asMember<OwnProfile>(deps, request, reply, async (tx, actor) => {
@@ -190,7 +205,7 @@ function routes(app: FastifyInstance, deps: RouteDeps): void {
         birthDate: text(input.birthDate),
         phone: text(input.phone),
         origin: observedOrigin(request),
-      });
+      }, joinLimits);
     }),
   );
 
