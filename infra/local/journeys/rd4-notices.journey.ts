@@ -22,35 +22,24 @@
 //   3. replaying every outbox row, and killing and restarting the worker, adds no message;
 //   4. nobody else (a member outside the ride, a member of another ward) received anything.
 import assert from "node:assert/strict";
-import type { ChildProcess } from "node:child_process";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { PGBOSS_SCHEMA } from "../../../packages/db/src/queues.ts";
-import { WITNESS_KEY, host, loadPgBoss, seedPublication, sinkMessages, skip, stack, stackEnv, stop, to, until, zoneWhereQuiet, type SinkEntry } from "./rd4-stack.ts";
+import { loadPgBoss, seedPublication, sinkMessages, skip, stackEnv, stackProcesses, to, until, zoneWhereQuiet, type SinkEntry } from "./rd4-stack.ts";
 test("RD-4: one mock notice each for rider and driver; none for stopped, ended or outsiders; replay and restart add none", { skip, timeout: 180_000 }, async () => {
   const env = await stackEnv();
-  const database = `127.0.0.1:${env.POSTGRES_PORT}/${env.POSTGRES_DB}`;
-  const workerUrl = `postgres://seats_worker:${env.WORKER_PASSWORD ?? "seats_worker_local_fixture"}@${database}`;
-  const publicBaseUrl = `http://127.0.0.1:${env.WEB_PORT}`, sinkPort = env.SINK_PORT!;
-  const db = new pg.Client({ connectionString: `postgres://${env.POSTGRES_USER}:${env.POSTGRES_PASSWORD}@${database}` });
-  const sinkLog: string[] = [], workerLog: string[] = [];
-  let sink: ChildProcess | undefined, worker: ChildProcess | undefined;
-  const startWorker = async () => {
-    const from = workerLog.length;
-    worker = host("apps/worker/src/main.ts", { SEATS_ENV: "local", WORKER_DATABASE_URL: workerUrl, PUBLIC_BASE_URL: publicBaseUrl,
-      SINK_URL: `http://127.0.0.1:${sinkPort}`, LOCAL_PUBLICATION_WITNESS_KEY: WITNESS_KEY }, workerLog);
-    await until("worker started with messaging.dispatch subscribed",
-      () => workerLog.slice(from).some(line => line.includes('"event":"started"') && line.includes("messaging.dispatch")), 30_000, workerLog);
-  };
+  const procs = stackProcesses(env);
+  const { publicBaseUrl, sinkPort, workerUrl, workerLog } = procs, startWorker = procs.startWorker;
+  const db = new pg.Client({ connectionString: `postgres://${env.POSTGRES_USER}:${env.POSTGRES_PASSWORD}@127.0.0.1:${env.POSTGRES_PORT}/${env.POSTGRES_DB}` });
   await db.connect();
   try {
     const marker = await db.query("SELECT 1 FROM pg_roles WHERE rolname='seats_local_mock_delivery'");
     assert.equal(marker.rowCount, 1, "database was not migrated with SEATS_ENV=local/test: mock delivery is not admitted");
     assert.equal((await db.query("SELECT count(*)::int AS n FROM domain_outbox")).rows[0].n, 0, "run on a fresh database");
 
-    sink = host("infra/local/src/sink.ts", { SINK_LABEL: stack!, SINK_LISTEN_HOST: "127.0.0.1", SINK_LISTEN_PORT: sinkPort }, sinkLog);
-    await until("sink listening", () => sinkLog.some(line => line.includes('"service":"sink"')), 20_000, sinkLog);
+    await procs.killWorker(); // nothing may consume before the seed and its changes are committed
+    await procs.startSink();
     assert.deepEqual(await sinkMessages(sinkPort), []);
 
     // At publication all four recipients are consenting members. Then, after the publication
@@ -127,13 +116,12 @@ test("RD-4: one mock notice each for rider and driver; none for stopped, ended o
     await expectTwo("after replay");
 
     // 3b. Kill the worker (no graceful stop), start it again, and replay once more.
-    await stop(worker);
+    await procs.killWorker();
     await startWorker();
     await replay();
     await expectTwo("after worker restart and replay");
   } finally {
     await db.end();
-    await stop(worker);
-    await stop(sink);
+    await procs.stopAll();
   }
 });

@@ -3,13 +3,14 @@
 // The seed is written by the database owner with session_replication_role=replica, so foreign
 // keys and triggers are skipped on the seeded rows (allowed until RD-3 is merged).
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import pg from "pg";
 import { isQuiet } from "../../../packages/sms/src/quiet.ts";
 
@@ -54,7 +55,9 @@ export async function sinkMessages(port: string): Promise<SinkEntry[]> {
 export const to = (entries: SinkEntry[], phone: string) => entries.filter(entry => entry.message.to === phone);
 
 export function host(script: string, env: Record<string, string>, lines: string[]): ChildProcess {
-  const child = spawn(process.execPath, ["--import", "tsx", script], { cwd: root, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  const child = spawn(process.execPath, ["--import", "tsx", script], { cwd: root,
+    // The @seats/* aliases come from this tsconfig. Name it, so a caller's own TSX_TSCONFIG_PATH or directory cannot change it.
+    env: { ...process.env, TSX_TSCONFIG_PATH: path.join(root, "tsconfig.json"), ...env }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   for (const stream of [child.stdout!, child.stderr!]) stream.on("data", (chunk: Buffer) => { lines.push(...chunk.toString("utf8").split(/\r?\n/).filter(Boolean)); });
   return child;
 }
@@ -70,11 +73,65 @@ export async function stop(child: ChildProcess | undefined): Promise<void> {
   await gone;
 }
 
+/** The stack's sink and worker for a journey. Default: HOST PROCESSES started and stopped here
+ * (the real sink.ts and the real worker entry, on the stack's claimed loopback ports).
+ * With RD4_COMPOSE=1: the sink and worker CONTAINERS of a stack already brought up with
+ * `stack.ts up <stack>`; the worker container is killed and started with docker compose, and
+ * the worker reaches the sink through its loopback relay. Nothing is torn down at the end. */
+export function stackProcesses(env: Record<string, string>) {
+  const compose = process.env.RD4_COMPOSE === "1";
+  const sinkPort = env.SINK_PORT!, publicBaseUrl = `http://127.0.0.1:${env.WEB_PORT}`;
+  const workerUrl = `postgres://seats_worker:${env.WORKER_PASSWORD ?? "seats_worker_local_fixture"}@127.0.0.1:${env.POSTGRES_PORT}/${env.POSTGRES_DB}`;
+  const sinkLog: string[] = [], workerLog: string[] = [];
+  const started = (line: string) => line.includes('"event":"started"') && line.includes("messaging.dispatch");
+  const run = promisify(execFile);
+  const docker = (...args: string[]) => run("docker", ["compose", "-p", stack!, "--env-file", path.join(here, "..", "environments", `${stack}.env`),
+    "-f", path.join(here, "..", "compose.yaml"), ...args], { env: { ...process.env, SEATS_OWNER_ROOT: path.join(here, "..") }, windowsHide: true });
+  let sink: ChildProcess | undefined, worker: ChildProcess | undefined;
+  return { compose, sinkPort, publicBaseUrl, workerUrl, workerLog,
+    async startSink(): Promise<void> {
+      if (compose) {
+        await until("compose sink answering", async () => { try { await sinkMessages(sinkPort); return true; } catch { return false; } }, 20_000);
+        return;
+      }
+      sink = host("infra/local/src/sink.ts", { SINK_LABEL: stack!, SINK_LISTEN_HOST: "127.0.0.1", SINK_LISTEN_PORT: sinkPort }, sinkLog);
+      await until("sink listening", () => sinkLog.some(line => line.includes('"service":"sink"')), 20_000, sinkLog);
+    },
+    async startWorker(): Promise<void> {
+      if (compose) {
+        const since = new Date(Date.now() - 1000).toISOString();
+        await docker("start", "worker");
+        await until("worker container started with messaging.dispatch subscribed", async () => {
+          const logs = await run("docker", ["logs", "--since", since, `${stack}-worker-1`], { windowsHide: true });
+          const lines = `${logs.stdout}\n${logs.stderr}`.split(/\r?\n/).filter(Boolean);
+          workerLog.splice(0, workerLog.length, ...lines);
+          return lines.some(started);
+        }, 90_000, workerLog);
+        return;
+      }
+      const from = workerLog.length;
+      worker = host("apps/worker/src/main.ts", { SEATS_ENV: "local", WORKER_DATABASE_URL: workerUrl, PUBLIC_BASE_URL: publicBaseUrl,
+        SINK_URL: `http://127.0.0.1:${sinkPort}`, LOCAL_PUBLICATION_WITNESS_KEY: WITNESS_KEY }, workerLog);
+      await until("worker started with messaging.dispatch subscribed", () => workerLog.slice(from).some(started), 30_000, workerLog);
+    },
+    /** No graceful stop in either mode. */
+    async killWorker(): Promise<void> {
+      if (compose) { await docker("kill", "worker").catch(() => undefined); return; }
+      await stop(worker);
+    },
+    async stopAll(): Promise<void> {
+      if (compose) return;
+      await stop(worker);
+      await stop(sink);
+    },
+  };
+}
 /** A committed publication, as the publication writer (packages/domain/dispatch/src/publication-sql.ts)
  * leaves it: one Sunday, one plan at revision 1, one outbound route, three riders on it, and four
  * messaging.dispatch outbox rows with their notices: the driver and each rider. Everyone is a
  * consenting member here; the test changes two of them afterwards. Fictional people, 202-555-01xx numbers. */
-export async function seedPublication(db: pg.Client, publicBaseUrl: string, timezone: string): Promise<Seed> {
+export async function seedPublication(db: pg.Client, publicBaseUrl: string, timezone: string,
+  locales: Partial<Record<"driver" | "rider" | "stopped" | "ended", "en" | "es" | "pt-BR">> = {}): Promise<Seed> {
   const id = randomUUID;
   const ward = id(), otherWard = id(), occurrence = id(), plan = id(), proposal = id(), route = id(), command = id();
   const people = {
@@ -131,18 +188,20 @@ export async function seedPublication(db: pg.Client, publicBaseUrl: string, time
     const notice = async (recipient: { id: string }, audience: "driver" | "requester", about: typeof riders, params: Record<string, string>) => {
       const outbox = id(), template = audience === "driver" ? "driver-assignment.v1" : "rider-assignment.v1";
       const logicalKey = `${occurrence}/1/${recipient.id}/assignment/1`;
+      const role = Object.entries(people).find(([, person]) => person.id === recipient.id)?.[0] as keyof typeof locales | undefined;
+      const locale = (role && locales[role]) ?? "en";
       const subjects = about.map(r => r.person.id), assignments = about.map(r => r.assignment);
       const payload = { tenantId: ward, occurrenceId: occurrence, recipientAudience: audience, aboutPersonIds: subjects, displayedSubjectIds: subjects,
         assignmentIds: assignments, occurrenceRevision: "1", planRevision: "1", recipientPersonId: recipient.id, recipientKind: "member",
-        contactRevision: "1", template, templateVersion: "1", params, logicalKey, purpose: "assignment", expiresAt: null, locale: "en",
+        contactRevision: "1", template, templateVersion: "1", params, logicalKey, purpose: "assignment", expiresAt: null, locale,
         consentRevision: "1", recipientAuthorityRevision: "1", planId: plan, outboxId: outbox, eventType: "dispatch.publication_notice",
         messagingPurpose: "messaging.dispatch", permittedPersonIds: [recipient.id] };
       await q(`INSERT INTO domain_outbox(tenant_id,outbox_id,command_id,intent,payload,created_at)
         VALUES($1,$2,$3,'messaging.dispatch',$4::jsonb,clock_timestamp())`, [ward, outbox, command, JSON.stringify(payload)]);
       await q(`INSERT INTO dispatch_publication_notice(tenant_id,occurrence_id,plan_id,outbox_id,logical_key,recipient_person_id,contact_revision,
           consent_revision,recipient_authority_revision,template,template_version,locale,purpose,params,expires_at,recipient_audience,occurrence_revision,change_class)
-        VALUES($1,$2,$3,$4,$5,$6,'1','1','1',$7,'1','en','assignment',$8::jsonb,NULL,$9,1,NULL)`,
-        [ward, occurrence, plan, outbox, logicalKey, recipient.id, template, JSON.stringify(params), audience]);
+        VALUES($1,$2,$3,$4,$5,$6,'1','1','1',$7,'1',$10,'assignment',$8::jsonb,NULL,$9,1,NULL)`,
+        [ward, occurrence, plan, outbox, logicalKey, recipient.id, template, JSON.stringify(params), audience, locale]);
       for (const person of subjects) await q("INSERT INTO dispatch_notice_subject(tenant_id,source_outbox_id,person_id) VALUES($1,$2,$3)", [ward, outbox, person]);
       for (const assignment of assignments) await q(`INSERT INTO dispatch_notice_assignment(tenant_id,source_outbox_id,assignment_id,route_id,plan_id,plan_revision)
         VALUES($1,$2,$3,$4,$5,1)`, [ward, outbox, assignment, route, plan]);

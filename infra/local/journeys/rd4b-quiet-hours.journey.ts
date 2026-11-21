@@ -14,12 +14,11 @@
 //   $env:SEATS_STACK='seats-omni21-dl4'
 //   node --import tsx --test infra/local/journeys/rd4b-quiet-hours.journey.ts
 import assert from "node:assert/strict";
-import type { ChildProcess } from "node:child_process";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { isQuiet, nextQuietOpening } from "../../../packages/sms/src/quiet.ts";
-import { WITNESS_KEY, host, seedPublication, sinkMessages, skip, stack, stackEnv, stop, to, until, type SinkEntry } from "./rd4-stack.ts";
+import { seedPublication, sinkMessages, skip, stackEnv, stackProcesses, to, until, type SinkEntry } from "./rd4-stack.ts";
 
 /** A UTC-offset zone whose local time is now 07:28 or 07:29, so quiet hours end in 30-90 s. */
 function zoneAboutToOpen(now: Date): string {
@@ -32,27 +31,17 @@ function zoneAboutToOpen(now: Date): string {
 
 test("RD-4b: notices due in quiet hours are held, released at the stored time across a worker restart, and cancelled by a STOP", { skip, timeout: 300_000 }, async () => {
   const env = await stackEnv();
-  const database = `127.0.0.1:${env.POSTGRES_PORT}/${env.POSTGRES_DB}`;
-  const workerUrl = `postgres://seats_worker:${env.WORKER_PASSWORD ?? "seats_worker_local_fixture"}@${database}`;
-  const publicBaseUrl = `http://127.0.0.1:${env.WEB_PORT}`, sinkPort = env.SINK_PORT!;
-  const db = new pg.Client({ connectionString: `postgres://${env.POSTGRES_USER}:${env.POSTGRES_PASSWORD}@${database}` });
-  const sinkLog: string[] = [], workerLog: string[] = [];
-  let sink: ChildProcess | undefined, worker: ChildProcess | undefined;
-  const startWorker = async () => {
-    const from = workerLog.length;
-    worker = host("apps/worker/src/main.ts", { SEATS_ENV: "local", WORKER_DATABASE_URL: workerUrl, PUBLIC_BASE_URL: publicBaseUrl,
-      SINK_URL: `http://127.0.0.1:${sinkPort}`, LOCAL_PUBLICATION_WITNESS_KEY: WITNESS_KEY }, workerLog);
-    await until("worker started with messaging.dispatch subscribed",
-      () => workerLog.slice(from).some(line => line.includes('"event":"started"') && line.includes("messaging.dispatch")), 30_000, workerLog);
-  };
+  const procs = stackProcesses(env);
+  const { publicBaseUrl, sinkPort, workerUrl, workerLog } = procs, startWorker = procs.startWorker;
+  const db = new pg.Client({ connectionString: `postgres://${env.POSTGRES_USER}:${env.POSTGRES_PASSWORD}@127.0.0.1:${env.POSTGRES_PORT}/${env.POSTGRES_DB}` });
   const intents = async () => (await db.query(`SELECT i.source_outbox_id::text AS source, i.state, i.due_at,
     (SELECT count(*)::int FROM delivery_attempt a WHERE a.tenant_id=i.tenant_id AND a.intent_id=i.intent_id) AS attempts FROM message_intent i`)).rows as
     { source: string; state: string; due_at: Date | null; attempts: number }[];
   await db.connect();
   try {
     assert.equal((await db.query("SELECT count(*)::int AS n FROM domain_outbox")).rows[0].n, 0, "run on a fresh database");
-    sink = host("infra/local/src/sink.ts", { SINK_LABEL: stack!, SINK_LISTEN_HOST: "127.0.0.1", SINK_LISTEN_PORT: sinkPort }, sinkLog);
-    await until("sink listening", () => sinkLog.some(line => line.includes('"service":"sink"')), 20_000, sinkLog);
+    await procs.killWorker(); // nothing may consume before the seed and its changes are committed
+    await procs.startSink();
 
     // A ward where it is night now. All four recipients are consenting members.
     const zone = zoneAboutToOpen(new Date());
@@ -74,7 +63,7 @@ test("RD-4b: notices due in quiet hours are held, released at the stored time ac
     assert.equal((await db.query("SELECT count(*)::int AS n FROM delivery_attempt")).rows[0].n, 0);
 
     // 2. During the hold: the worker is killed, and one rider stops texts (the STOP ingress statement).
-    await stop(worker);
+    await procs.killWorker();
     const stopped = await db.query(`UPDATE text_consent SET state='stopped',route='stop',recorded_at=clock_timestamp(),recorded_by=$2::uuid
       WHERE tenant_id=$1::uuid AND person_id=$2::uuid AND phone=$3 AND state='given'`, [seed.tenantId, seed.stopped.personId, seed.stopped.phone]);
     assert.equal(stopped.rowCount, 1);
@@ -125,7 +114,6 @@ test("RD-4b: notices due in quiet hours are held, released at the stored time ac
     for (const phone of seed.outsiderPhones) assert.equal(to(messages, phone).length, 0);
   } finally {
     await db.end();
-    await stop(worker);
-    await stop(sink);
+    await procs.stopAll();
   }
 });
