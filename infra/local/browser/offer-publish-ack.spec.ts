@@ -214,14 +214,14 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   await offer.getByLabel("I confirm this is the complete outbound ride-along list, including nobody if empty.").check();
   await offer.getByRole("button", { name: "Save offer" }).click();
   const saved = d.getByRole("region", { name: "Your saved offers" });
-  await expect(saved.getByText("Saved availability offer")).toBeVisible();
+  await expect(saved.getByRole("heading", { name: "Saved availability offer" })).toBeVisible();
   await expect(saved.getByText("Return: Not offered.")).toBeVisible();
 
   // After reload the offer is there.
   await reloadAndRecheck(d);
   expect(await chooseRideDate(d, today, nextSunday)).toBe(occurrenceId);
   await d.getByRole("button", { name: "Offer to drive" }).click();
-  await expect(saved.getByText("Saved availability offer")).toBeVisible();
+  await expect(saved.getByRole("heading", { name: "Saved availability offer" })).toBeVisible();
   await expect(saved.getByText("Outbound: You explicitly declared no ride-alongs.")).toBeVisible();
   await expect(saved.getByText("Return: Not offered.")).toBeVisible();
   expect(await rows(`SELECT l.leg FROM supply_offer o JOIN supply_offer_leg l ON l.tenant_id = o.tenant_id AND l.offer_id = o.offer_id
