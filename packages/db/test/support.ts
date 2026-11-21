@@ -1,6 +1,7 @@
 // Test databases live beside the stack's own database on the same assigned Postgres (seats-d01,
 // 127.0.0.1:5501), each created fresh and dropped afterwards. Tests never truncate or migrate the
 // stack's live database, and they refuse any Postgres port other than the one in the env file.
+import { readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,12 @@ import pg from "pg";
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const seatsBts = path.resolve(here, "..", "..", "..");
 export const migrationsDir = path.join(here, "..", "migrations");
+// Every migration version this checkout ships, in apply order. Tests that mean "the whole chain"
+// read it from the directory, so adding a migration does not make them stale.
+export const ALL_MIGRATION_VERSIONS: readonly string[] = readdirSync(migrationsDir)
+  .filter((name) => name.endsWith(".sql"))
+  .map((name) => name.replace(/\.sql$/, ""))
+  .sort();
 // SEATS_STACK is an env-file stem in this checkout (default seats-d01) or a path to an env file.
 const stackSetting = process.env.SEATS_STACK ?? "seats-d01";
 const envPath = /[\\/]|\.env$/.test(stackSetting)

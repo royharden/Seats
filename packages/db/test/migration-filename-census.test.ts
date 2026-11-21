@@ -115,7 +115,10 @@ function createdTables(sql: string): { name: string; tenant: boolean }[] {
 
 test("sorted migration basenames are the known chain and five numbers are absent", async () => {
   const names = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
-  assert.deepEqual(names, EXPECTED);
+  // The chain through 0028 is fixed history; later numbered migrations (0029 on, each pair's own
+  // range) are added after it and must only be well-formed names.
+  assert.deepEqual(names.slice(0, EXPECTED.length), EXPECTED);
+  for (const later of names.slice(EXPECTED.length)) assert.match(later, /^00[2-9][0-9]_[a-z0-9_]+\.sql$/, later);
   for (const missing of ["0020_", "0022_", "0024_", "0025_", "0026_"]) {
     assert.equal(names.some((name) => name.startsWith(missing)), false, missing);
   }
