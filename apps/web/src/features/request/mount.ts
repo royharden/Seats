@@ -1,6 +1,7 @@
 import { createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import type { StoredRequestView } from "../../../../../packages/domain/demand/src/stored-request-status.ts";
 import { currentSession, onSessionChange, sessionGeneration } from "../../shell/session.ts";
 import { RequestEntry, type RequestEntryProps } from "./request-entry.tsx";
 import { createRequestEntrySource } from "./request-entry-source.ts";
@@ -30,25 +31,72 @@ export function mountRequesterRide(element: HTMLElement, options: {
   const source = createRequestEntrySource({ currentWard: ward, currentSessionGeneration: generation,
     lifecycleSignal: abort.signal, csrf: options.csrf, fetcher });
   const status = createRequestStatusSource({ currentWard: ward, currentSessionGeneration: generation, lifecycleSignal: abort.signal, fetcher });
+  // One cancel command per intent: the same command id is resent until a server answer resolves it,
+  // so an unanswered attempt can never become a second, different cancellation.
+  let cancelIntent: { requestId: string; version: number; commandId: string } | null = null;
+  let cancelBusy = false, cancelMessage = "", last: RequesterRideState = { kind: "entry" };
+  async function cancelRequest(view: StoredRequestView) {
+    const asked = ward(), askedGeneration = generation();
+    if (cancelBusy || !asked || !askedGeneration || abort.signal.aborted) return;
+    const current = () => !disposed && !abort.signal.aborted && ward() === asked && generation() === askedGeneration;
+    if (!cancelIntent || cancelIntent.requestId !== view.requestId || cancelIntent.version !== view.version) {
+      cancelIntent = { requestId: view.requestId, version: view.version, commandId: crypto.randomUUID() };
+    }
+    const intent = cancelIntent;
+    cancelBusy = true; cancelMessage = "Cancelling your request…"; render(last);
+    let outcome: "cancelled" | "refused" | "assigned" | "changed" | "uncertain" = "uncertain";
+    try {
+      const csrf = await options.csrf(abort.signal);
+      if (!current()) return;
+      if (!csrf) { cancelIntent = null; outcome = "refused"; }
+      else {
+        const response = await fetcher(`/v1/demand/requests/${encodeURIComponent(intent.requestId)}/cancel`, { method: "POST",
+          credentials: "same-origin", cache: "no-store", redirect: "error", signal: abort.signal,
+          headers: { "content-type": "application/json", "x-seats-ward": asked, "x-seats-csrf": csrf },
+          body: JSON.stringify({ command_id: intent.commandId, tenant_context: asked, expected_version: intent.version, payload: { request_id: intent.requestId } }) });
+        const body: unknown = await response.json().catch(() => null);
+        if (!current()) return;
+        const family = body && typeof body === "object" ? (body as { family?: unknown }).family : null;
+        const reason = body && typeof body === "object" ? (body as { reason?: unknown }).reason : null;
+        if (response.ok && (family === "committed" || family === "already_applied")) outcome = "cancelled";
+        else if (response.status >= 500 || response.ok) outcome = "uncertain";
+        else outcome = reason === "leg_already_assigned" ? "assigned" : family === "version_conflict" ? "changed" : "refused";
+        if (outcome !== "uncertain") cancelIntent = null;
+      }
+    } catch { outcome = "uncertain"; }
+    finally {
+      cancelBusy = false;
+      if (current()) {
+        cancelMessage = outcome === "cancelled" ? "Your ride request is cancelled."
+          : outcome === "assigned" ? "A ride is already assigned. Ask your leaders to change it."
+          : outcome === "changed" ? "This request changed. Check it again before cancelling."
+          : outcome === "refused" ? "Your request could not be cancelled. Check it again."
+          : "We could not confirm the cancellation. Try again; the same cancellation is resent.";
+        if (outcome === "uncertain") render(last); else void controller.refresh();
+      }
+    }
+  }
   function render(state: RequesterRideState) {
     if (disposed) return;
+    last = state;
     const content = state.kind === "entry" ? h(RequestEntry, { occurrence: options.occurrence, riderId: options.riderId, source,
       onCommitted: id => { void controller.open(id); } })
-      : h(RequestStatus, { state, onRefresh: state.kind === "denied" ? options.onReauthorize : () => { void controller.refresh(); }, onLeaderHelp: options.onLeaderHelp });
+      : h(RequestStatus, { state, onRefresh: state.kind === "denied" ? options.onReauthorize : () => { void controller.refresh(); }, onLeaderHelp: options.onLeaderHelp,
+        cancel: { busy: cancelBusy, message: cancelMessage, cancel: view => { void cancelRequest(view); } } });
     // Clear old private markup synchronously on refresh/denial/logout, including
     // a BFCache page transition; no later read can restore the old generation.
     if (state.kind !== "ready" && state.kind !== "entry") flushSync(() => root.render(content));
     else root.render(content);
   }
   const controller = createRequesterRideController(status, render);
-  const clear = () => { abort.abort(); controller.clear(); };
+  const clear = () => { abort.abort(); cancelIntent = null; cancelMessage = ""; controller.clear(); };
   const unsubscribe = onSessionChange(clear);
   const view = element.ownerDocument.defaultView;
   view?.addEventListener("pagehide", clear);
   const restore = (event: PageTransitionEvent) => { if (event.persisted) clear(); };
   view?.addEventListener("pageshow", restore);
   if (!ward()) clear(); else if (options.requestId) void controller.open(options.requestId); else render({ kind: "entry" });
-  return { clear, hasUncertainIntent: () => source.hasUncertainIntent(), refresh: () => controller.refresh(), dispose() {
+  return { clear, hasUncertainIntent: () => source.hasUncertainIntent() || cancelBusy || cancelIntent !== null, refresh: () => controller.refresh(), dispose() {
     disposed = true; abort.abort(); controller.dispose(); unsubscribe();
     view?.removeEventListener("pagehide", clear); view?.removeEventListener("pageshow", restore); root.unmount();
   } };

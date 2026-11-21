@@ -305,6 +305,7 @@ export type AnswerRefusal =
   | { family: "forbidden" }
   | { family: "missing_fact"; fact: "member_facts" }
   | { family: "known_policy_denial"; reason: "rider_already_on_request"; personIds: string[] }
+  | { family: "known_policy_denial"; reason: "leg_already_assigned" }
   | { family: "cutoff_closed"; reason: "occurrence_cancelled" | "no_meeting" };
 
 /** The Sunday will not happen: a typed refusal the rider may see (BL-026 A2), not a neutral forbidden. */
@@ -723,6 +724,80 @@ export async function editRequestLegs(
     requestId: request.requestId,
     committedVersion,
     legs: recomputed.legs,
+    readback: false,
+  };
+  await storeReceipt(tx, authorized, envelope.command_id, frame.digest, kind, result, committedVersion, createdAt);
+  return result;
+}
+
+const cancelRequestPayload = z.object({ request_id: z.string().uuid() }).strict();
+
+/**
+ * The requester cancels the whole request before a plan has assigned it (BL-021 A2/A3: withdraw).
+ * Every still-required leg becomes cancelled with reason class "withdrawn" and its rider claims are
+ * released, so the riders may be named on another request. A request with an assigned leg is not
+ * cancelled here: after publication a change goes through the late path, which tells the driver.
+ * Cancelling an already cancelled request commits nothing new and advances no version.
+ */
+export async function cancelRideRequest(
+  tx: Tx,
+  authorized: AuthorizedContext,
+  envelope: CommandEnvelope,
+  clock: Clock,
+): Promise<AnswerResult> {
+  const kind = "cancel_request";
+  const payload = parse(cancelRequestPayload, envelope.payload);
+  const frame = await begin(tx, authorized, envelope, kind, clock);
+  if (frame.done) {
+    return frame.done;
+  }
+  const tenantId = authorized.tenantId;
+  if (envelope.tenant_context !== tenantId || !authorized.capabilities.includes(CAPABILITY.member)) {
+    return frame.refuse({ family: "forbidden" });
+  }
+  const scope = await lockRequestScope(tx, tenantId, payload.request_id);
+  if (!scope || scope.request.requestedBy !== authorized.actorId) {
+    return frame.refuse({ family: "forbidden" });
+  }
+  const { occurrence, request } = scope;
+  if (envelope.expected_version !== request.version) {
+    return frame.refuse({ family: "version_conflict", currentVersion: request.version });
+  }
+  if (request.legs.some((leg) => leg.state === "assigned")) {
+    return frame.refuse({ family: "known_policy_denial", reason: "leg_already_assigned" });
+  }
+  const open = request.legs.filter((leg) => leg.intent === "required" && leg.state !== "cancelled");
+  const createdAt = clock.now().toISOString();
+  let committedVersion = request.version;
+  if (open.length > 0) {
+    for (const leg of open) {
+      await tx.query(
+        `UPDATE request_leg SET state = 'cancelled', reason_class = 'withdrawn'
+         WHERE tenant_id = $1::uuid AND request_id = $2::uuid AND leg = $3`,
+        [tenantId, request.requestId, leg.leg],
+      );
+      await tx.query(
+        `UPDATE request_rider_leg SET active = false
+         WHERE tenant_id = $1::uuid AND request_id = $2::uuid AND leg = $3 AND active`,
+        [tenantId, request.requestId, leg.leg],
+      );
+    }
+    committedVersion = await advanceRequestVersion(tx, tenantId, request);
+    await advanceOccurrence(tx, tenantId, occurrence);
+    for (const leg of open) {
+      await appendOutbox(tx, tenantId, randomUUID(), envelope.command_id, "demand.leg_withdrawn", {
+        request_id: request.requestId,
+        occurrence_id: request.occurrenceId,
+        leg: leg.leg,
+      }, createdAt);
+    }
+  }
+  const result: AnswerResult = {
+    family: "committed",
+    commandId: envelope.command_id,
+    requestId: request.requestId,
+    committedVersion,
+    legs: (await reload(tx, tenantId, request)).legs,
     readback: false,
   };
   await storeReceipt(tx, authorized, envelope.command_id, frame.digest, kind, result, committedVersion, createdAt);
