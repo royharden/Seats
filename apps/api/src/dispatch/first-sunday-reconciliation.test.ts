@@ -5,7 +5,7 @@ import {test} from "node:test";
 import {readFirstSundayCoverage} from "./first-sunday-coverage.ts";
 import type {PublicationTx} from "../../../../packages/domain/dispatch/src/publication-sql.ts";
 
-const draft=readFileSync(new URL("../../../../packages/domain/dispatch/sql/proposed-first-sunday-reconciliation.sql",import.meta.url),"utf8");
+const draft=readFileSync(new URL("../../../../packages/db/migrations/0052_first_sunday_pair_reconciliation.sql",import.meta.url),"utf8");
 const predicate=draft.match(/CREATE VIEW public\.dispatch_completed_pair_witness WITH \(security_barrier=true\) AS\s+([\s\S]*?);/);
 assert.ok(predicate);
 function fixture() {
@@ -70,7 +70,7 @@ test("completion requires three current domains for one witness, scope and editi
 test("guardian acceptance invalidates both publication phases even when the accepted link set stays constant; rollback restores both",async()=>{
   const db=fixture();
   try {
-    const guardianDraft=readFileSync(new URL("../../../../packages/domain/dispatch/sql/proposed-first-sunday-guardian.sql",import.meta.url),"utf8");
+    const guardianDraft=readFileSync(new URL("../../../../packages/db/migrations/0053_first_sunday_guardian.sql",import.meta.url),"utf8");
     // Use the proposed r10 INSERT in an actual SQLite AFTER UPDATE trigger.
     // Bind the PL/pgSQL locals to the fixture row and its next stream position.
     const insert=guardianDraft.match(/INSERT INTO public\.dispatch_pair_mutation\([\s\S]*?;/)?.[0];
