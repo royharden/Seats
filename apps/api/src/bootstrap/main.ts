@@ -50,7 +50,7 @@ const publication = await (async () => {
     const composeOwnerPool = new pg.Pool({ connectionString: composeOwnerURL, max: 1 });
     try {
       return await createLocalComposePublicationRuntime({ pool, ownerPool: composeOwnerPool, environment: config.environment,
-        databaseURL: config.databaseUrl, ownerDatabaseURL: composeOwnerURL });
+        databaseURL: config.databaseUrl, ownerDatabaseURL: composeOwnerURL, publicBaseUrl: config.publicBaseUrl });
     } catch {
       process.stdout.write(`${JSON.stringify({ service: "api", local_publication_profile: "local-compose", mounted: false })}\n`);
       return undefined;

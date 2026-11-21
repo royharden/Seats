@@ -6,6 +6,7 @@ import type { Pool } from "pg";
 import { bindLocalPublicationRuntime, bindLocalPublicationWrites, createLocalComposePublicationRuntime,
   createLocalPublicationRuntime } from "./publication-runtime.ts";
 import type { AuthContext } from "../platform/session.ts";
+import { PublicationUnavailable } from "../../../../packages/domain/dispatch/src/sunday-publication.ts";
 
 const database = "seats_omni21_dl3";
 const databaseURL = `postgres://seats_app:fixture@postgres:5432/${database}`;
@@ -75,4 +76,18 @@ test("the pre-selected profile still refuses the compose endpoint and stack data
     occurrenceId: "10000000-0000-4000-8000-000000000002", validFrom: "1970-01-01T00:00:00.500Z", validUntil: "1970-01-01T00:00:02.000Z" });
   await assert.rejects(createLocalPublicationRuntime({ pool: f.pool, ownerPool: f.ownerPool, environment: "test", databaseURL, ownerDatabaseURL, selectionJSON }), /unavailable/);
   assert.deepEqual([f.state.ownerConnects, f.state.appConnects], [0, 0]);
+});
+
+test("with a public origin, publication writes mount unbound and an unresolved coverage is unavailable per request", async () => {
+  const f = pools();
+  const mount = await createLocalComposePublicationRuntime({ pool: f.pool, ownerPool: f.ownerPool, environment: "local", databaseURL, ownerDatabaseURL,
+    publicBaseUrl: "http://127.0.0.1:20940" });
+  const publicationForRequest = await bindLocalPublicationWrites(mount, f.pool, {} as AuthContext);
+  assert.equal(typeof publicationForRequest, "function");
+  const context = (tenantId: string) => ({ request: {}, key: { tenantId, occurrenceId: "10000000-0000-4000-8000-000000000002" },
+    actorId: "10000000-0000-4000-8000-000000000003", mode: "weekly_automatic", action: "publish" }) as unknown as Parameters<NonNullable<typeof publicationForRequest>>[0];
+  // The scripted database holds no coverage row for this ward and occurrence.
+  await assert.rejects(async () => publicationForRequest!(context("10000000-0000-4000-8000-000000000001")), PublicationUnavailable);
+  await assert.rejects(async () => publicationForRequest!(context("not-a-ward")), PublicationUnavailable);
+  await assert.rejects(bindLocalPublicationWrites(mount, pools().pool, {} as AuthContext), /unavailable/);
 });

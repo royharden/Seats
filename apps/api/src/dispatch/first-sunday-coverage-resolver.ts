@@ -23,8 +23,9 @@ export const CURRENT_FIRST_SUNDAY_COVERAGE_SQL = `/* dispatch:current-first-sund
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-export async function resolveFirstSundayCoverage(tx: PublicationTx, key: Readonly<{ tenantId: string; occurrenceId: string }>,
-  actorId: string, source: Readonly<SyntheticSourceScope>, revision: 0 | 1) {
+/** Selection only: the one current stored coverage record, or null. Callers must still validate it. */
+export async function selectCurrentFirstSundayCoverage(tx: PublicationTx, key: Readonly<{ tenantId: string; occurrenceId: string }>,
+  source: Readonly<SyntheticSourceScope>): Promise<Readonly<FirstSundayCoverage> | null> {
   const scope = Object.freeze({ tenantId: key.tenantId, occurrenceId: key.occurrenceId });
   const selected = Object.freeze({ ...source });
   if (selected.tenantId !== scope.tenantId || !uuid.test(scope.tenantId) || !uuid.test(scope.occurrenceId)) return null;
@@ -39,6 +40,14 @@ export async function resolveFirstSundayCoverage(tx: PublicationTx, key: Readonl
       .every(value => typeof value === "string" && uuid.test(value))
     || typeof coverage.inputVersion !== "string" || !/^[1-9]\d*$/.test(coverage.inputVersion)
     || Number(coverage.inputVersion) > 2_147_483_647 || coverage.riderId === coverage.driverId) return null;
-  const checked = await readFirstSundayCoverage(tx, { ...scope, inputVersion: coverage.inputVersion }, actorId, coverage, selected, revision);
+  return coverage;
+}
+
+export async function resolveFirstSundayCoverage(tx: PublicationTx, key: Readonly<{ tenantId: string; occurrenceId: string }>,
+  actorId: string, source: Readonly<SyntheticSourceScope>, revision: 0 | 1) {
+  const coverage = await selectCurrentFirstSundayCoverage(tx, key, source);
+  if (!coverage) return null;
+  const checked = await readFirstSundayCoverage(tx, { tenantId: key.tenantId, occurrenceId: key.occurrenceId, inputVersion: coverage.inputVersion },
+    actorId, coverage, Object.freeze({ ...source }), revision);
   return checked ? Object.freeze({ coverage, ...checked }) : null;
 }
