@@ -25,6 +25,8 @@ function harness(claim: Record<string, unknown>[], outcome: { kind: "accepted"; 
   let attempt: unknown;
   const pool = { commit() { calls.push("commit"); }, async query(sql: string, args: unknown[]) {
     if (sql.startsWith("SET TRANSACTION")) return [];
+    // 15:00 UTC is outside quiet hours (21:00-07:30) in the UTC ward.
+    if (sql.includes("seats_read_local_notice_schedule")) return [{ notice_timezone: "UTC", notice_class: "first_assignment", notice_state: "pending", database_now: new Date("2026-11-21T15:00:00Z") }];
     if (sql.includes("seats_claim_local_notice_dispatch")) { calls.push("claim"); attempt = args[1]; assert.equal(args[0], source.sourceOutboxId); return claim; }
     if (sql.includes("seats_witness_local_notice_dispatch")) {
       calls.push("witness"); assert.deepEqual(args, [source.sourceOutboxId, attempt, "fake-key", "ab".repeat(32)]); return [{ stored: true }];
