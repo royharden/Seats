@@ -9,6 +9,7 @@ import { mountDriverOffer } from "../features/driver/mount.ts";
 import { mountLeaderEvent } from "../features/events/mount.ts";
 import { LeaderPublicationBoard } from "../features/leader/publication-board.tsx";
 import { createLeaderPublicationClient } from "../features/leader/publication-client.ts";
+import { mountJoinRequests } from "../features/leader/join-requests-mount.ts";
 import { csrfToken, endSession } from "../shell/api.ts";
 import { currentSession, onSessionChange, sessionGeneration, signIn, signOut } from "../shell/session.ts";
 import { createNavigationCoordinator, type MountedFeature } from "./navigation.ts";
@@ -17,7 +18,7 @@ import { guardPublicationActivity } from "./publication-activity.ts";
 import { guardFactsActivity } from "./facts-activity.ts";
 import { communityQuestion, createAppClient, validRange, type AppOccurrence } from "./client.ts";
 
-type Activity = "household" | "requester" | "personal" | "driver" | "leader" | "events";
+type Activity = "household" | "requester" | "personal" | "driver" | "leader" | "events" | "joins";
 /** Actual composition: the community link names a question for the server.
  * No role, person, occurrence, vehicle or successful command is constructed. */
 export function mountSeats(element: HTMLElement, url = new URL(element.ownerDocument.defaultView!.location.href)) {
@@ -73,7 +74,9 @@ export function mountSeats(element: HTMLElement, url = new URL(element.ownerDocu
       const mutates = (init?.method ?? "GET").toUpperCase() !== "GET"; if (mutates) mutations++;
       try {
         const response = await fetch(input, { ...init, signal: abort.signal, credentials: "same-origin", cache: "no-store", redirect: "error" });
-        const audiencePermission = activity === "events" && !mutates && input.split("?")[0] === "/v1/calendar/events/audience-candidates";
+        const audiencePermission = (activity === "events" && !mutates && input.split("?")[0] === "/v1/calendar/events/audience-candidates")
+          // The join screen tells a non-leader so; its 403 is a leader-seat answer, not lost membership.
+          || (activity === "joins" && (input === "/v1/join-requests" || input === "/v1/join-code" || input.startsWith("/v1/join-requests/")));
         if (current() && profile && (response.status === 401 || (response.status === 403 && !audiencePermission))) accessLost();
         if (!current()) throw new DOMException("Expired screen", "AbortError");
         return response;
@@ -108,7 +111,7 @@ export function mountSeats(element: HTMLElement, url = new URL(element.ownerDocu
   }
   function memberNavigation() {
     navigation.replaceChildren();
-    for (const [activity, label] of [["household", "Your traveler facts"], ["requester", "Request or check a ride"], ["personal", "Your ride confirmations"], ["driver", "Offer to drive"], ["leader", "Leader coordination"], ["events", "Create a special event"]] as const)
+    for (const [activity, label] of [["household", "Your traveler facts"], ["requester", "Request or check a ride"], ["personal", "Your ride confirmations"], ["driver", "Offer to drive"], ["leader", "Leader coordination"], ["events", "Create a special event"], ["joins", "Join requests"]] as const)
       navigation.append(button(label, () => openActivity(activity)));
     navigation.append(button("Sign out", () => { void logout(); }));
   }
@@ -173,7 +176,7 @@ export function mountSeats(element: HTMLElement, url = new URL(element.ownerDocu
   }
   function openActivity(activity: Activity) {
     if (!wardId || !memberCurrent() || held()) return;
-    if (activity !== "household" && activity !== "personal" && activity !== "events" && !selected) { say("Choose a ride date first."); return; }
+    if (activity !== "household" && activity !== "personal" && activity !== "events" && activity !== "joins" && !selected) { say("Choose a ride date first."); return; }
     const person = profile!, occurrence = selected;
     if (activity === "leader" && occurrence!.status !== "scheduled") { say("This date is cancelled or has no meeting. A plan cannot be started here."); return; }
     navigate(epoch => {
@@ -232,6 +235,7 @@ export function mountSeats(element: HTMLElement, url = new URL(element.ownerDocu
         return scope.wrap({ clear: mounted.clear, dispose: mounted.dispose,
           hasUncertainIntent: () => checkingMembership || mounted.hasUncertainIntent() });
       }
+      if (activity === "joins") return scope.wrap(mountJoinRequests(feature, { wardId: wardId!, fetcher: scope.fetcher, csrf: csrfToken, signal: scope.abort.signal }));
       if (activity === "personal") return scope.wrap(mountPersonalConfirmations(feature, {
         csrf: csrfToken, onReauthorize: accessLost, onAuthorityLost: lost, fetcher: scope.fetcher,
       }));

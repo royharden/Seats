@@ -4,6 +4,7 @@ import { authorizeCurrentPurpose, recheckCurrentPurpose } from "@seats/auth";
 import type { RouteDeps } from "../../platform/session.ts";
 import { currentAuthorizedOccurrences } from "../people/readiness.ts";
 import { ordinaryDateRange, readOrdinaryOccurrences } from "../../../../../packages/domain/calendar/src/ordinary-picker.ts";
+import { ensureOrdinarySundays } from "../../../../../packages/domain/calendar/src/ordinary-materialize.ts";
 
 /** Foundation mounts once with canonical AuthContext. No one-off metadata,
  * public discovery, new audience grant, calendar mutation or listener. */
@@ -24,6 +25,8 @@ export function registerOrdinaryOccurrenceRoutes(app: FastifyInstance, deps: Rou
         const scope = { tenantId: ward.actor.tenantId, purpose: "calendar-read" as const };
         const current = await authorizeCurrentPurpose(tx, session, scope);
         if (!current.ok) return null;
+        // No scheduler makes Sundays yet (WP-06); the picker makes the upcoming ones exist.
+        await ensureOrdinarySundays(tx, current.actor.tenantId, from, to);
         const ids = await currentAuthorizedOccurrences(tx, current.actor, from, to);
         if (ids === null) return null;
         const occurrences = await readOrdinaryOccurrences(tx, current.actor, from, to, ids);
