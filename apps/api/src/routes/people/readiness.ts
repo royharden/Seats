@@ -73,10 +73,11 @@ export async function currentLeaderPurpose(tx:Tx,request:FastifyRequest,deps:Pic
     permissions:{reviewJoins:true,createEvent:true,publish:scope.occurrenceId!==null}};
 }
 
-/** D31 reader.current adapter. Current context only, explicit stored occurrence
- * audience: ward super-leader or actor's own persisted request/offer. A newly
- * enrolled member's additional event audience requires a stored explicit grant,
- * never a blanket all-ward member default. Empty permitted set remains honest.
+/** D31 reader.current adapter. Current context only. The ward's ordinary Sunday
+ * is for every current member of that ward (the same rule listCoordinatedEvents
+ * applies), so a first-time rider or driver can pick it. A one-off event keeps its
+ * explicit stored audience: ward super-leader, a stored grant, or the actor's own
+ * persisted request/offer; never a blanket all-ward default. Empty stays honest.
  */
 export async function currentAuthorizedOccurrences(tx:Tx,actor:AuthorizedContext,from:string,to:string):Promise<string[]|null>{
   const date=(s:string)=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+"T00:00:00Z"))
@@ -87,7 +88,7 @@ export async function currentAuthorizedOccurrences(tx:Tx,actor:AuthorizedContext
     WHERE o.tenant_id=$1::uuid AND o.local_date BETWEEN $3::date AND $4::date
       AND o.tenant_id=NULLIF(current_setting('seats.tenant_id',true),'')::uuid
       AND m.person_id=NULLIF(current_setting('seats.actor_id',true),'')::uuid AND 'member'=ANY(m.capabilities)
-      AND ('super-leader'=ANY(m.capabilities)
+      AND (o.kind='sunday' OR 'super-leader'=ANY(m.capabilities)
         OR EXISTS(SELECT 1 FROM occurrence_member_grant g WHERE g.tenant_id=o.tenant_id AND g.occurrence_id=o.occurrence_id
           AND g.person_id=m.person_id AND g.revoked_at IS NULL)
         OR EXISTS(SELECT 1 FROM ride_request r WHERE r.tenant_id=o.tenant_id AND r.occurrence_id=o.occurrence_id AND r.requested_by=m.person_id)
