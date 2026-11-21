@@ -23,10 +23,13 @@ interface RecordState {
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FICTIONAL = /^\+1[2-9][0-9]{2}55501[0-9]{2}$/;
+/** Where the mock sink may live: loopback, or the Compose service named `sink` on the stack's own
+ * private bridge network (infra/local/compose.yaml), which is how the API container reaches it. */
+export const LOCAL_SINK_HOSTS: readonly string[] = ["127.0.0.1", "[::1]", "sink"];
 function endpoint(value: string): string {
   try {
     const url = new URL(value);
-    if (!["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "[::1]"].includes(url.hostname)
+    if (!["http:", "https:"].includes(url.protocol) || !LOCAL_SINK_HOSTS.includes(url.hostname)
       || url.pathname !== "/messages" || url.username || url.password || url.search || url.hash) throw new Error();
     return url.href;
   } catch { throw new Error("Local mock sink configuration unavailable."); }

@@ -7,6 +7,10 @@ name: ${COMPOSE_PROJECT_NAME}
 
 x-owner: &owner
   seats.owner_root: ${SEATS_OWNER_ROOT:-unrecorded}
+  # agent-ports ledger labels (ports.py claim prints them); set per stack in the env file.
+  agentports.project: seats
+  agentports.instance: ${AGENTPORTS_INSTANCE:-unclaimed}
+  agentports.owner: ${AGENTPORTS_OWNER:-unclaimed}
 
 x-app: &app
   image: seats-local-${COMPOSE_PROJECT_NAME}:dev
@@ -74,6 +78,12 @@ services:
       AUTH_SECRET: ${AUTH_SECRET:-${COMPOSE_PROJECT_NAME}-local-fixture-auth-secret-not-for-production}
       PUBLIC_BASE_URL: http://127.0.0.1:${WEB_PORT}
       SINK_URL: http://sink:3202
+      # Local account entry: one-time codes go to this stack's sink as mock messages, only for the
+      # fictional numbers +1 202 555 0100 to 0199. main.ts refuses to start without this policy and
+      # refuses it outright when SEATS_ENV is production. No credentials; shape is parsed in
+      # apps/api/src/bootstrap/local-entry-runtime.ts.
+      LOCAL_ENTRY_POLICY_JSON: >-
+        {"mode":"local-mock","sinkURL":"http://sink:3202/messages","syntheticPhones":["+12025550100","+12025550101","+12025550102","+12025550103","+12025550104","+12025550105","+12025550106","+12025550107","+12025550108","+12025550109","+12025550110","+12025550111","+12025550112","+12025550113","+12025550114","+12025550115","+12025550116","+12025550117","+12025550118","+12025550119","+12025550120","+12025550121","+12025550122","+12025550123","+12025550124","+12025550125","+12025550126","+12025550127","+12025550128","+12025550129","+12025550130","+12025550131","+12025550132","+12025550133","+12025550134","+12025550135","+12025550136","+12025550137","+12025550138","+12025550139","+12025550140","+12025550141","+12025550142","+12025550143","+12025550144","+12025550145","+12025550146","+12025550147","+12025550148","+12025550149","+12025550150","+12025550151","+12025550152","+12025550153","+12025550154","+12025550155","+12025550156","+12025550157","+12025550158","+12025550159","+12025550160","+12025550161","+12025550162","+12025550163","+12025550164","+12025550165","+12025550166","+12025550167","+12025550168","+12025550169","+12025550170","+12025550171","+12025550172","+12025550173","+12025550174","+12025550175","+12025550176","+12025550177","+12025550178","+12025550179","+12025550180","+12025550181","+12025550182","+12025550183","+12025550184","+12025550185","+12025550186","+12025550187","+12025550188","+12025550189","+12025550190","+12025550191","+12025550192","+12025550193","+12025550194","+12025550195","+12025550196","+12025550197","+12025550198","+12025550199"],"capacity":200,"timeoutMs":3000,"maxAckBytes":1024,"expiresInMs":300000,"maxAttempts":5,"claimTtlMs":30000,"budgets":{"phone-start":{"contact":{"maximum":30,"windowMs":60000},"origin":{"maximum":120,"windowMs":60000},"principal":{"maximum":30,"windowMs":60000}},"phone-verify":{"contact":{"maximum":30,"windowMs":60000},"origin":{"maximum":120,"windowMs":60000},"principal":{"maximum":30,"windowMs":60000}},"email-start":{"contact":{"maximum":30,"windowMs":60000},"origin":{"maximum":120,"windowMs":60000},"principal":{"maximum":30,"windowMs":60000}},"email-verify":{"contact":{"maximum":30,"windowMs":60000},"origin":{"maximum":120,"windowMs":60000},"principal":{"maximum":30,"windowMs":60000}}}}
     ports:
       - "127.0.0.1:${API_PORT}:3201"
     depends_on:
@@ -121,6 +131,7 @@ networks:
   stack:
     name: ${COMPOSE_NETWORK_NAME}
     driver: bridge
+    labels: *owner
 
 volumes:
   pgdata:
