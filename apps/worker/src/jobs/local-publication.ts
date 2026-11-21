@@ -10,6 +10,8 @@ import { createLocalHttpProvider, type LocalHttpProvider, type LocalHttpProvider
 export interface LocalPublicationBinding {
   transport: Pick<LocalHttpProviderOptions, "timeoutMs" | "witnessKeyId" | "witnessKey">;
   holderId: string;
+  /** Loopback origin for the local provider when SINK_URL is another stack container. */
+  sinkUrl?: string;
   finalizePrepared(rpc: ReturnType<typeof createPublicationWorkerRpc>, lease: PublicationWorkerRpcLease,
     attemptId: string): Promise<PublicationEnqueueResult | null>;
   dispatchCommitted(source: PublicationWorkerSourceScope, provider: LocalHttpProvider): Promise<void>;
