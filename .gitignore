@@ -21,3 +21,5 @@ __pycache__/
 *.tsbuildinfo
 playwright-report/
 test-results/
+# Local test and browser run output.
+infra/local/receipts/
