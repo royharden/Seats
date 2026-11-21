@@ -41,7 +41,8 @@ export function mountJoinRequests(root: HTMLElement, options: JoinRequestsOption
       if (!current() || !token) return null;
       headers["x-seats-csrf"] = token; headers["content-type"] = "application/json";
     }
-    pending++;
+    // Only a change in flight holds the screen and other changes; a list read never blocks typing a code.
+    if (method !== "GET") pending++;
     try {
       const response = await options.fetcher(path, { method, headers, credentials: "same-origin", cache: "no-store", redirect: "error",
         ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -49,7 +50,7 @@ export function mountJoinRequests(root: HTMLElement, options: JoinRequestsOption
       try { parsed = await response.json(); } catch { parsed = null; }
       return current() ? { status: response.status, body: parsed } : null;
     } catch { return null; }
-    finally { pending--; }
+    finally { if (method !== "GET") pending--; }
   }
 
   function render(rows: readonly Waiting[]) {
@@ -86,7 +87,8 @@ export function mountJoinRequests(root: HTMLElement, options: JoinRequestsOption
   }
 
   async function decide(row: Waiting, approve: boolean) {
-    if (!current() || pending > 0) return;
+    if (!current()) return;
+    if (pending > 0) { say("Wait for the previous change to finish, then try again."); return; }
     for (const control of list.querySelectorAll("button")) control.disabled = true;
     const result = await send("POST", `/v1/join-requests/${encodeURIComponent(row.requestId)}/decision`, { approve });
     if (!current()) return;
@@ -96,7 +98,8 @@ export function mountJoinRequests(root: HTMLElement, options: JoinRequestsOption
 
   codeForm.addEventListener("submit", event => {
     event.preventDefault();
-    if (!current() || pending > 0 || !codeForm.reportValidity()) return;
+    if (!current() || !codeForm.reportValidity()) return;
+    if (pending > 0) { say("Wait for the previous change to finish, then try again."); return; }
     const code = codeInput.value; codeInput.value = "";
     void send("PUT", "/v1/join-code", { code }).then(result => {
       if (!current()) return;
@@ -106,7 +109,7 @@ export function mountJoinRequests(root: HTMLElement, options: JoinRequestsOption
         : "The join code could not be saved. Try again.");
     });
   });
-  refresh.addEventListener("click", () => { if (pending === 0) void load(); });
+  refresh.addEventListener("click", () => { void load(); });
   void load();
   return {
     hasUncertainIntent: () => pending > 0,
