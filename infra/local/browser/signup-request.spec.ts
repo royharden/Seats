@@ -58,7 +58,7 @@ async function phoneCode(page: Page, phone: string): Promise<void> {
   const before = (await sinkMessages(phone)).length;
   await page.getByLabel("Phone number", { exact: true }).fill(phone);
   await page.getByRole("button", { name: "Request phone code" }).click();
-  await expect(page.getByLabel("Phone code")).toBeVisible();
+  await expect(page.getByLabel("Phone code", { exact: true })).toBeVisible();
   let code = "";
   await expect.poll(async () => {
     const mine = await sinkMessages(phone);
@@ -70,7 +70,7 @@ async function phoneCode(page: Page, phone: string): Promise<void> {
     code = /(\d{6})\s*$/.exec(latest.message.body ?? "")?.[1] ?? "";
     return code;
   }, { message: `a mock one-time code for ${phone} reaches the sink`, timeout: 15_000 }).toMatch(/^\d{6}$/);
-  await page.getByLabel("Phone code").fill(code);
+  await page.getByLabel("Phone code", { exact: true }).fill(code);
   await page.getByRole("button", { name: "Verify phone code" }).click();
 }
 
@@ -121,10 +121,10 @@ function wardDates(timeZone: string): { today: string; nextSunday: string } {
 }
 
 async function chooseRideDate(page: Page, from: string, to: string): Promise<string> {
-  await page.getByLabel("From").fill(from);
-  await page.getByLabel("Through").fill(to);
+  await page.getByLabel("From", { exact: true }).fill(from);
+  await page.getByLabel("Through", { exact: true }).fill(to);
   await page.getByRole("button", { name: "Check ride dates" }).click();
-  const picker = page.getByLabel("Ride date");
+  const picker = page.getByRole("combobox", { name: "Ride date", exact: true });
   const option = picker.locator("option", { hasText: to });
   await expect(option).toHaveCount(1);
   const occurrenceId = (await option.getAttribute("value")) ?? "";
@@ -161,7 +161,7 @@ test("leader, driver and rider sign up, the leader approves, the rider requests 
   await leader.page.getByRole("button", { name: "Sign in to an existing account" }).click();
   await phoneCode(leader.page, ward.leaderPhone);
   await expect(leader.page.getByRole("button", { name: "Sign out" })).toBeVisible();
-  await leader.page.getByRole("button", { name: "Join requests" }).click();
+  await leader.page.getByRole("button", { name: "Join requests", exact: true }).click();
   await leader.page.getByLabel("New community join code").fill(joinCode);
   await leader.page.getByRole("button", { name: "Set join code" }).click();
   await expect(leader.page.getByText("Join code set.")).toBeVisible();
