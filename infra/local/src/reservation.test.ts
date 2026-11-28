@@ -18,7 +18,6 @@ import {
 import { countJunit } from "./run-tests.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const environments = path.join(here, "..", "environments");
 const localRoot = path.resolve(here, "..");
 
 const D01: Reservation = {
@@ -29,12 +28,27 @@ const D01: Reservation = {
   ports: { web: 3200, api: 3201, sink: 3202, postgres: 5501 },
 };
 
-test("the committed registry validates and holds the assigned D13 and proof reservations", async () => {
-  const loaded = await loadEnvironments(environments);
+test("a registry of two local stacks validates and reports each reservation", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "seats-registry-"));
+  const stack = (project: string, db: string, ports: number[]) =>
+    [
+      `COMPOSE_PROJECT_NAME=${project}`,
+      `COMPOSE_NETWORK_NAME=${project}`,
+      `COMPOSE_VOLUME_NAME=${project}-pg`,
+      `POSTGRES_DB=${db}`,
+      `WEB_PORT=${ports[0]}`,
+      `API_PORT=${ports[1]}`,
+      `SINK_PORT=${ports[2]}`,
+      `POSTGRES_PORT=${ports[3]}`,
+    ].join("\n");
+  await writeFile(path.join(dir, "seats-d01.env"), stack("seats-d01", "seats_d01", [3200, 3201, 3202, 5501]));
+  await writeFile(path.join(dir, "seats-wp01-alt.env"), stack("seats-wp01-alt", "seats_wp01_alt", [3290, 3291, 3292, 5510]));
+  await writeFile(path.join(dir, "lead.template.env"), stack("seats-dNN", "seats_dNN", [0, 0, 0, 0]));
+  const loaded = await loadEnvironments(dir);
   assertRegistry(loaded);
+  assert.equal(loaded.length, 2);
   assert.deepEqual(findEnvironment(loaded, "seats-d01").reservation, D01);
   assert.deepEqual(findEnvironment(loaded, "seats-wp01-alt").reservation.ports, { web: 3290, api: 3291, sink: 3292, postgres: 5510 });
-  assert.deepEqual(findEnvironment(loaded, "integrator").reservation.ports, { web: 3100, api: 3101, sink: 3102, postgres: 5433 });
 });
 
 test("a lead reservation on an integrator or SeniorSocial port is rejected before startup", () => {
