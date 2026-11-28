@@ -1,4 +1,4 @@
-// Shared catalog check for every lead's suite (INT2 request after three reviews found the gap):
+// Shared catalog check for every suite (added after three reviews found the gap):
 //  - every table the application role can write, and every table it can read that has a tenant_id
 //    column, must have row-level security enabled AND forced, with at least one policy that applies
 //    to that role and keys on the ward context (seats.tenant_id);

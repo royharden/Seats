@@ -1,18 +1,18 @@
 /**
- * API client (shared web shell, standing-orders addition 009).
+ * API client (shared web shell).
  *
  * - Authentication is the Better Auth session cookie (httpOnly, SameSite), sent by the browser
  *   with `credentials: "same-origin"`: the API is served from the page's own origin (contract 04;
  *   infra/local web-serve proxies /v1). No Authorization header and no session token in script,
- *   and no configurable API origin (ruling T2-008 item 3).
- * - CSRF (ruling T2-008 item 2, addition 013): every state change carries the browser's Origin
+ *   and no configurable API origin (design decision T2-008 item 3).
+ * - CSRF (design decision T2-008 item 2, addition 013): every state change carries the browser's Origin
  *   and the per-session `x-seats-csrf` token from `GET /v1/auth/csrf`, both checked by the server.
  * - Every request names the ward it asks about (the x-seats-ward header, addition 011, and the envelope's
  *   tenant_context on commands). The server answers through authorizeActor; the page's ward is
  *   never authority.
  * - Every request uses the fetch cache mode `no-store` and the API answers `Cache-Control:
  *   no-store`: nothing it returns is put in the HTTP cache. The client sets no Cache-Control
- *   request header of its own (ruling T2-008 item 3). Nothing is written to localStorage,
+ *   request header of its own (design decision T2-008 item 3). Nothing is written to localStorage,
  *   sessionStorage, IndexedDB, CacheStorage, a cookie or a service worker (contract 04).
  * - A 401 signs the person out (session.ts), which clears every in-memory view.
  * - A network failure is the "unavailable" state, never cached authorization (contract 04).
@@ -48,7 +48,7 @@ let fetchImpl: Fetch = (input, init) => fetch(input, init);
 export const WARD_HEADER = "x-seats-ward";
 let lastVersion = 0;
 
-/** The per-session CSRF token header on state changes (ruling T2-008 item 2, addition 013). */
+/** The per-session CSRF token header on state changes (design decision T2-008 item 2, addition 013). */
 export const CSRF_HEADER = "x-seats-csrf";
 let csrf: string | null = null;
 
@@ -62,10 +62,10 @@ export function configureApi(options: { fetch?: Fetch }): void {
 }
 
 /**
- * PLACEHOLDER(ruling-008 csrf): the token comes from D13's `GET /v1/auth/csrf` (a no-store JSON
+ * PLACEHOLDER(ruling-008 csrf): the token comes from the foundation's `GET /v1/auth/csrf` (a no-store JSON
  * body, never a cookie the page can read), once per session. Until that endpoint is integrated it
  * answers nothing, and a command goes without the header: the server's Origin check still runs,
- * and D13's verifier will refuse such a command once it is integrated (the server fails closed).
+ * and the foundation's verifier will refuse such a command once it is integrated (the server fails closed).
  */
 export async function csrfToken(signal?: AbortSignal): Promise<string | null> {
   if (signal?.aborted) return null;

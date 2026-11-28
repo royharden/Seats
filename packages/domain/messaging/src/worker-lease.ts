@@ -1,5 +1,5 @@
 /** Actual SQL job lease, not a capability-array or member-session fallback.
- * Issuance is worker-service-only and must originate from an authenticated canonical job in INT4
+ * Issuance is worker-service-only and must originate from an authenticated canonical job in the integration step
  * bootstrap. D29 separately uses this exact persisted scope for current-recipient authorization.
  */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";

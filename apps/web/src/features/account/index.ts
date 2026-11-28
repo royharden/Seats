@@ -1,7 +1,7 @@
 /**
  * Account and community-entry view models (BL-003 A1/A6, BL-006 G2, BL-009 A1). Pure functions over
  * data the API returns; no store, no network. The rendered React screens and their browser journeys
- * wait for D13's web runner (I-D14-answer-001 item 4); no web check is claimed from these.
+ * wait for the foundation's web runner; no web check is claimed from these.
  */
 
 export interface AccountScreen {

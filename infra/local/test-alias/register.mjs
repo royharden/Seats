@@ -1,4 +1,4 @@
-// No-install @seats/* alias loader for native Node test runs (T586U-001).
+// No-install @seats/* alias loader for native Node test runs.
 // Usage (from Seats-Bts/):
 //   node --import ./infra/local/test-alias/register.mjs --test <file>
 // Maps ONLY the exact @seats/* specifiers declared in tsconfig.base.json

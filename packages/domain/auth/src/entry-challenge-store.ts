@@ -1,4 +1,4 @@
-/** SQL repository/composition for INT4's enqueue/verify ports. NOT installed.
+/** SQL repository/composition for the integration step's enqueue/verify ports. NOT installed.
  * Only constructor-supplied trusted OTP/identity/session adapters may prove or
  * activate. Every transaction must commit before its Promise resolves; provider
  * calls run outside transactions. Public routes must use constant response shape.

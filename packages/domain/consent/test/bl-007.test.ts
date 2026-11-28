@@ -2,7 +2,7 @@
  * BL-007 v1 domain contract checks on real PostgreSQL as seats_app under RLS. Fixture: Brother Alvarez
  * (clerk) prepares Priya Anand's entry on Friday 2026-10-09; Priya opens it at 17:30; leader Ivo's seat
  * only edits assignments. Each person first signs in with the foundation's phone code (a verified-identity
- * fixture here; ruling decisions.T2-009). Fictional data.
+ * fixture here; design decision T2-009). Fictional data.
  */
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";

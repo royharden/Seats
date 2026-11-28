@@ -1,5 +1,5 @@
 /**
- * PLACEHOLDER household scope for WP-04 (standing-orders addition 002/005 item 3).
+ * PLACEHOLDER household scope for WP-04.
  * Answers only "may this requester name this rider on a request". It reads the
  * household_member_placeholder table from sql/proposed-demand.sql, not WP-02's
  * household/guardian records. Hardening replaces it with the WP-02 package; a household

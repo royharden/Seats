@@ -1,5 +1,5 @@
 /**
- * PLACEHOLDER member facts for WP-04 (standing-orders addition 002/005 item 3).
+ * PLACEHOLDER member facts for WP-04.
  * Reads member_fact_placeholder from sql/proposed-demand.sql instead of WP-02's age/consent
  * records and WP-09's assisted status. A missing row is an unknown fact, never a default:
  * callers refuse with missing_fact rather than guessing "adult", "consented" or "not assisted".

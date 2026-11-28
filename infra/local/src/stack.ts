@@ -7,7 +7,7 @@
 //   tsx infra/local/src/stack.ts reset <name> --confirm <name>
 //   tsx infra/local/src/stack.ts adopt <name> --confirm <name>
 //   tsx infra/local/src/stack.ts ls
-//   tsx infra/local/src/stack.ts --integrator init --confirm seats-int --seat SEATS-R01.T2.INT2
+//   tsx infra/local/src/stack.ts --integrator init --confirm seats-int --seat <seat>
 //   tsx infra/local/src/stack.ts --integrator up|down|migrate [--services a,b] [--dry-run]
 //   tsx infra/local/src/stack.ts --integrator reset --confirm seats-int --confirm-volume seats-int-pg [--dry-run]
 //   tsx infra/local/src/stack.ts --integrator adopt --confirm seats-int --confirm-volume seats-int-pg [--dry-run]

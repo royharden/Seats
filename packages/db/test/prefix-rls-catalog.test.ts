@@ -1,4 +1,4 @@
-// Prefix catalog on the claimed SEATS/d111-int16 lane. Applies only migrations
+// Prefix catalog on a claimed local lane. Applies only migrations
 // that sort before 0021_. Opens no other Postgres and edits no migration SQL.
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";

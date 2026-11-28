@@ -1,5 +1,5 @@
 /**
- * PLACEHOLDER ride history for WP-04 (standing-orders addition 002/005 item 3).
+ * PLACEHOLDER ride history for WP-04.
  * Explicit fictional/residual compatibility for the four-week Saturday ask audience
  * (`rule.rider_ask_audience`). Reads recent_ride_placeholder instead of WP-07 assignments /
  * WP-10 ride history. These fixture dates are not authoritative attendance or completed rides.

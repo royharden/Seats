@@ -1,5 +1,5 @@
 /**
- * WP-02 account routes on the integrated foundation (rulings decisions.T2-008 and T2-009). Signing in and
+ * WP-02 account routes on the integrated foundation (design decisions T2-008 and T2-009). Signing in and
  * out are the foundation's own `/v1/auth/*` routes (Better Auth phone codes to the mock-delivery sink,
  * HTTP-only cookies); nothing here issues or checks a code. These routes take that session and:
  * list and claim a record a household member made (BL-002 A1), activate an invited teen (BL-003 A1),

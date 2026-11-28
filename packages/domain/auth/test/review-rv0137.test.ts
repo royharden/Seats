@@ -1,6 +1,6 @@
 /**
  * Regression tests for review RV0137 of slice A (F1, F2, F9), carried onto the integrated foundation:
- * INT2 ruling decisions.T2-009 item 2 (claim is an explicit link step after sign-in, replacing T2-005's
+ * design decision T2-009 item 2 (claim is an explicit link step after sign-in, replacing T2-005's
  * claim at sign-in). Real PostgreSQL as seats_app. Each refusal has a control that succeeds.
  * Fixture date Thursday 2026-10-08; fictional Riverside and Lakeside wards.
  */

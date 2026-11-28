@@ -1,7 +1,7 @@
 /** Concrete PostgreSQL publication storage. D29 purpose, D31 control/context,
  * D30/D31 readers and D33 current-recipient effects remain explicit integrations;
  * there is no default authority, policy, recipient, event deadline or timing.
- * Requires INT4 to promote the owned proposed SQL before real execution. */
+ * Requires the integration step to promote the owned proposed SQL before real execution. */
 import { randomUUID } from "node:crypto";
 import type { SundayContextSnapshot, SundayMatchScope } from "../../../matching/src/sunday-input.ts";
 import type { HeldPublicationSupplyAccess, HeldPublicationSupplyReader, HeldPreparationSupplyReader, SundayProducerReaders } from "./producer-bindings.ts";

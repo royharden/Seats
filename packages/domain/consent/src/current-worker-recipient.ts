@@ -1,5 +1,5 @@
 /** Current worker lease and canonical recipient read, no member fallback.
- * Requires reviewed INT4 narrow seats_require_messaging_purpose SQL function over
+ * Requires the reviewed narrow seats_require_messaging_purpose SQL function over
  * D33's actual job-origin lease. Missing storage/epochs hold; these are not installed.
  */
 import type { Tx } from "@seats/db";

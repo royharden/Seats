@@ -1,5 +1,5 @@
 /**
- * Claiming a record and changing a number on the integrated foundation (INT2 ruling decisions.T2-009;
+ * Claiming a record and changing a number on the integrated foundation (design decision T2-009;
  * BL-002 A1, BL-004 A1–A3, G1). Signing in and out belongs to the foundation (Better Auth phone codes,
  * cookie sessions): it proves who holds a phone and grants nothing in a ward. A record becomes this
  * person's own account only through the explicit "this is me" step below, which writes person_auth_link
@@ -30,7 +30,7 @@ export async function verifiedPhone(tx: Tx, identity: SessionIdentity): Promise<
 
 /**
  * Links the identity to the person on one basis, in the transaction's ward. Returns the contact the
- * link proved, or null when any condition of ruling T2-009 item 2 fails (the function never says which).
+ * link proved, or null when any condition of design decision T2-009 item 2 fails (the function never says which).
  */
 export async function linkIdentity(
   tx: Tx,
@@ -85,7 +85,7 @@ export interface Claimed {
 }
 
 /**
- * BL-002 A1 under ruling T2-009: the signed-in person confirms "this is me" for a record a household
+ * BL-002 A1 under design decision T2-009: the signed-in person confirms "this is me" for a record a household
  * member made with their number. Every refusal is the same neutral answer.
  */
 export async function claimRecord(tx: Tx, identity: SessionIdentity, clock: Clock, input: ClaimableRecord): Promise<Result<Claimed>> {
@@ -101,7 +101,7 @@ export async function claimRecord(tx: Tx, identity: SessionIdentity, clock: Cloc
 }
 
 /**
- * BL-004 A1 under ruling T2-009 item 3. The member has already proven the new number with the
+ * BL-004 A1 under design decision T2-009 item 3. The member has already proven the new number with the
  * foundation on their own signed-in identity; this makes it their sign-in number here. The old number is
  * retired and no longer signs in. Consent does not carry: it is stored per number, so texts to the new
  * number wait for consent confirmed for it, and updates show in the app meanwhile. Other sessions get a

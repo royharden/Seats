@@ -82,7 +82,7 @@ export interface Recipient {
 
 /**
  * PLACEHOLDER for WP-02's `recipientStatus` / `usableContact` (D14 note D14-wp02-read-interface-001.md
- * (c)/(d), in review). Same shape, so the swap is one change once INT2 announces it integrated.
+ * (c)/(d), in review). Same shape, so the swap is one change once it is integrated.
  */
 export interface RecipientSource {
   forPerson(tx: Tx, tenantId: string, personId: string): Promise<Recipient>;

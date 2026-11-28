@@ -118,7 +118,7 @@ async function holdSupersededNotices(db: LateSql, scope: LateScope, affected: re
 
 /** Concrete scoped SQL mutations against the proposed canonical dispatch tables.
  * All effects, grant revocations, obsolete-message holds and receipts share Tx.
- * NOT installed until INT4 adopts shared schema; scripted checks are not SQL proof.
+ * NOT installed until the integration step adopts shared schema; scripted checks are not SQL proof.
  */
 export async function changePublishedRide(pool: LatePool, requested: LateScope, source: AcceptanceSource,
   submitted: PublishedChange, policy: PublishedChangePolicy): Promise<ChangeResult> {

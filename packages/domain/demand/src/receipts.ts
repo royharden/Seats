@@ -1,6 +1,6 @@
 /**
  * Shared idempotency for demand commands: one (tenant, actor, command_id) has exactly one outcome.
- * A refused command also stores its refusal (INT2 ruling decisions.T2-004 item 2), so a retry
+ * A refused command also stores its refusal (design decision T2-004 item 2), so a retry
  * replays the same outcome without re-evaluating against a clock or state that has since moved.
  */
 import type { Tx } from "@seats/db";

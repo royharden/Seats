@@ -3,7 +3,7 @@
  * @seats/consent) on real PostgreSQL as seats_app under RLS. Fixture: Mateo Salazar turned 14 on
  * Wednesday 2026-10-07; Elena Salazar his guardian; Daniela Reyes (15) and her father Marco; a
  * 13-year-old; Sofia Barros turns 18 on Tuesday 2026-10-20. "Signed in" is the foundation's verified
- * identity (a fixture here; the API tests use the real phone-code flow, ruling decisions.T2-009).
+ * identity (a fixture here; the API tests use the real phone-code flow, design decision T2-009).
  */
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";

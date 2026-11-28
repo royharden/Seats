@@ -1,5 +1,5 @@
 /**
- * Browser session state (shared web shell, standing-orders addition 009).
+ * Browser session state (shared web shell).
  *
  * The session itself is Better Auth's httpOnly, SameSite cookie, set by the server on phone
  * verification (WP-01, ADR-0003, contract 04). Script never sees or stores it. This module holds

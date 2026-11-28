@@ -1,6 +1,6 @@
 /**
  * Unit tests for the WP-02 web view models (pure functions). These are not browser journeys and satisfy
- * no `web` required check; they keep the view logic honest until D13's web runner exists.
+ * no `web` required check; they keep the view logic honest until the foundation's web runner exists.
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";

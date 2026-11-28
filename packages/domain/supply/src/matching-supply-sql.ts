@@ -124,7 +124,7 @@ export function createSqlYesSupplyReader(deps: SupplySqlDependencies) {
         || (row.fresh_answers_from !== null && !instant(row.fresh_answers_from))) return null;
       const localDate = deps.localDate();
       if (!isDate(localDate)) return null;
-      // INT4 boundary routing001: integer -> canonical decimal, never normalize
+      // Integration boundary routing001: integer -> canonical decimal, never normalize
       // the requested stamp. "07" therefore mismatches stored 7 rather than passing.
       const version = String(row.input_version);
       const grant: SqlSupplyGrant = { scope: { tenantId: scope.tenantId, occurrenceId: scope.occurrenceId, inputVersion: version },

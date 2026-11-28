@@ -1,7 +1,7 @@
 /**
  * Household members view model (BL-005 A1/A2/A4/A6, BL-002 A4, BL-011 A4). Pure functions over the
  * notice plan and parent-record answers the API returns. The rendered screens and browser journeys
- * wait for D13's web runner; no web check is claimed from these.
+ * wait for the foundation's web runner; no web check is claimed from these.
  */
 
 /** Recipient statuses as @seats/consent planNotices reports them. */

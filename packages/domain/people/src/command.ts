@@ -1,7 +1,7 @@
 /**
  * PLACEHOLDER seats-d02-command-runner
- * Idempotent command boundary for WP-02 until D13's runner in @seats/commands replaces it at
- * integration (review F6). It follows the foundation's command_receipt contract and INT2 rulings
+ * Idempotent command boundary for WP-02 until the foundation's runner in @seats/commands replaces it at
+ * integration (review F6). It follows the foundation's command_receipt contract and the design decisions
  * decisions.T2-004 items 2 and 3:
  * - the ward's tenant_stream row is locked first, so concurrent commands for one ward are serialized
  *   and a concurrent duplicate sees the first one's receipt (already_applied) instead of aborting;

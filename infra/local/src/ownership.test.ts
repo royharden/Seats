@@ -1,5 +1,5 @@
 // Multi-checkout ownership proof (review F3). Checkout A (this one) creates the throwaway project
-// seats-wp01-own (postgres only, loopback 3290/3291/3292/5510 granted by INT2). Checkout B is a second
+// seats-wp01-own (postgres only, loopback 3290/3291/3292/5510 reserved for this check). Checkout B is a second
 // root (a copy of infra/local, as every checkout carries every lead's env file). B must refuse
 // `down` and `reset` while A's stack runs, after it is stopped, and when only its volume is left;
 // A's own reset then removes it. Requires an explicitly authorized owned disposable Docker target.

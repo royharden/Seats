@@ -2,7 +2,7 @@
  * BL-006 v1 domain contract checks on real PostgreSQL as seats_app under RLS. Fixture: Ana Lopez joins
  * on 2026-10-07 for Sunday 2026-10-11 at 11:00; Daniel Kim; Marisol Vega with the join code; inviter
  * Irene; super-leader Sam; enrollment coordinator Nolan. Each joiner first signs in with the foundation's
- * phone code (a verified-identity fixture here; ruling decisions.T2-009); no consent is created by joining.
+ * phone code (a verified-identity fixture here; design decision T2-009); no consent is created by joining.
  * Fictional data.
  */
 import assert from "node:assert/strict";

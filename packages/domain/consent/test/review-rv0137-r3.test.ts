@@ -2,7 +2,7 @@
  * Regression tests for the third review of WP-02 (RV0137 at e6f3d8d), slice C: F16 (join-code attempts
  * limited per contact and origin, wrong codes counted, one source cannot block another), F17 (no-phone
  * membership only for an adult who asked and has no phone), F18 (super-leader decision enforced in the
- * database rule) and N5 (carried onto ruling decisions.T2-009: a refused join leaves no pending number that
+ * database rule) and N5 (carried onto design decision T2-009: a refused join leaves no pending number that
  * a later sign-in could prove). Real PostgreSQL.
  */
 import assert from "node:assert/strict";

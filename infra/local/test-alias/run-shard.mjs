@@ -1,4 +1,4 @@
-// Sequential shard runner for the no-install alias loader (T586U-001).
+// Sequential shard runner for the no-install alias loader.
 // Usage (from Seats-Bts/):
 //   node ./infra/local/test-alias/run-shard.mjs --list <file> --out <tsv> [--no-loader] [--timeout-ms N]
 // <file> is either a plain list of test paths (one per line, relative to

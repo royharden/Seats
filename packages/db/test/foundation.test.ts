@@ -334,7 +334,7 @@ test("a mismatched envelope tenant is refused before receipt lookup and writes n
 });
 
 test("a refused command replays its refusal; a fresh command id with the current version commits", async () => {
-  // what_bug_this_catches: a retry silently re-running a refused command (ruling T2-004 item 2).
+  // what_bug_this_catches: a retry silently re-running a refused command (design decision T2-004 item 2).
   const version = await streamVersion();
   const stale = marker("60000000-0000-4000-8000-000000000003", version - 1, "retry marker");
   assert.deepEqual(await run(stale), { family: "version_conflict", currentVersion: version });

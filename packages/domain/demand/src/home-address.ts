@@ -1,5 +1,5 @@
 /**
- * The member's saved home address (BL-022), owned by WP-04 (INT2 answer I-D16-answer-001 item 2:
+ * The member's saved home address (BL-022), owned by WP-04 (integration decision:
  * WP-02's 0004_people has no address or place record). One row per member and ward, written only by
  * the member through saveHomeAddress; a request copies it into an immutable pickup snapshot, so a later
  * save never moves an existing pickup (`people.address_change`). WP-02 may read it later through this

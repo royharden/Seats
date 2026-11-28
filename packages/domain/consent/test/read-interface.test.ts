@@ -1,5 +1,5 @@
 /**
- * WP-02's read interface for other packages (INT2 I-D14-read-interface-001), on real PostgreSQL as
+ * WP-02's read interface for other packages (added on request during integration), on real PostgreSQL as
  * seats_app under RLS, in the caller's ward context: (a) mayRequestFor, (b) travelerFacts / isAdultOn,
  * (c) textConsentFor / recipientStatus, (d) usableContact. Each answer has a contrasting case, and another
  * ward's people read as absent. Fixture date Thursday 2026-10-08; fictional Riverside and Lakeside wards.

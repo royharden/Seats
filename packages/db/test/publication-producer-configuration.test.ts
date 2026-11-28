@@ -1,7 +1,7 @@
 /** Static schema-contract tests plus SQL bodies for a separately authorized,
  * exact-target PostgreSQL check. Importing/running this file opens no DB/pool,
  * reads no env/credentials, provisions nothing and makes no runtime/RLS claim.
- * SQL cases below are NOTRUN until D71/INT records actual target/roles/fixture.
+ * SQL cases below are NOTRUN until the integration step records actual target/roles/fixture.
  */
 import test from "node:test";
 import assert from "node:assert/strict";

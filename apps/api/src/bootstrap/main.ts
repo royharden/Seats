@@ -23,7 +23,7 @@ const config = loadRuntimeConfig(process.env, "APP_DATABASE_URL");
 const policyJSON=process.env.LOCAL_ENTRY_POLICY_JSON;
 if(!policyJSON)throw new Error("Explicit local account entry policy required.");
 const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 4 });
-// Ruling T2-008 item 1: Secure cookies, except the one labelled local-http exception (a local or
+// Design decision T2-008 item 1: Secure cookies, except the one labelled local-http exception (a local or
 // test stack served over plain http). Production always uses https (config refuses http there).
 const secureCookies = config.environment === "production" || new URL(config.publicBaseUrl).protocol === "https:";
 const clock=systemClock();

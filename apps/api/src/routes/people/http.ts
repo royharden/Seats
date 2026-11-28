@@ -1,12 +1,12 @@
 /**
- * Shared HTTP plumbing for the WP-02 routes (people, account, consent). D13's bootstrap mounts the
+ * Shared HTTP plumbing for the WP-02 routes (people, account, consent). The foundation's bootstrap mounts the
  * three plugins with `{ pool, clock, auth }` (apps/api/src/bootstrap/routes.ts, card addition 008).
  * The app owns no-store, the neutral not-found and the error policy (apps/api/src/platform/http.ts);
  * each plugin adds only its own id check, scoped to its own routes.
  *
  * Sessions are the foundation's (Better Auth) HTTP-only cookies, never a bearer header (ruling
  * decisions.T2-008). Every member request names its ward in `x-seats-ward` and is authorized against
- * the session on each call through seats_authorize (ruling T2-009 item 4), so a removed seat or ended
+ * the session on each call through seats_authorize (design decision T2-009 item 4), so a removed seat or ended
  * authority takes effect on the next request. Bodies of refusals carry only the domain's neutral message.
  */
 import { setTransactionContext, withTransaction, type Tx } from "@seats/db";
@@ -21,7 +21,7 @@ import type { SeatsAuth } from "../../bootstrap/auth.ts";
 
 /** Legacy exported label retained for compatibility; canonicalContext is mandatory below. */
 export const PLACEHOLDER_COOKIE_AUTH = "ruling-008 cookie auth";
-/** The single seam D13's CSRF verifier replaces (ruling 008, card addition 013). */
+/** The single seam the foundation's CSRF verifier replaces (design decision 008, card addition 013). */
 export const PLACEHOLDER_CSRF = "ruling-008 csrf";
 export const CSRF_HEADER = "x-seats-csrf";
 export const WARD_HEADER = "x-seats-ward";
@@ -199,7 +199,7 @@ export async function asPublic<T>(deps: RouteDeps, request: FastifyRequest, repl
 /**
  * Review N8 / contract 04: the origin a public request is rate-limited by is the address the server
  * observed, `request.ip`. Fastify derives it from the socket unless the app was built with an explicit
- * `trustProxy` setting (D13's bootstrap; none locally), so a client-sent X-Forwarded-For never chooses it.
+ * `trustProxy` setting (the foundation's bootstrap; none locally), so a client-sent X-Forwarded-For never chooses it.
  */
 export function observedOrigin(request: FastifyRequest): string {
   return request.ip;

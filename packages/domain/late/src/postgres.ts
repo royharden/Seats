@@ -40,7 +40,7 @@ function sameSmsOrigin(original: LateSmsIntakeOrigin, current: LateSmsIntakeOrig
   return current !== undefined && (["inboundId", "promptId", "promptRevision", "receiverId", "bodyDigest",
     "contactRevision", "occurrenceId", "replyKind"] as const).every((key) => original[key] === current[key]);
 }
-/** Required for inbound workers BEFORE a forced-RLS origin read. Actual INT4/D33
+/** Required for inbound workers BEFORE a forced-RLS origin read. The actual integration-step
  * implementation verifies canonical job/receiver + current lease/purpose and sets
  * transaction-local context from that verified origin, never from requestedScope.
  * No default member/tenant DTO or blanket RLS bypass exists here.
@@ -254,7 +254,7 @@ export async function resolveLateSource(db: LateSql, scope: LateScope, source: A
 }
 
 /** Concrete parameterized PostgreSQL repository; proposed-late.sql/shared views
- * and supplied CURRENT validator/publication writer must be installed by INT4.
+ * and supplied CURRENT validator/publication writer must be installed by the integration step.
  * Scripted-SQL tests do not prove an installed database or actual auth/constraints.
  */
 export function postgresAcceptanceStore(pool: LatePool, requestedScope: LateScope,

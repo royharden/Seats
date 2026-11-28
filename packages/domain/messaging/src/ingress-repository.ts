@@ -1,5 +1,5 @@
 /** Persisted original ingress/prompt/accepted-command lineage. No in-memory business repository.
- * Current worker-purpose authorization is supplied by D29/INT4 and required before every read/write.
+ * Current worker-purpose authorization is supplied by the integration step and required before every read/write.
  * Proposed SQL must be adopted; no SQL/runtime readiness is claimed by this source alone.
  */
 import { createHash, randomUUID } from "node:crypto";

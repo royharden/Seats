@@ -55,7 +55,7 @@ function routes(app: FastifyInstance, deps: RouteDeps): void {
     asMember<OwnProfile>(deps, request, reply, async (tx, actor) => {
       const self = await loadProfile(tx, actor.actorId);
       // An authorized foundation member can predate the WP-02 profile migration. Missing setup
-      // is a recoverable account state, not a missing member (I-D14-integration-note-001).
+      // is a recoverable account state, not a missing member.
       return self ? ok({ personId: self.personId, givenName: self.givenName }) : ok({ personId: actor.actorId, state: "profile-needed" as const });
     }),
   );

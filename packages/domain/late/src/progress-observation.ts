@@ -1,5 +1,5 @@
 /** Unmounted attributed observation store. Proposed progress-observation SQL is
- * owned by D62 for migration/ACL/RLS reconciliation; no installed schema claim.
+ * kept for migration/ACL/RLS reconciliation; no installed schema claim.
  * Original server session capture + offer-own recheck is narrowed to the stored
  * active assigned driver. D62 must bind this to the actual original request.
  * Events are factual reports, never a qualified remaining route or attendance.

@@ -7,7 +7,7 @@ name: ${COMPOSE_PROJECT_NAME}
 
 x-owner: &owner
   seats.owner_root: ${SEATS_OWNER_ROOT:-unrecorded}
-  # agent-ports ledger labels (ports.py claim prints them); set per stack in the env file.
+  # Optional host port-ledger labels; set them per stack in the env file.
   agentports.project: seats
   agentports.instance: ${AGENTPORTS_INSTANCE:-unclaimed}
   agentports.owner: ${AGENTPORTS_OWNER:-unclaimed}

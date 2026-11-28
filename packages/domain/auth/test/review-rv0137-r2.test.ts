@@ -1,6 +1,6 @@
 /**
  * Regression tests for the second review of WP-02 (RV0137 at e3c4b42), carried onto the integrated
- * foundation (ruling decisions.T2-009): F11 (the link step and the number-change phone are bound to the
+ * foundation (design decision T2-009): F11 (the link step and the number-change phone are bound to the
  * transaction's own ward and person and to the caller's own verified phone; nothing names an owner) and
  * N2 (teen activation keeps the guardian's numbers until a number is proven, and checks 14-17 on the
  * ward's date at that moment). Real PostgreSQL.

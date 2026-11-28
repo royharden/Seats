@@ -2,11 +2,11 @@
 // ROOT must supply a separately reviewed account-entry mount before this harness can run; do not restore raw routes or skip assertions.
 /**
  * Test-only API harness for the WP-02 route plugins (never imported by production code). Builds the
- * production app (D13's buildApp + createAuth, read-only use) on the lead database, which mounts the
+ * production app (the foundation's buildApp + createAuth, read-only use) on the lead database, which mounts the
  * three WP-02 plugins with `{ pool, clock, auth }`, and signs people in through the
  * foundation's real phone-code flow: `/v1/auth/phone-number/send-otp` to a capturing mock-delivery
- * sink, then `/verify`, keeping the HTTP-only session cookie (ruling decisions.T2-008). Requests carry
- * a same-site Origin and the ward header (ruling T2-009 item 4).
+ * sink, then `/verify`, keeping the HTTP-only session cookie (design decision T2-008). Requests carry
+ * a same-site Origin and the ward header (design decision T2-009 item 4).
  */
 import type { FastifyInstance } from "fastify";
 import type { Clock } from "@seats/shared";
@@ -58,7 +58,7 @@ export async function openTestApp(h: Harness, clock: Clock, mount?: (app: Fastif
     otp: { sendOtp: async (to, code) => void codes.set(to, code) },
     secureCookies: false,
   });
-  // The production wiring: D13's buildApp mounts the three WP-02 plugins and applies the app's policies.
+  // The production wiring: the foundation's buildApp mounts the three WP-02 plugins and applies the app's policies.
   const app = await buildApp({ pool: h.appPool, clock, auth, sessionResolver, publicOrigin: ORIGIN, requiredMigrations: [] });
   mount?.(app);
   await app.ready();

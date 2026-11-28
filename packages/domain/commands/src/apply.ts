@@ -68,7 +68,7 @@ async function readReceipt(tx: Tx, authorized: AuthorizedContext, commandId: str
 }
 
 // An existing receipt answers the retry: a different payload under the same id is a conflict; a
-// committed command reports already_applied; a refusal replays the same refusal (ruling T2-004).
+// committed command reports already_applied; a refusal replays the same refusal (design decision T2-004).
 function replay(receipt: ReceiptRow, digest: string, commandId: string): CommandResult {
   if (receipt.payload_digest !== digest) {
     return { family: "idempotency_conflict" };
@@ -127,7 +127,7 @@ export async function applyFoundationCommand(
   if (parsed.kind === "legacy-replay") return { family: "forbidden" };
   const payload = parsed.payload;
   const createdAt = clock.now().toISOString();
-  // Conditional optimistic advance (ruling T2-004 item 3): the row lock serializes racers, and the
+  // Conditional optimistic advance (design decision T2-004 item 3): the row lock serializes racers, and the
   // loser re-reads version after the winner commits, so it matches zero rows instead of also
   // committing version N+1.
   const advanced = await tx.query<{ version: number }>(

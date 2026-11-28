@@ -11,7 +11,7 @@
 //
 // Run from Seats-Bts with the pinned node, on a FRESH migrated database with nothing listening
 // on the stack's sink port:
-//   $env:SEATS_STACK='seats-omni21-dl4'
+//   $env:SEATS_STACK='seats-local'
 //   node --import tsx --test infra/local/journeys/rd4-notices.journey.ts
 // Without SEATS_STACK the test is skipped, so a unit sweep that picks this file up is inert.
 //

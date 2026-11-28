@@ -1,4 +1,4 @@
-/** Executable worker composition; shared main/queue registration remains INT4-owned.
+/** Executable worker composition; shared main/queue registration remains owned by the integration step.
  * Every job requires real persisted purpose/lease checks. This is not scheduler installation.
  */
 import { setTransactionContext, withTransaction, type Tx } from "@seats/db";

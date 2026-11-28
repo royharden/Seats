@@ -1,6 +1,6 @@
 /**
  * Regression tests for review RV0137 of slice A, findings F6 (PLACEHOLDER seats-d02-command-runner
- * honoring expected_version, rulings decisions.T2-004 items 2 and 3) and F8 (every app-writable table
+ * honoring expected_version, design decisions T2-004 items 2 and 3) and F8 (every app-writable table
  * has ENABLE and FORCE row-level security), on real PostgreSQL. Each check has a control.
  */
 import assert from "node:assert/strict";

@@ -1,6 +1,6 @@
 /**
  * Test harness for WP-02. By default it targets the D14 lead database (Compose project seats-d02,
- * 127.0.0.1:5502, seats_d02). Another seat (a reviewer) names its own disposable database with BOTH
+ * 127.0.0.1:5502, seats_d02). Another developer (a reviewer) names its own disposable database with BOTH
  *   SEATS_TEST_ENV_FILE=<path to its env file>
  *   SEATS_TEST_TARGET=project=<seats-...>;port=<n>;database=<seats_...>
  * and the harness refuses unless the env file, both URLs and the live connection all match that named

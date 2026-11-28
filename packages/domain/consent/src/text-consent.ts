@@ -446,7 +446,7 @@ export function planNoticesFromFacts(facts: NoticePlanningFacts): PlannedRecipie
 }
 
 // ---------------------------------------------------------------------------------------------
-// Read interface for other packages (INT2 I-D14-read-interface-001). Each runs in the caller's
+// Read interface for other packages (added on request during integration). Each runs in the caller's
 // transaction with the foundation context set to the ward; another ward's people are invisible (RLS),
 // so they read as absent. No table is exposed: other packages call these instead of querying WP-02.
 

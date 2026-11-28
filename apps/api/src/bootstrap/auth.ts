@@ -16,12 +16,12 @@ export interface AuthOptions {
   secret: string;
   publicOrigin: string;
   otp: OtpSender;
-  // Secure cookies everywhere except the labelled local-http exception (ruling T2-008 item 1):
+  // Secure cookies everywhere except the labelled local-http exception (design decision T2-008 item 1):
   // main.ts passes false only when PUBLIC_BASE_URL is plain http outside production.
   secureCookies: boolean;
 }
 
-// Ruling T2-008 item 1: the session travels only as this cookie. Pinned here rather than left to
+// Design decision T2-008 item 1: the session travels only as this cookie. Pinned here rather than left to
 // library defaults, so an upgrade cannot loosen it.
 export const SESSION_COOKIE_ATTRIBUTES = { httpOnly: true, sameSite: "lax", path: "/" } as const;
 

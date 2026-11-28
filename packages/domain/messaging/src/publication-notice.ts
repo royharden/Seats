@@ -1,4 +1,4 @@
-/** PROVISIONAL D32 notice boundary from PUBLICATION-CONTRACT.md, routed by INT4.
+/** PROVISIONAL notice boundary from PUBLICATION-CONTRACT.md, routed by the integration step.
  * No dirty peer import: this small structural input is intentionally replaceable by a canonical
  * shared type after review. Call on the publisher/outbox consumer's existing tenant transaction.
  * Insertion records an intended message, never a delivery/acknowledgement or send permission.

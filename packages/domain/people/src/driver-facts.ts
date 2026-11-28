@@ -1,6 +1,6 @@
 /** Self-driver facts only. D30 owns license/vehicle/equipment/rest and dated YES.
  * Full-time missionary is never inferred from age/name/ward; NULL holds eligibility.
- * Requires INT4's reviewed additive people_profile columns before saving that fact.
+ * Requires the integration step's reviewed additive people_profile columns before saving that fact.
  */
 import type { Tx } from "@seats/db";
 import type { AuthorizedContext } from "@seats/shared";

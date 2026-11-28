@@ -166,7 +166,7 @@ export async function lockOccurrence(tx: Tx, tenantId: string, occurrenceId: str
 }
 
 /**
- * Advances input_version only if it still equals the version read under the lock (INT2 ruling
+ * Advances input_version only if it still equals the version read under the lock (design decision
  * decisions.T2-004 item 3). Returns the new version, or null when another writer advanced it.
  */
 export async function advanceInputVersion(tx: Tx, tenantId: string, occurrence: OccurrenceRecord): Promise<number | null> {

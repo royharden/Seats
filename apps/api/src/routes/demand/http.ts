@@ -2,7 +2,7 @@
  * Shared HTTP rules for the WP-04 route plugins (routes/demand and routes/calendar).
  *
  * Card addition 012: one no-store hook; malformed input is a typed 422 before any session or database
- * work; an unexpected error is a neutral 500 with no internal text. Ruling 008 / additions 010, 011
+ * work; an unexpected error is a neutral 500 with no internal text. Design decision 008 / additions 010, 011
  * and 013: credentials only through the AuthSeam; commands name the ward in tenant_context, other
  * routes in x-seats-ward; state changes need Origin == publicOrigin and the session's x-seats-csrf.
  */
@@ -22,9 +22,9 @@ export interface AuthSeam {
 
 /**
  * PLACEHOLDER(ruling-008 cookie auth) and PLACEHOLDER(ruling-008 csrf). The only place WP-04 routes
- * read credentials. Ruling decisions.T2-008 / additions 010 and 013: HTTP-only Secure SameSite session
- * cookies checked against current membership on every request, and x-seats-csrf verified by D13's
- * server verifier. When D13's helpers land on seats-r01/integration this seam is swapped for them in
+ * read credentials. Design decision T2-008 / additions 010 and 013: HTTP-only Secure SameSite session
+ * cookies checked against current membership on every request, and x-seats-csrf verified by the foundation's
+ * server verifier. When the foundation's helpers land on seats-r01/integration this seam is swapped for them in
  * one change. Until then the server injects a resolver (Better Auth getSession and the session's CSRF
  * token) and the seam authorizes through the foundation's authorizeActor for exactly the named ward.
  * No web or API check is claimed contract-04-complete.

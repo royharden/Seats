@@ -1,4 +1,4 @@
-/** Thin server mount for INT4/D34. The real session/ward/CSRF resolver and SQL
+/** Thin server mount for the integration step. The real session/ward/CSRF resolver and SQL
  * repository are injected by bootstrap; nothing here manufactures a principal. */
 import { randomUUID } from "node:crypto";
 import { prepareSundayPlan,publishSundayPlan,type PublicationMode,type Revisions,type SundayKey,type SundayRepository } from "./sunday-publication.ts";

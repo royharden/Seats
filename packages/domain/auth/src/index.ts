@@ -1,5 +1,5 @@
 // WP-02 claim, activation, joining and number change on the integrated foundation (attempt 2,
-// ruling decisions.T2-009). Signing in and out is the foundation's (Better Auth); nothing here signs in.
+// design decision T2-009). Signing in and out is the foundation's (Better Auth); nothing here signs in.
 export { authorizeCurrentPurpose, recheckCurrentPurpose, liveServerSession, CurrentAuthorityUnavailableError } from "./current-purpose.ts";
 export type { MemberPurpose, PurposeScope, CurrentPurposeGrant, PurposeAuthorization, ServerSessionIdentity } from "./current-purpose.ts";
 export { prepareAccountEntry, accountEntryResponse } from "./account-entry.ts";

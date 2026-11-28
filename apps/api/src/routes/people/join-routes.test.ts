@@ -1,6 +1,6 @@
 /**
  * WP-02 join-code, approval and no-phone routes (BL-006 A3, G4; BL-009 A1; review N8), on real PostgreSQL
- * through Fastify inject on D13's server (./test-app.ts). Public requests carry no session, are refused
+ * through Fastify inject on the foundation's server (./test-app.ts). Public requests carry no session, are refused
  * cross-site, and are rate-limited by the origin the server observed (request.ip, from the socket: no
  * trustProxy is configured), never by a client-sent X-Forwarded-For. Each refusal has a control.
  */

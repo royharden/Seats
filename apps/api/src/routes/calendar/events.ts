@@ -19,7 +19,7 @@ const validated=(body:unknown,preview=false)=>{
 };
 const localDate=(v:unknown):v is string=>{if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))return false;
   const date=new Date(`${v}T00:00:00.000Z`);return Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===v;};
-/** Exported mount for INT4. Same-origin cookie/ward/CSRF/no-store runner; current
+/** Exported mount for the integration step. Same-origin cookie/ward/CSRF/no-store runner; current
  * purpose-specific leader permission is required, never derived from the body. */
 export async function oneOffEventRoutes(app:FastifyInstance,options:OneOffEventRouteOptions):Promise<void>{
   installResponseRules(app);const run=commandRunner(options);

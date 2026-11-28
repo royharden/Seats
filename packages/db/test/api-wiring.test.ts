@@ -83,7 +83,7 @@ test("addition 012 holds on the mounted routes: no-store, typed 422, neutral 404
     const malformed = await app.inject({ method: "POST", url: "/v1/household/people", headers: { origin: ORIGIN, "content-type": "application/json" }, payload: "{not json" });
     assert.deepEqual([malformed.statusCode, malformed.json()], [422, { error: "invalid_request" }]);
     const missing = await app.inject({ method: "GET", url: "/v1/no-such-route" });
-    // Ruling 008 item 10: unknown paths and methods under a plugin's prefix get the same 404.
+    // Design decision 008 item 10: unknown paths and methods under a plugin's prefix get the same 404.
     const underPrefix = await app.inject({ method: "GET", url: "/v1/household/no-such-route" });
     const wrongMethod = await app.inject({ method: "DELETE", url: "/v1/household/people" });
     const wrongMethodRead = await app.inject({ method: "PUT", url: "/v1/consent/mine" });

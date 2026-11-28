@@ -1,6 +1,6 @@
 /**
  * Regression tests for review RV0137 of slice D (at f8a9542), carried onto the integrated foundation
- * (rulings decisions.T2-008, T2-009): F19 (dates that decide authority come from the server), F20 (a
+ * (design decisions T2-008, T2-009): F19 (dates that decide authority come from the server), F20 (a
  * sign-out ends only the presenting session; WP-02 no longer has a sign-out of its own), F21 (one neutral
  * 404 for "not yours" and "not found") and F22 / card addition 012 (typed 422 for malformed ids, neutral
  * no-store 500, no-store on every response). Real PostgreSQL through Fastify inject, cookie sessions.

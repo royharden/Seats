@@ -1,7 +1,7 @@
 /**
  * WP-02 API authorization-negative checks (variant api / authorization-negative), on real PostgreSQL
- * through Fastify inject on D13's server with the WP-02 plugins mounted (./test-app.ts). Sessions are the
- * foundation's cookies from its real phone-code flow (rulings decisions.T2-008, T2-009); each member
+ * through Fastify inject on the foundation's server with the WP-02 plugins mounted (./test-app.ts). Sessions are the
+ * foundation's cookies from its real phone-code flow (design decisions T2-008, T2-009); each member
  * request names its ward in x-seats-ward. For each clause: the forbidden role or a session that lost its
  * authority is refused, the body carries only a neutral message, and a control with the right authority
  * succeeds.

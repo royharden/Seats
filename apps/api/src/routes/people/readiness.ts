@@ -1,4 +1,4 @@
-/** Actual SQL/domain account boundary; shared root/session/OTP wiring remains INT4.
+/** Actual SQL/domain account boundary; shared root/session/OTP wiring remains with the integration step.
  * Mount with current AuthContext, no caller principal/capabilities. Creates no listener.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";

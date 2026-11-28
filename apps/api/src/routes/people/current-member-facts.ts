@@ -1,4 +1,4 @@
-/** Server-only same-Tx seam compatible with INT4's current platform AuthContext.
+/** Server-only same-Tx seam compatible with the integration step's current platform AuthContext.
  * Wire the actual shared auth object; never deserialize it, actor or authorityDate from a client.
  * Does not mount a route, create a transaction or imply publication locking/worker authority.
  */

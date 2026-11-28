@@ -1,4 +1,4 @@
-/** Explicit entry decisions over stored identity. OTP/session activation is INT4's
+/** Explicit entry decisions over stored identity. OTP/session activation is the integration step's
  * flow-aware external adapter; phone control never grants domain membership.
  */
 import { randomUUID } from "node:crypto";
@@ -9,7 +9,7 @@ export interface AccountEntryIntent {
   requestOtp: boolean; allowAccountCreation: boolean;
 }
 /** Dispatch after commit. Unknown signin returns neutral challenge but no send/create.
- * INT4 must persist challenge->flow and enforce it at verification. Calling generic
+ * the integration step must persist challenge->flow and enforce it at verification. Calling generic
  * auto-signUpOnVerification would violate this contract. No person/link/consent writes.
  */
 export async function prepareAccountEntry(tx: Tx, input: { flow: AccountEntryFlow; phone: string }): Promise<AccountEntryIntent | null> {

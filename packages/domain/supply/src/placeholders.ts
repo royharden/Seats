@@ -1,5 +1,5 @@
 /**
- * Named placeholder interfaces (standing-orders addition 002, restated in 005).
+ * Named placeholder interfaces.
  *
  * Supply needs facts owned by packages that are not integrated into this branch yet.
  * Each interface below is the contract supply calls; each implementation here is a

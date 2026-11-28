@@ -1,5 +1,5 @@
 /**
- * I-D14-integration-note-001: a linked member without a WP-02 profile is authorized but needs setup.
+ * A linked member without a WP-02 profile is authorized but needs setup.
  * Uses production route wiring, real foundation phone-code sessions and the isolated d02 Postgres.
  * Covers BL-004.G1/G2 account boundaries; does not claim browser or SMS-provider-sink proof.
  */

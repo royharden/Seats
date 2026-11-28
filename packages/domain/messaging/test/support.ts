@@ -1,4 +1,4 @@
-// Real PostgreSQL only. This fixture refuses execution without INT3's explicit isolated-target
+// Real PostgreSQL only. This fixture refuses execution without the integration step's explicit isolated-target
 // grant, and never reads a legacy stack env file or drops an existing database before setup.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";

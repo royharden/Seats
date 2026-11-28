@@ -284,7 +284,7 @@ export function assertResetTarget(
   }
 }
 
-// Integrator mode (INT2 request after progress-001). The integration stack is operated only from a
+// Integrator mode. The integration stack is operated only from a
 // checkout holding this gitignored record (environments/integrator.owner.local.json), written once
 // by `stack.ts --integrator init` in a checkout with no lead footprint.
 export interface IntegratorRecord {
@@ -312,7 +312,7 @@ export function assertNoLeadFootprint(footprint: LeadFootprint): void {
   }
 }
 
-// Review F1, INT2's ruling: the Integrator's checkout is identified positively by the committed
+// Review F1: the Integrator's checkout is identified positively by the committed
 // integrator.env, never inferred from the absence of lead traces. Every integrator command, init
 // included, runs only when this checkout's real root path equals SEATS_INTEGRATOR_CHECKOUT
 // (case-insensitive on Windows) and its checked-out branch is SEATS_INTEGRATOR_BRANCH.

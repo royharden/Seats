@@ -1,6 +1,6 @@
 /** Explicit approved-account audience for newly created events; never fake a
  * request/offer or assume all members can see every occurrence. Proposal storage
- * must be reviewed/applied by INT4 before this repository is operational.
+ * must be reviewed/applied by the integration step before this repository is operational.
  */
 import type {Tx} from "@seats/db";
 import {authorizeCurrentPurpose,type ServerSessionIdentity} from "./current-purpose.ts";
@@ -27,7 +27,7 @@ export async function grantOccurrenceAudience(tx:Tx,identity:ServerSessionIdenti
 }
 
 /** Cancellation/removal transaction calls this alongside input-version advance,
- * proposal/grant invalidation and send supersession owned by D31/D32/D33. Canonical
+ * proposal/grant invalidation and send supersession owned by the dispatch packages. Canonical
  * authority mutex first, occurrence lock second, audience rows last; realSQL proof pending.
  */
 export async function revokeOccurrenceAudience(tx:Tx,identity:ServerSessionIdentity,

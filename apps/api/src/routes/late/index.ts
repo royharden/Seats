@@ -56,7 +56,7 @@ function registerLateAcceptance(app: FastifyInstance, auth: LateRouteAuth, execu
   }));
 }
 
-/** Actual Fastify mount (no listener is started here). INT4 supplies the existing
+/** Actual Fastify mount (no listener is started here). The integration step supplies the existing
  * platform AuthContext; this adapter consumes only actual session/CSRF methods.
  * SQL reauthorizes that session/current action in the command transaction.
  * Domain result families are explicit below; no fabricated shared committedVersion

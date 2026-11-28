@@ -1,6 +1,6 @@
 /**
  * Joining a community on the integrated foundation (BL-006 A1–A4, G1; BL-007 A1–A4; BL-006 A3 join code;
- * INT2 ruling decisions.T2-009). The person first signs in with the foundation's phone code, which proves
+ * design decision T2-009). The person first signs in with the foundation's phone code, which proves
  * the number and grants nothing. They then open an invitation (membership or a clerk-prepared entry) or
  * return to an approved join-code request, and accept membership with the roles they chose. The record is
  * linked to their identity only through seats_people_link_identity. Membership, role choice and text

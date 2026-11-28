@@ -34,7 +34,7 @@ export function apiLogger(level: string, stream?: { write(line: string): void })
   };
 }
 
-// Ruling T2-008 item 1: page script never sees the session token. The session library returns it in
+// Design decision T2-008 item 1: page script never sees the session token. The session library returns it in
 // JSON bodies (verify, get-session); every key named "token" is removed before the body leaves.
 export function withoutSessionTokens(value: unknown): unknown {
   if (Array.isArray(value)) {

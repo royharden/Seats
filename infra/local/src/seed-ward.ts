@@ -6,7 +6,7 @@
 //     [--timezone America/New_York] [--leader-name Lena] [--leader-phone +12025550101]
 //     [--leader-birth-date 1980-04-12] [--meeting-start 11:00] [--venue "Riverside meetinghouse"]
 //
-// <stack> is an env-file stem under infra/local/environments (seats-omni21-dl2, ...). The owner
+// <stack> is an env-file stem under infra/local/environments (seats-local, ...). The owner
 // DATABASE_URL in that file must point at 127.0.0.1. Prints one JSON line with the new ids and the
 // invitation URL the leader opens. Run it again with another ward name and leader phone to add a
 // second ward (the "member of another ward" in the refusal checks).

@@ -1,5 +1,5 @@
 /**
- * NAMED PLACEHOLDER INTERFACE (standing-orders addition 002).
+ * NAMED PLACEHOLDER INTERFACE.
  *
  * PartyLeg and DriverOffer (types.ts) are the matcher's input contract. Their real producers are
  * packages/domain/demand (WP-04: requests, confirmed legs, pickup snapshots) and
