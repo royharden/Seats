@@ -156,7 +156,7 @@ export async function allowsLocalSyntheticSource(context:unknown,tx:RuntimeIdent
  return (await observeLocalSyntheticSource(context,tx,scope))!==null;
 }
 
-/** Local compose stack profile (RD-3, t678u item 4). Active only for SEATS_ENV
+/** Local compose stack profile (RD-3). Active only for SEATS_ENV
  * local or test; production and every other value refuse. Unlike the scratch
  * profile above it accepts the compose service endpoint (postgres:5432) as well
  * as a published loopback port, the stack's own database name and POSTGRES_USER

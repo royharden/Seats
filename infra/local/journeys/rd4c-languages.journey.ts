@@ -7,7 +7,7 @@
 // carrying it into a publication is not shown here.
 //
 // Run from Seats-Bts with the pinned node, on a FRESH migrated database:
-//   $env:SEATS_STACK='seats-omni21-dl4'
+//   $env:SEATS_STACK='seats-local'
 //   node --import tsx --test infra/local/journeys/rd4c-languages.journey.ts
 import assert from "node:assert/strict";
 import test from "node:test";

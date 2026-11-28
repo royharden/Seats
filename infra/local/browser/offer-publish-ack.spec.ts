@@ -152,7 +152,7 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   const driver = { name: `Dan${tag}`, birthDate: "1985-09-03", phone: phone(3) };
   // Seen on 21 Nov 2026 (runs 1 and 5): after the API has been idle, its first request takes 3 to 5 s
   // (new database connection), and the entry screen then stays on disabled buttons. That is a
-  // product weakness reported to the INT; this journey asks the API once first so it is not about that.
+  // known product weakness; this journey asks the API once first so it is not about that.
   await fetch(`http://127.0.0.1:${envValue("WEB_PORT")}/v1/auth/csrf`).catch(() => undefined);
   const ward = seedWard({ "ward-name": `Riverside Ward ${tag}`, timezone, "leader-name": `Lena${tag}`, "leader-phone": phone(0) });
   // --- RD-2's steps: leader signs in and sets the join code; rider, second rider and driver sign up; leader approves.

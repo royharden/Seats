@@ -11,7 +11,7 @@
 //
 // Run from Seats-Bts with the pinned node, on a FRESH migrated database with nothing listening
 // on the stack's sink port:
-//   $env:SEATS_STACK='seats-omni21-dl4'
+//   $env:SEATS_STACK='seats-local'
 //   node --import tsx --test infra/local/journeys/rd4b-quiet-hours.journey.ts
 import assert from "node:assert/strict";
 import test from "node:test";
