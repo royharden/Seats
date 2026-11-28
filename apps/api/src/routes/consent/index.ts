@@ -3,8 +3,8 @@
  * the leader roster column. Replaces the T1 view functions over the in-memory sink.
  */
 import type { FastifyInstance } from "fastify";
-import { consentRecordFor, consentRoster, disputeVerbalOk, giveWebConsent, recordVerbalOk } from "@seats/consent";
-import { ok } from "@seats/people";
+import { consentRecordFor, consentRoster, disputeVerbalOk, giveWebConsent, recordStop, recordVerbalOk, textPhone } from "@seats/consent";
+import { ok, refuse } from "@seats/people";
 import { asMember, body, scoped, invalidId, isUuid, text, type RouteDeps } from "../people/http.ts";
 
 export function registerConsentRoutes(app: FastifyInstance, deps: RouteDeps): void {
@@ -13,6 +13,17 @@ export function registerConsentRoutes(app: FastifyInstance, deps: RouteDeps): vo
 
 function routes(app: FastifyInstance, deps: RouteDeps): void {
   app.post("/v1/consent/web", (request, reply) => asMember(deps, request, reply, (tx, actor) => giveWebConsent(tx, actor, deps.clock)));
+
+  // BL-005 A4 from the web: the member stops texts to their own number. Same stored effect as a STOP
+  // reply (text_consent stopped, a stop event); nobody else's consent and no assignment is touched.
+  app.post("/v1/consent/stop", (request, reply) =>
+    asMember(deps, request, reply, async (tx, actor) => {
+      const phone = await textPhone(tx, actor.actorId);
+      if (!phone) return refuse("missing_fact", "phone", "There is no phone number on your record to stop.");
+      const stopped = await recordStop(tx, actor.tenantId, deps.clock, { personId: actor.actorId, phone: phone.phone });
+      return stopped.ok ? ok({ phone: phone.phone, state: "stopped" as const }) : stopped;
+    }),
+  );
 
   app.get("/v1/consent/mine", (request, reply) => asMember(deps, request, reply, async (tx, actor) => ok(await consentRecordFor(tx, actor))));
 

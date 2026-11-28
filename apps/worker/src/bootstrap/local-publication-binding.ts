@@ -14,6 +14,9 @@ import { loadWorkerConfig } from "@seats/shared";
 import { renderPublicationMessage } from "../../../../packages/domain/messaging/src/publication-render.ts";
 import type { LocalPublicationBinding } from "../jobs/local-publication.ts";
 import { publicationWorkerTimestampMicros } from "./publication-worker-rpc.ts";
+import { createPublicationSourceScopeResolver } from "./publication-source-scope.ts";
+import { createLocalHttpProvider } from "../../../../packages/sms/src/local-http-provider.ts";
+import { isQuiet, nextQuietOpening, quietHolds, type QuietClass } from "../../../../packages/sms/src/quiet.ts";
 
 type Row = Record<string, unknown>;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -115,6 +118,21 @@ export function createLocalPublicationBinding(options: LocalPublicationBindingOp
       // Anything thrown here rolls the claim back, so nothing unsent is left claimed.
       const claimed = await withTransaction(pool, async tx => {
         await tx.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        // RD-4b quiet hours. A pending notice that comes due in the ward's quiet hours is held
+        // with a stored release time (0063); the release loop below sends it at that time.
+        // A notice already held is not re-evaluated: its stored time decides, in the claim.
+        const schedule = await tx.query<Row>(`SELECT notice_timezone,notice_class,notice_state,database_now
+          FROM public.seats_read_local_notice_schedule($1::uuid)`, [source.sourceOutboxId]);
+        const due = schedule[0];
+        if (schedule.length === 1 && due && due.notice_state === "pending" && typeof due.notice_timezone === "string"
+          && typeof due.notice_class === "string" && due.database_now instanceof Date
+          && quietHolds(due.notice_class as QuietClass, isQuiet(due.database_now, due.notice_timezone))) {
+          const until = nextQuietOpening(due.database_now, due.notice_timezone).toISOString();
+          const held = await tx.query<Row>("SELECT public.seats_hold_local_notice_quiet($1::uuid,$2::timestamptz) AS held",
+            [source.sourceOutboxId, until]);
+          if (held.length !== 1 || held[0]?.held !== true) throw new Error("Local notice quiet hold was not stored");
+          return { heldUntil: until };
+        }
         const rows = await tx.query<Row>(`SELECT notice_tenant_id::text,notice_recipient_id::text,notice_audience,
           notice_destination,notice_template,notice_template_version,notice_locale,notice_params
           FROM public.seats_claim_local_notice_dispatch($1::uuid,$2::uuid)`, [source.sourceOutboxId, attemptId]);
@@ -142,6 +160,10 @@ export function createLocalPublicationBinding(options: LocalPublicationBindingOp
         log({ event: "publication-notice-withheld", outbox_id: source.sourceOutboxId });
         return;
       }
+      if ("heldUntil" in claimed) {
+        log({ event: "publication-notice-held", outbox_id: source.sourceOutboxId, reason: "quiet_hours", until: claimed.heldUntil });
+        return;
+      }
       // The attempt and its witness are committed. Exactly one bounded submission follows.
       const outcome = await provider.submit({ clientRef: claimed.clientRef, to: claimed.to, body: claimed.body, witness: claimed.witness });
       const sid = outcome.kind === "accepted" && uuid.test(outcome.sid) ? outcome.sid : null;
@@ -159,6 +181,52 @@ export function createLocalPublicationBinding(options: LocalPublicationBindingOp
   };
 }
 
+/** Releases held notices at their stored time. The time lives in message_intent.due_at, so a
+ * restarted worker picks up where the stopped one left off. Each due source goes through the
+ * same resolve and claim as a first dispatch; the claim sends at most once and re-reads consent,
+ * so a STOP recorded during the hold ends the notice instead of sending it. */
+export function startLocalNoticeRelease(pool: pg.Pool, binding: LocalPublicationBinding, options: {
+  readonly environment: "local" | "test"; readonly sinkUrl: string; readonly intervalMs?: number;
+  readonly log?: (event: Record<string, unknown>) => void;
+}): { stop(): void } {
+  const resolve = createPublicationSourceScopeResolver(pool);
+  const provider = createLocalHttpProvider({ ...binding.transport, environment: options.environment, sinkUrl: options.sinkUrl });
+  const log = options.log ?? (() => undefined);
+  let running = false;
+  const tick = async (): Promise<void> => {
+    if (running) return;
+    running = true;
+    try {
+      const due = await withTransaction(pool, async tx => {
+        await tx.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        return tx.query<Row>("SELECT due_source::text FROM public.seats_due_local_notices(20)");
+      });
+      for (const row of due) {
+        try {
+          const source = typeof row.due_source === "string" ? await resolve(row.due_source) : null;
+          if (source) await binding.dispatchCommitted(source, provider);
+          // Whatever was not claimed at its stored time (membership ended, source no longer
+          // current) is closed, so it is never sent later and never scanned again.
+          const closed = await withTransaction(pool, async tx => {
+            await tx.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+            return tx.query<Row>("SELECT public.seats_close_due_local_notice($1::uuid) AS closed", [row.due_source]);
+          });
+          if (closed[0]?.closed === true) log({ event: "publication-notice-hold-closed", outbox_id: row.due_source });
+        } catch (error) {
+          log({ event: "publication-notice-release-error", outbox_id: row.due_source, error: String(error) });
+        }
+      }
+    } catch (error) {
+      log({ event: "publication-notice-release-error", error: String(error) });
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(() => void tick(), options.intervalMs ?? 2000);
+  timer.unref();
+  return { stop() { clearInterval(timer); } };
+}
+
 /** Normal-entry wiring. Returns undefined (no messaging.dispatch subscription, the previous
  * behaviour) unless LOCAL_PUBLICATION_WITNESS_KEY is set. Refuses production outright. */
 export async function localPublicationBindingFromEnv(env: NodeJS.ProcessEnv): Promise<LocalPublicationBinding | undefined> {
@@ -171,8 +239,10 @@ export async function localPublicationBindingFromEnv(env: NodeJS.ProcessEnv): Pr
   const port = env.LOCAL_PUBLICATION_LOOPBACK_PORT === undefined ? DEFAULT_LOOPBACK_PORT : Number(env.LOCAL_PUBLICATION_LOOPBACK_PORT);
   const sink = await loopbackSinkUrl(config.sinkUrl, port);
   const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 2 });
-  return createLocalPublicationBinding({
-    pool, witnessKey: Buffer.from(key, "hex"), witnessKeyId: "local-fixture-v1", publicBaseUrl: config.publicBaseUrl, sinkUrl: sink.url,
-    log: event => { process.stdout.write(`${JSON.stringify({ service: "worker", ...event })}\n`); },
+  const log = (event: Record<string, unknown>) => { process.stdout.write(`${JSON.stringify({ service: "worker", ...event })}\n`); };
+  const binding = createLocalPublicationBinding({
+    pool, witnessKey: Buffer.from(key, "hex"), witnessKeyId: "local-fixture-v1", publicBaseUrl: config.publicBaseUrl, sinkUrl: sink.url, log,
   });
+  startLocalNoticeRelease(pool, binding, { environment: config.environment, sinkUrl: sink.url, log });
+  return binding;
 }

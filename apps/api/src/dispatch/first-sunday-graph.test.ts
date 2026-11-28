@@ -5,7 +5,7 @@ import {DatabaseSync} from "node:sqlite";
 import {readFirstSundayCoverage} from "./first-sunday-coverage.ts";
 import type {PublicationTx} from "../../../../packages/domain/dispatch/src/publication-sql.ts";
 
-const ddl = readFileSync(new URL("../../../../packages/domain/dispatch/sql/proposed-first-sunday-graph.sql", import.meta.url),"utf8");
+const ddl = readFileSync(new URL("../../../../packages/db/migrations/0051_first_sunday_fixture_graph.sql", import.meta.url),"utf8");
 // Run the inner relational queries from the actual trigger. Only PL/pgSQL
 // NEW parameters are rebound. ARRAY/row comparison and triggers require PG.
 function inner(start: string, end: string) {

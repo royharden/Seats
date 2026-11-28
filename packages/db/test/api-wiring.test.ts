@@ -11,10 +11,10 @@ import { createSessionServices } from "../../../apps/api/src/bootstrap/session-s
 import { buildApp } from "../../../apps/api/src/bootstrap/routes.ts";
 import { buildServer } from "../../../apps/api/src/bootstrap/server.ts";
 import { migrate } from "../src/index.ts";
-import { type ScratchDatabase, createScratchDatabase, migrationsDir, passwords } from "./support.ts";
+import { type ScratchDatabase, ALL_MIGRATION_VERSIONS, createScratchDatabase, migrationsDir, passwords } from "./support.ts";
 
 const ORIGIN = "http://127.0.0.1:3200";
-const MIGRATIONS = ["0001_foundation", "0002_identity_worker", "0003_tenant_rls_authorize", "0004_people", "0005_identity_forced_rls", "0006_matching_calendar_core", "0007_confirmed_demand_core", "0008_supply_matching_core"];
+const MIGRATIONS = [...ALL_MIGRATION_VERSIONS];
 // WP-02 (f143569) routes, by method and path.
 const WP02_ROUTES: Array<[string, string]> = [
   ["GET", "/v1/me"],
