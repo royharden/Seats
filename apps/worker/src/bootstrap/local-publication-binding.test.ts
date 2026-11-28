@@ -20,11 +20,14 @@ const riderRow = { notice_tenant_id: source.tenantId, notice_recipient_id: sourc
   notice_destination: "+15550000011", notice_template: "rider-assignment.v1", notice_template_version: 1, notice_locale: "en",
   notice_params: { driverFirstName: "Dana", vehicle: "Blue Honda", readyWindow: "9:00 AM - 9:15 AM", leg: "outbound" } };
 
-function harness(claim: Record<string, unknown>[], outcome: { kind: "accepted"; sid: string } | { kind: "lost_response" }) {
+function harness(claim: Record<string, unknown>[], outcome: { kind: "accepted"; sid: string } | { kind: "lost_response" }, databaseNow = "2026-11-21T15:00:00Z", held = true) {
   const calls: string[] = [], submitted: Record<string, unknown>[] = [], recorded: unknown[][] = [];
   let attempt: unknown;
   const pool = { commit() { calls.push("commit"); }, async query(sql: string, args: unknown[]) {
     if (sql.startsWith("SET TRANSACTION")) return [];
+    // 15:00 UTC is outside quiet hours (21:00-07:30) in the UTC ward.
+    if (sql.includes("seats_read_local_notice_schedule")) return [{ notice_timezone: "UTC", notice_class: "first_assignment", notice_state: "pending", database_now: new Date(databaseNow) }];
+    if (sql.includes("seats_hold_local_notice_quiet")) { calls.push(`hold ${String(args[1])}`); assert.equal(args[0], source.sourceOutboxId); return [{ held }]; }
     if (sql.includes("seats_claim_local_notice_dispatch")) { calls.push("claim"); attempt = args[1]; assert.equal(args[0], source.sourceOutboxId); return claim; }
     if (sql.includes("seats_witness_local_notice_dispatch")) {
       calls.push("witness"); assert.deepEqual(args, [source.sourceOutboxId, attempt, "fake-key", "ab".repeat(32)]); return [{ stored: true }];
@@ -128,4 +131,19 @@ test("the loopback relay accepts only stack-local http origins and passes a loop
   const direct = await loopbackSinkUrl("http://127.0.0.1:20952", 20990);
   assert.equal(direct.url, "http://127.0.0.1:20952");
   await direct.close();
+});
+
+// Scripted SQL. The real hold, release and STOP are shown by infra/local/journeys/rd4b-quiet-hours.journey.ts.
+test("a pending notice due at 23:00 ward time is held until the next 07:30 and nothing is claimed or submitted", async () => {
+  const h = harness([riderRow], { kind: "accepted", sid }, "2026-11-21T23:00:00Z");
+  await h.binding.dispatchCommitted(source, h.provider);
+  assert.deepEqual(h.calls, ["hold 2026-11-22T07:30:00.000Z", "commit"]);
+  assert.deepEqual(h.submitted, []);
+});
+
+test("a hold that the database does not store is an error, and nothing is claimed or submitted", async () => {
+  const h = harness([riderRow], { kind: "accepted", sid }, "2026-11-21T23:00:00Z", false);
+  await assert.rejects(h.binding.dispatchCommitted(source, h.provider), /quiet hold was not stored/);
+  assert.equal(h.calls.includes("claim"), false);
+  assert.deepEqual(h.submitted, []);
 });
