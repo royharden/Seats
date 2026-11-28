@@ -13,9 +13,11 @@ The local stack ships with a seed for an invented community, "Riverside Ward", a
 1. A leader, a driver and a rider each sign up with a phone number. In local runs the one-time code goes to a mock message sink, and only the fictional numbers +1 202 555 0100 to 0199 are accepted.
 2. Each new member enters the ward's join code and chooses a role, rider or driver. The leader approves them from the join-requests screen.
 3. The rider picks an ordinary Sunday, which is created on demand for ward members, and requests both legs of the trip, there and back.
-4. When a plan is published, notices for it are queued in the database and delivered by the worker to the message sink.
+4. Until a plan is published, the rider can cancel the request. Any member can stop texts, which changes no ride or plan.
+5. A driver declares a vehicle and offers seats for the Sunday; the offer is saved with its timing facts.
+6. When a plan is published, notices for it are queued in the database and delivered by the worker to the message sink, in the language pinned on each notice (English, Spanish or Brazilian Portuguese). A notice that falls due in the ward's quiet hours, 21:00 to 07:30 local time, is held and released at the stored time, and a STOP during the hold cancels it.
 
-Steps 1 to 3 pass a browser check in both viewports. Step 4 passes a journey check that starts from a seeded publication. Driver offers, publishing a plan from the screens and the driver's acknowledgement are still in development and are not part of this repository yet (see [Status](#status-and-limitations)).
+Steps 1 to 4 pass browser checks in both viewports. Step 5 has saved an offer from the screens in a local browser run. Step 6 passes journey checks that start from a seeded publication. Publishing a plan from the screens and the driver's acknowledgement are still in development (see [Status](#status-and-limitations)).
 
 ## What is in the repository
 
@@ -69,18 +71,28 @@ Checks that need a database or running stacks read your own env files: set `SEAT
 
 ## Status and limitations
 
-Seats is in development and has not been deployed. This repository holds the version accepted on 21 November 2026, when these checks passed on a local development machine with a fresh PostgreSQL 17 database:
+Seats is in development and has not been deployed. The version accepted on 21 November 2026 passed these checks on a local development machine with a fresh PostgreSQL 17 database:
 
 - The type check and the web build pass, and all 29 migrations apply.
 - The smoke check passes in both viewports, and the stack also starts in Compose.
 - The sign-up and two-leg ride-request journey passes in both viewports, and a code review of the change found no weakened test.
 - Notices for a committed publication reach the local message sink through the real worker. The publication was seeded, and delivery is mocked: no live SMS provider is configured.
 
+The main branch also carries the work that followed that version, merged on 28 November 2026:
+
+- Cancelling a request before publication and stopping texts. Their browser check passed in both viewports in a review run on a local stack.
+- A local publication profile and the first-Sunday coverage and offer-fact migrations (0050 to 0055). With them, a driver's offer saved from the screens in a local browser run; the rest of that journey did not run.
+- Quiet hours (migration 0063): a notice that falls due in the ward's quiet hours is held and released at the stored time, and a languages journey shows notices reaching the sink in the language pinned on each one (choosing a member's language in the app is not built yet). These journeys passed in the developer's runs on a local stack. They have not been independently reviewed or run in Compose.
+- A per-origin limit on join requests that local and test runs can raise, so a scripted journey can sign up several members.
+
+On this tree the type check and the web build pass, and the 46 unit and static tests in the files changed by that merge pass.
+
 Not yet done:
 
-- Saving a driver's offer, publishing a plan and acknowledging it from the screens, cancelling a request and stopping texts, and the complete Sunday and next-day special-event journeys.
-- The real-PostgreSQL test suite does not pass yet: some tests still list migrations by hand or use a retired sign-in route, and the row-level security check flags two pre-sign-in tables that are awaiting a decision.
-- On this tree `pnpm test:unit` passes 124 of 125 tests. The failing one expects API start-up to stop at the missing message adapter, but start-up now stops earlier, at the missing local account-entry policy.
+- Publishing a plan and acknowledging it from the screens, and the complete Sunday and next-day special-event journeys. The publish path still reads stored travel facts that nothing writes yet.
+- The real-PostgreSQL test suite does not pass yet: about 8 of its 37 tests failed in the last run, and the row-level security check flags two pre-sign-in tables that are awaiting a decision.
+- `pnpm test:unit` passes 124 of 125 tests. The failing one expects API start-up to stop at the missing message adapter, but start-up now stops earlier, at the missing local account-entry policy.
+- One static test locks the SHA-256 of five migration files. On Windows, clone with `core.autocrlf=false`, because converting line endings on checkout changes those hashes.
 
 Driver screening, insurance, vehicle safety and supervision policies need community and legal review before any real use.
 
