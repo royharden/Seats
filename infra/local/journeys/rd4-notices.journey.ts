@@ -27,7 +27,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { PGBOSS_SCHEMA } from "../../../packages/db/src/queues.ts";
 import { loadPgBoss, seedPublication, sinkMessages, skip, stackEnv, stackProcesses, to, until, zoneWhereQuiet, type SinkEntry } from "./rd4-stack.ts";
-test("RD-4: one mock notice each for rider and driver; none for stopped, ended or outsiders; replay and restart add none", { skip, timeout: 180_000 }, async () => {
+test("RD-4: one mock notice each for rider and driver; none for stopped, ended or outsiders; replay and restart add none", { skip, timeout: 360_000 }, async () => {
   const env = await stackEnv();
   const procs = stackProcesses(env);
   const { publicBaseUrl, sinkPort, workerUrl, workerLog } = procs, startWorker = procs.startWorker;
@@ -74,6 +74,9 @@ test("RD-4: one mock notice each for rider and driver; none for stopped, ended o
       assert.equal(to(messages, seed.ended.phone).length, 0, `${when}: ended member received a notice`);
       for (const phone of seed.outsiderPhones) assert.equal(to(messages, phone).length, 0, `${when}: outsider ${phone} received a notice`);
       assert.equal(messages.length, 2, `${when}: the sink holds something besides the two notices`);
+      // A notice reaches the sink before its outcome is recorded; wait for the record, not a fixed time.
+      await until(`${when}: both outcomes recorded`, async () => (await db.query(
+        "SELECT count(*)::int AS n FROM delivery_attempt WHERE state<>'claimed'")).rows[0].n >= 2, 30_000, workerLog);
       const attempts = await db.query(
         `SELECT i.source_outbox_id::text AS source, a.state, a.provider_sid, i.state AS intent_state
            FROM delivery_attempt a JOIN message_intent i ON i.tenant_id=a.tenant_id AND i.intent_id=a.intent_id`);
@@ -96,6 +99,14 @@ test("RD-4: one mock notice each for rider and driver; none for stopped, ended o
     assert.match(String(rider.message.body), /Blue Corolla/);
     assert.match(String(driver.message.body), /Rosa/, "driver's notice names the rider");
     // The stopped rider's intent exists but was never attempted; the ended member's source no longer resolves.
+    // Wait for the worker to have handled both jobs (the stopped rider's intent written, the ended
+    // member's job tried at least once) instead of a fixed settle: under load a fixed wait races it.
+    await until("stopped rider's intent recorded and ended member's job tried", async () => {
+      const stoppedIntent = await db.query("SELECT 1 FROM message_intent WHERE source_outbox_id=$1::uuid", [seed.stopped.outboxId]);
+      const endedJob = await db.query(`SELECT 1 FROM ${PGBOSS_SCHEMA}.job WHERE name='messaging.dispatch' AND data->>'outbox_id'=$1
+        AND (started_on IS NOT NULL OR state NOT IN ('created'))`, [seed.ended.outboxId]);
+      return stoppedIntent.rowCount === 1 && (endedJob.rowCount ?? 0) > 0;
+    }, 60_000, workerLog);
     const intents = await db.query("SELECT source_outbox_id::text AS source, state FROM message_intent");
     assert.equal(intents.rows.find(row => row.source === seed.stopped.outboxId)?.state, "pending");
     assert.equal(intents.rows.some(row => row.source === seed.ended.outboxId), false);
@@ -103,14 +114,26 @@ test("RD-4: one mock notice each for rider and driver; none for stopped, ended o
     // 3a. Replay every outbox row straight onto the queue the running worker consumes.
     const replay = async (): Promise<void> => {
       const boss = new (await loadPgBoss())({ connectionString: workerUrl, schema: PGBOSS_SCHEMA, createSchema: false, migrate: false, supervise: false, schedule: false, max: 2 });
+      const replayIds: string[] = [];
       await boss.start();
       try {
         for (const recipient of [seed.rider, seed.driver, seed.stopped, seed.ended]) {
-          await boss.send("messaging.dispatch", { tenant_id: seed.tenantId, outbox_id: recipient.outboxId, command_id: recipient.outboxId, payload: {} });
+          // The fixture replays each source explicitly here and again after restart. An ambiguous
+          // reservation is allowed to fail closed. Observe each invocation before counting sends.
+          const jobId = await boss.send("messaging.dispatch", {
+            tenant_id: seed.tenantId, outbox_id: recipient.outboxId, command_id: recipient.outboxId, payload: {},
+          }, { retryLimit: 0 });
+          assert.ok(typeof jobId === "string" && jobId.length > 0, "queue returned the replay job ID");
+          replayIds.push(jobId);
         }
       } finally {
         await boss.stop({ graceful: false });
       }
+      await until("all four replay jobs handled", async () => {
+        const result = await db.query(`SELECT count(*)::int n FROM ${PGBOSS_SCHEMA}.job
+          WHERE id=ANY($1::uuid[]) AND state IN ('completed','failed')`, [replayIds]);
+        return result.rows[0].n === replayIds.length;
+      }, 120_000, workerLog);
     };
     await replay();
     await expectTwo("after replay");

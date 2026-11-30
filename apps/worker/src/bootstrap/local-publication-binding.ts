@@ -142,13 +142,26 @@ export function createLocalPublicationBinding(options: LocalPublicationBindingOp
           || row.notice_recipient_id !== source.recipientPersonId) throw new Error("Local notice claim does not match its source");
         const to = row.notice_destination, template = row.notice_template, version = row.notice_template_version;
         const locale = row.notice_locale, params = row.notice_params;
-        if (typeof to !== "string" || !SYNTHETIC_DESTINATION.test(to)) throw new Error("Local notice destination is not a synthetic number");
-        if (typeof template !== "string" || typeof version !== "number" || (locale !== "en" && locale !== "es" && locale !== "pt-BR")
-          || !params || typeof params !== "object" || Array.isArray(params)) throw new Error("Local notice content unavailable");
-        const rendered = renderPublicationMessage(template, locale, params as Record<string, string | number>,
-          options.publicBaseUrl ?? undefined, version);
-        if (!rendered || typeof rendered.text !== "string" || !rendered.text) throw new Error("Local notice content unavailable");
-        const message = { clientRef: attemptId, to, body: rendered.text };
+        const body = ((): string | null => {
+          if (typeof template !== "string" || typeof version !== "number" || (locale !== "en" && locale !== "es" && locale !== "pt-BR")
+            || !params || typeof params !== "object" || Array.isArray(params)) return null;
+          try {
+            const rendered = renderPublicationMessage(template, locale, params as Record<string, string | number>,
+              options.publicBaseUrl ?? undefined, version);
+            return rendered && typeof rendered.text === "string" && rendered.text ? rendered.text : null;
+          } catch {
+            return null;
+          }
+        })();
+        const destinationOk = typeof to === "string" && SYNTHETIC_DESTINATION.test(to);
+        if (!destinationOk || !body) {
+          // Never sendable as stored: end it now (0065) instead of failing the job, which would retry for ever.
+          const ended = await tx.query<Row>("SELECT public.seats_end_unsendable_local_notice($1::uuid,$2::uuid) AS ended",
+            [source.sourceOutboxId, attemptId]);
+          if (ended.length !== 1 || ended[0]?.ended !== true) throw new Error("Unsendable local notice was not ended");
+          return { unsendable: destinationOk ? "content" : "destination" };
+        }
+        const message = { clientRef: attemptId, to: to as string, body };
         const witness = provider.prepareSubmission?.(message);
         if (!witness) throw new Error("Local notice witness unavailable");
         const stored = await tx.query<Row>(`SELECT public.seats_witness_local_notice_dispatch($1::uuid,$2::uuid,$3::text,$4::text) AS stored`,
@@ -158,6 +171,10 @@ export function createLocalPublicationBinding(options: LocalPublicationBindingOp
       });
       if (!claimed) {
         log({ event: "publication-notice-withheld", outbox_id: source.sourceOutboxId });
+        return;
+      }
+      if ("unsendable" in claimed) {
+        log({ event: "publication-notice-ended", outbox_id: source.sourceOutboxId, reason: claimed.unsendable, state: "expired_undelivered" });
         return;
       }
       if ("heldUntil" in claimed) {
@@ -203,10 +220,18 @@ export function startLocalNoticeRelease(pool: pg.Pool, binding: LocalPublication
       });
       for (const row of due) {
         try {
-          const source = typeof row.due_source === "string" ? await resolve(row.due_source) : null;
-          if (source) await binding.dispatchCommitted(source, provider);
-          // Whatever was not claimed at its stored time (membership ended, source no longer
-          // current) is closed, so it is never sent later and never scanned again.
+          try {
+            const source = typeof row.due_source === "string" ? await resolve(row.due_source) : null;
+            if (source) await binding.dispatchCommitted(source, provider);
+          } catch (error) {
+            // A throw is not a refusal: a notice the catalogue cannot render is ended inside the
+            // claim (0065) without throwing. What throws here is transient (database, sink), so the
+            // row stays due and is tried again on the next tick, not closed.
+            log({ event: "publication-notice-release-error", outbox_id: row.due_source, error: String(error) });
+            continue;
+          }
+          // Whatever the claim definitely refused at its stored time (membership ended, source no
+          // longer current) is closed, so it is never sent later and never scanned again.
           const closed = await withTransaction(pool, async tx => {
             await tx.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
             return tx.query<Row>("SELECT public.seats_close_due_local_notice($1::uuid) AS closed", [row.due_source]);
