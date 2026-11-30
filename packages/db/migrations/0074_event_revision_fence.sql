@@ -1,6 +1,18 @@
 -- Record event edits atomically with their invalidation fence and retire stale publication notices.
 -- The application receives readback only. Trigger functions have no direct application RPC.
-CREATE ROLE seats_event_fence NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+DO $guard$
+DECLARE owner_role record;
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname='seats_event_fence') THEN
+    CREATE ROLE seats_event_fence NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
+  SELECT * INTO STRICT owner_role FROM pg_catalog.pg_roles WHERE rolname='seats_event_fence';
+  IF owner_role.rolcanlogin OR owner_role.rolinherit OR owner_role.rolsuper OR owner_role.rolcreatedb
+     OR owner_role.rolcreaterole OR owner_role.rolreplication OR owner_role.rolbypassrls
+     OR EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE roleid=owner_role.oid OR member=owner_role.oid)
+  THEN RAISE EXCEPTION 'unexpected event fence owner state'; END IF;
+END;
+$guard$;
 CREATE TABLE public.event_revision_fence (
   tenant_id uuid NOT NULL, occurrence_id uuid NOT NULL, revision integer NOT NULL,
   previous_revision integer NOT NULL CHECK (previous_revision >= 1 AND revision=previous_revision+1),
