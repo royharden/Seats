@@ -226,7 +226,7 @@ test("every table the app role can write has forced tenant RLS (shared catalog c
   // what_bug_this_catches: a new tenant table shipped without forced RLS; leads call this helper too.
   const audit = await assertWritableTablesForceRls(db.ownerUrl);
   assert.ok(audit.writable.includes("tenant_marker") && audit.writable.includes("command_receipt"));
-  assert.deepEqual(audit.allowedGlobal, ["identity_account", "identity_session", "identity_user", "identity_verification"]);
+  assert.deepEqual(audit.allowedGlobal, ["account_entry_challenge", "entry_verify_provider_binding", "identity_account", "identity_session", "identity_user", "identity_verification"]);
   await assertIdentityProtection(db.ownerUrl);
 });
 
