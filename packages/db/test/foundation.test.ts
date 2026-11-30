@@ -588,7 +588,7 @@ test("phone sign-in authenticates, and only a person link plus membership author
     assert.equal(deniedSignout.headers["cache-control"], "no-store");
     const signedOut = await app.inject({ method: "POST", url: "/v1/auth/sign-out", headers: sessionHeaders, payload: {} });
     assert.equal(signedOut.statusCode, 200, signedOut.body);
-    assert.equal(signedOut.headers["cache-control"], "no-store");
+    assert.equal(signedOut.headers["cache-control"], "no-store, private");
     assert.equal((await post(command("60000000-0000-4000-8000-000000000014", version + 1, fixture.tenant_id))).statusCode, 401);
     assert.equal((await app.inject({ method: "GET", url: "/v1/auth/csrf", headers: { ...headers, cookie } })).statusCode, 401);
   } finally {

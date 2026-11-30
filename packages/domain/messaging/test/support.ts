@@ -72,6 +72,7 @@ export async function setupMessagingDatabase() {
         CREATE POLICY fixture_holds ON late_notice_hold FOR SELECT TO seats_app
           USING (tenant_id=NULLIF(current_setting('seats.tenant_id',true),'')::uuid);
         GRANT SELECT ON ward_messaging_policy,late_notice_hold TO seats_app;
+        ALTER TABLE provider_event ALTER COLUMN provider_time DROP NOT NULL;
         ALTER TABLE delivery_attempt ADD COLUMN submission_witness_version text,
           ADD COLUMN submission_witness_key_id uuid, ADD COLUMN submission_witness_mac text`);
       await ownerClient.query("UPDATE membership SET capabilities = ARRAY['member', 'messaging_worker', 'chase_seat']::text[]");
