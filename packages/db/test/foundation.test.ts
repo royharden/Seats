@@ -203,7 +203,7 @@ test("seats_authorize answers only for one identity in one ward", async () => {
   await ownerQuery(db.ownerUrl, "DELETE FROM identity_user WHERE id = $1", [user]);
 });
 
-async function assertIdentityProtection(ownerUrl: string) {
+async function assertIdentityProtection(ownerUrl: string, edition: "0005" | "current") {
   const flags = await ownerQuery<{ table_name: string; enabled: boolean; forced: boolean; worker_access: boolean }>(ownerUrl,
     `SELECT c.relname AS table_name, c.relrowsecurity AS enabled, c.relforcerowsecurity AS forced,
             has_table_privilege('seats_worker', c.oid, 'SELECT,INSERT,UPDATE,DELETE') AS worker_access
@@ -213,8 +213,16 @@ async function assertIdentityProtection(ownerUrl: string) {
   const policies = await ownerQuery(ownerUrl,
     `SELECT tablename, policyname, permissive, roles::text, cmd, qual, with_check FROM pg_policies
      WHERE schemaname = 'public' AND tablename = ANY($1::text[]) ORDER BY tablename, policyname`, [IDENTITY_TABLES]);
-  assert.deepEqual(policies, IDENTITY_TABLES.map((tablename) => ({ tablename, policyname: "identity_auth_service",
-    permissive: "PERMISSIVE", roles: "{seats_app}", cmd: "ALL", qual: "true", with_check: "true" })));
+  const expectedPolicies = IDENTITY_TABLES.flatMap((tablename) => {
+    const service = { tablename, policyname: "identity_auth_service", permissive: "PERMISSIVE",
+      roles: "{seats_app}", cmd: "ALL", qual: "true", with_check: "true" };
+    if (edition === "current" && tablename === "identity_session") {
+      return [service, { tablename, policyname: "identity_session_authorizer_lookup", permissive: "PERMISSIVE",
+        roles: "{seats_authorizer}", cmd: "SELECT", qual: "true", with_check: null }];
+    }
+    return [service];
+  });
+  assert.deepEqual(policies, expectedPolicies);
   const publicGrants = await ownerQuery(ownerUrl,
     `SELECT c.relname, a.privilege_type FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
      CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
@@ -226,8 +234,8 @@ test("every table the app role can write has forced tenant RLS (shared catalog c
   // what_bug_this_catches: a new tenant table shipped without forced RLS; leads call this helper too.
   const audit = await assertWritableTablesForceRls(db.ownerUrl);
   assert.ok(audit.writable.includes("tenant_marker") && audit.writable.includes("command_receipt"));
-  assert.deepEqual(audit.allowedGlobal, ["identity_account", "identity_session", "identity_user", "identity_verification"]);
-  await assertIdentityProtection(db.ownerUrl);
+  assert.deepEqual(audit.allowedGlobal, ["account_entry_challenge", "entry_verify_provider_binding", "identity_account", "identity_session", "identity_user", "identity_verification"]);
+  await assertIdentityProtection(db.ownerUrl, "current");
 });
 
 test("populated 0004 identity rows survive the additive RLS upgrade and repeated migration", async () => {
@@ -262,10 +270,10 @@ test("populated 0004 identity rows survive the additive RLS upgrade and repeated
     const beforeRows = await rows();
     assert.deepEqual(await migrate(prior.ownerUrl, migrationsDir, rolePasswords, ["0005_identity_forced_rls"]), ["0005_identity_forced_rls"]);
     assert.deepEqual(await rows(), beforeRows);
-    await assertIdentityProtection(prior.ownerUrl);
+    await assertIdentityProtection(prior.ownerUrl, "0005");
     assert.deepEqual(await migrate(prior.ownerUrl, migrationsDir, rolePasswords, ["0005_identity_forced_rls"]), []);
     assert.deepEqual(await rows(), beforeRows);
-    await assertIdentityProtection(prior.ownerUrl);
+    await assertIdentityProtection(prior.ownerUrl, "0005");
   } finally {
     await prior.drop();
   }
