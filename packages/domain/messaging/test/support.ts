@@ -56,6 +56,24 @@ export async function setupMessagingDatabase() {
     await ownerClient.connect();
     try {
       await ownerClient.query(await readFile(new URL("../sql/proposed-messaging.sql", import.meta.url), "utf8"));
+      // The current intent writer persists these nullable origin pins even for a non-publication
+      // intent. Apply the matching schema delta to this otherwise historical placeholder fixture.
+      await ownerClient.query(`ALTER TABLE message_intent
+        ADD COLUMN source_outbox_id uuid, ADD COLUMN plan_id uuid, ADD COLUMN assignment_id uuid,
+        ADD FOREIGN KEY (tenant_id, source_outbox_id) REFERENCES domain_outbox (tenant_id, outbox_id)`);
+      // D22 predates publication, late holds and native provider witnesses. Non-publication
+      // intents have no originating outbox. Keep the original RLS-protected ward switch
+      // authoritative for this fixture, including the current dispatcher's final SQL recheck.
+      await ownerClient.query(`CREATE VIEW ward_messaging_policy WITH (security_invoker=true) AS
+          SELECT tenant_id,stop_all FROM ward_text_switch_placeholder;
+        CREATE TABLE late_notice_hold (tenant_id uuid NOT NULL, outbox_id uuid NOT NULL, PRIMARY KEY(tenant_id,outbox_id));
+        ALTER TABLE late_notice_hold ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE late_notice_hold FORCE ROW LEVEL SECURITY;
+        CREATE POLICY fixture_holds ON late_notice_hold FOR SELECT TO seats_app
+          USING (tenant_id=NULLIF(current_setting('seats.tenant_id',true),'')::uuid);
+        GRANT SELECT ON ward_messaging_policy,late_notice_hold TO seats_app;
+        ALTER TABLE delivery_attempt ADD COLUMN submission_witness_version text,
+          ADD COLUMN submission_witness_key_id uuid, ADD COLUMN submission_witness_mac text`);
       await ownerClient.query("UPDATE membership SET capabilities = ARRAY['member', 'messaging_worker', 'chase_seat']::text[]");
       await ownerClient.query(
         `INSERT INTO recipient_placeholder (tenant_id, person_id, phone, status, locale, companionship_routed)

@@ -7,12 +7,20 @@ import test, { after, before } from "node:test";
 import { asTx, setTransactionContext } from "@seats/db";
 import { dispatchDue as dispatchDueSql, enqueueIntent, readExceptions, reconcileUncertain, recordProviderEvent } from "../src/outbound.ts";
 import { MockSmsSink, recipientPlaceholder, contactHash, type SmsProvider } from "../src/support.ts";
-import { createSqlDeliverySafety } from "../src/delivery-policy.ts";
+import type { DeliverySafety } from "../src/delivery-policy.ts";
 // Legacy SQL fixture explicitly supplies its placeholder recipient and unkeyed test identity.
 // These are NOT readiness bootstrap dependencies. ActualSQL successor requires the readiness delta.
+const fixtureSafety: DeliverySafety = {
+  contactToken: contactHash,
+  async stopAll(tx, auth) {
+    const rows = await tx.query<{ stop_all: boolean }>(
+      "SELECT stop_all FROM ward_text_switch_placeholder WHERE tenant_id=$1::uuid", [auth.tenantId]);
+    return rows.length !== 1 || rows[0]?.stop_all !== false;
+  },
+};
 const dispatchDue = (pool: Parameters<typeof dispatchDueSql>[0], auth: Parameters<typeof dispatchDueSql>[1],
   clock: Parameters<typeof dispatchDueSql>[2], provider: SmsProvider) =>
-  dispatchDueSql(pool,auth,clock,provider,createSqlDeliverySafety(contactHash),recipientPlaceholder);
+  dispatchDueSql(pool,auth,clock,provider,fixtureSafety,recipientPlaceholder);
 import { clock, setupMessagingDatabase, type MessagingDatabase } from "./support.ts";
 
 let db: MessagingDatabase;

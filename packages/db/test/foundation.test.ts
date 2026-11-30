@@ -518,8 +518,11 @@ test("phone sign-in authenticates, and only a person link plus membership author
     const cookie = cookieHeader(verified.headers["set-cookie"]);
     assert.match(cookie, /seats\.session_token=/);
     const sessionResponse = await app.inject({ method: "GET", url: "/v1/auth/get-session", headers: { ...headers, cookie } });
-    assert.equal(sessionResponse.statusCode, 200);
-    const userId = (sessionResponse.json() as { user: { id: string } }).user.id;
+    assert.equal(sessionResponse.statusCode, 403, "raw auth session reads stay closed");
+    const identities = await ownerQuery<{ id: string }>(db.ownerUrl,
+      "SELECT id FROM identity_user WHERE phone_number=$1 AND phone_number_verified", [phone]);
+    assert.equal(identities.length, 1, "the verified sign-in created exactly one identity");
+    const userId = identities[0]!.id;
     // Acquire the issued per-session token through the public route, never the helper or SQL.
     const csrfResponse = await app.inject({ method: "GET", url: "/v1/auth/csrf", headers: { ...headers, cookie } });
     assert.equal(csrfResponse.statusCode, 200);

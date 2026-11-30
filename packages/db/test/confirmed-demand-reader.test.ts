@@ -27,6 +27,9 @@ before(async()=>{
   pool=new pg.Pool({connectionString:db.appUrl,max:1});
   await ownerQuery(db.ownerUrl,"INSERT INTO person(person_id,display_name,created_at) VALUES($1,'Fictional adult',$3),($2,'Fictional child',$3)",[ADULT,CHILD,RECEIVED]);
   await ownerQuery(db.ownerUrl,"INSERT INTO membership(tenant_id,person_id,capabilities) VALUES($1,$2,ARRAY['member']),($1,$3,ARRAY['member'])",[fixture.tenant_id,ADULT,CHILD]);
+  await ownerQuery(db.ownerUrl,`INSERT INTO people_profile
+    (tenant_id,person_id,given_name,sex,car_seat_need,account_state,created_by,created_at)
+    SELECT tenant_id,person_id,'Fictional','unspecified','unknown','claimed',person_id,$1 FROM membership`,[RECEIVED]);
   for(const tenant of [fixture.tenant_id,fixture.other_tenant_id]){
     await ownerQuery(db.ownerUrl,`INSERT INTO event_series(tenant_id,series_id,label,start_local,duration_minutes,venue,effective_from,version)
       VALUES($1,$2,'Fictional Sunday','11:00',60,'Fictional venue','2026-10-11',1)`,[tenant,SERIES]);
