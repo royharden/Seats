@@ -74,8 +74,9 @@ BEGIN
       timing_ready_before_ms, timing_ready_after_ms, timing_validity_grace_ms, timing_effective_from, timing_effective_to)
     VALUES (v_tenant, p_occurrence, v_input, p_config_revision, p_authority_ref, p_policy_digest, false, v_publish,
       p_matrix_revision, 15, 4, 10000, 2000, 1,
-      'local-compose-timing-v1', p_fixture_ref, p_authority_ref, 'synthetic-fixture',
-      86400000, 3600000, 3600000, v_now - interval '1 day', v_now + interval '30 days')
+      'local-compose-timing-v2', p_fixture_ref, p_authority_ref, 'synthetic-fixture',
+      -- Five minutes on either side of pickup fits the synthetic 15-minute ride to the venue.
+      300000, 300000, 3600000, v_now - interval '1 day', v_now + interval '30 days')
     ON CONFLICT (tenant_id, occurrence_id) DO NOTHING;
 
   DELETE FROM public.supply_fixture_timing_fact f
