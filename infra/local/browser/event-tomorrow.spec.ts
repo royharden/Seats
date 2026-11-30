@@ -13,7 +13,7 @@ import {
   SLOW, planCommand, publishAndReplay, daytimeZone, notices, agreeToTexts, confirmRequestedRide, saveRideFacts, acceptMembership, approve, count, expect, reloadAndRecheck, rows, seedWard, setJoinCode, signIn, signUp, wardDates,
 } from "./journey-helpers.ts";
 
-test.use(SLOW);
+test.use({ ...SLOW, navigationTimeout: 90_000 });
 
 const DAY = 86_400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -49,10 +49,18 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   // both projects can share one fresh database.
   const n = testInfo.project.name === "narrow-360" ? 1 : testInfo.project.name === "desktop-wide" ? 2 : 3;
   const timezone = daytimeZone();
-  const joinCode = `RIDGE-${n}-2026`;
-  const rider = { name: "Erin", birthDate: "1990-04-11", phone: `+120255501${45 + n - 1}` };
-  const driver = { name: "Evan", birthDate: "1984-09-23", phone: `+120255501${47 + n - 1}` };
-  const ward = seedWard({ "ward-name": `Ridge Ward ${n}`, timezone, "leader-name": "Elise", "leader-phone": `+120255501${43 + n - 1}` });
+  // Separate fictional identities permit reruns while retaining earlier database evidence.
+  const run = Number(process.env.EVENT_RUN ?? 0);
+  if (!Number.isInteger(run) || run < 0 || run > 4) throw new Error("EVENT_RUN must be 0 through 4");
+  const phone = (index: number) => {
+    const suffix = run === 0 ? [43 + n - 1, 45 + n - 1, 47 + n - 1, n === 1 ? 49 : 60][index]!
+      : 62 + (run - 1) * 8 + (n - 1) * 4 + index;
+    return `+120255501${suffix}`;
+  };
+  const joinCode = `RIDGE-${n}-${2026 + run}`;
+  const rider = { name: "Erin", birthDate: "1990-04-11", phone: phone(1) };
+  const driver = { name: "Evan", birthDate: "1984-09-23", phone: phone(2) };
+  const ward = seedWard({ "ward-name": `Ridge Ward ${n} Run ${run}`, timezone, "leader-name": "Elise", "leader-phone": phone(0) });
 
   const leader = await signIn(browser, ward.invitationUrl, ward.leaderPhone);
   await setJoinCode(leader.page, joinCode);
@@ -294,7 +302,7 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   expect(await notices(ward.leaderPhone)).toHaveLength(0);
 
   const other = seedWard({ "ward-name": `Brookside Event Ward ${n}`, timezone, "leader-name": "Alma",
-    "leader-phone": n === 1 ? "+12025550149" : "+12025550160" });
+    "leader-phone": phone(3) });
   const outsider = await signIn(browser, other.invitationUrl, other.leaderPhone);
   const denials = await outsider.page.evaluate(async ({ ward, occurrence, request }) => {
     const results = [];
@@ -334,8 +342,8 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
     count(DISTINCT n.recipient_person_id)::int AS recipients FROM dispatch_plan p JOIN dispatch_publication_notice n
     USING(tenant_id,occurrence_id,plan_id) WHERE p.tenant_id=$1 AND p.occurrence_id=$2`,[ward.wardId,eventId]))
     .toEqual([{plans:1,notices:2,recipients:2}]);
-  const attempts = await rows<{ audience: string; client_ref: string; state: string; plan_id: string }>(
-    `SELECT n.recipient_audience AS audience, a.client_ref, i.state, p.plan_id
+  const attempts = await rows<{ audience: string; client_ref: string; state: string; attempt_state: string; plan_id: string }>(
+    `SELECT n.recipient_audience AS audience, a.client_ref, i.state, a.state AS attempt_state, p.plan_id
        FROM dispatch_plan p JOIN dispatch_publication_notice n USING (tenant_id, occurrence_id, plan_id)
        JOIN domain_outbox b ON b.tenant_id=n.tenant_id AND b.outbox_id=n.outbox_id
        JOIN message_intent i ON i.tenant_id=b.tenant_id AND i.source_outbox_id=b.outbox_id
@@ -346,12 +354,34 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   expect(new Set(attempts.map(row => row.client_ref)).size).toBe(2);
   for (const attempt of attempts) {
     expect(attempt.state).toBe("provider_accepted");
+    expect(attempt.attempt_state).toBe("provider_accepted");
     const entries = await notices(attempt.audience === "driver" ? driver.phone : rider.phone);
     expect(entries).toMatchObject([{ delivery: "mock", message: { clientRef: attempt.client_ref } }]);
   }
   await testInfo.attach("published event", { contentType: "application/json",
     body: JSON.stringify({ occurrenceId: eventId, planId: attempts[0]!.plan_id, revision: 1, acceptedNotices: attempts.length }) });
   for (const phone of [ward.leaderPhone,other.leaderPhone]) expect(await notices(phone)).toHaveLength(0);
+
+  // The leader cancels through the calendar command after the accepted notices are witnessed.
+  const cancel = await l.evaluate(async ({ wardId, occurrenceId }) => {
+    const headers = { "x-seats-ward": wardId };
+    const { csrfToken } = await (await fetch("/v1/auth/csrf", { headers, cache: "no-store" })).json();
+    const commandId = crypto.randomUUID();
+    const reply = await fetch("/v1/calendar/events", { method: "POST",
+      headers: { ...headers, "content-type": "application/json", "x-seats-csrf": csrfToken },
+      body: JSON.stringify({ command_id: commandId, tenant_context: wardId, expected_version: 1,
+        payload: { action: "cancel", occurrenceId } }) });
+    return { commandId, result: await reply.json() };
+  }, { wardId: ward.wardId, occurrenceId: eventId });
+  expect(cancel.result).toMatchObject({ family: "committed", occurrenceId: eventId, committedVersion: 2 });
+  expect(await rows(`SELECT o.status, f.previous_revision, f.revision, c.result->>'family' AS receipt
+    FROM occurrence o JOIN event_revision_fence f USING (tenant_id, occurrence_id, revision)
+    JOIN command_receipt c ON c.tenant_id=f.tenant_id AND c.actor_id=f.actor_id AND c.command_id=$3
+    WHERE o.tenant_id=$1 AND o.occurrence_id=$2 AND f.input_version=o.input_version`,
+    [ward.wardId, eventId, cancel.commandId])).toEqual([{ status: "cancelled", previous_revision: 1, revision: 2, receipt: "committed" }]);
+  expect(await count(`SELECT count(*) AS n FROM event_revision_notice_hold h JOIN dispatch_publication_notice n
+    USING (tenant_id, occurrence_id, outbox_id) WHERE h.tenant_id=$1 AND h.occurrence_id=$2 AND h.revision=2
+    AND NOT seats_publication_revision_open(h.tenant_id,h.outbox_id)`, [ward.wardId,eventId])).toBe(2);
 
   for (const seat of [leader, r, d]) await seat.context.close();
 });
