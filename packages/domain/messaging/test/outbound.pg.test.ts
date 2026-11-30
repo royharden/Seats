@@ -7,7 +7,7 @@ import test, { after, before } from "node:test";
 import { asTx, setTransactionContext } from "@seats/db";
 import { dispatchDue as dispatchDueSql, enqueueIntent, readExceptions, reconcileUncertain, recordProviderEvent } from "../src/outbound.ts";
 import { MockSmsSink, recipientPlaceholder, contactHash, type SmsProvider } from "../src/support.ts";
-import type { DeliverySafety } from "../src/delivery-policy.ts";
+import type { DeliverySafety } from "../src/outbound.ts";
 // Legacy SQL fixture explicitly supplies its placeholder recipient and unkeyed test identity.
 // These are NOT readiness bootstrap dependencies. ActualSQL successor requires the readiness delta.
 const fixtureSafety: DeliverySafety = {
