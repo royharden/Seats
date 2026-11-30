@@ -10,6 +10,7 @@
  * guards is changed. The database must carry the local marker role, which production never has.
  * Any refusal throws and the caller rolls the whole transaction back; publication then stays
  * unavailable, exactly as before this existed. */
+import { localPickupId } from "./local-compose-route-matrix.ts";
 import { canonicalDigest } from "../../../../packages/shared/src/digest.ts";
 import { bookedPickupDigest } from "../../../../packages/domain/demand/src/selected-request-data.ts";
 
@@ -240,7 +241,7 @@ export async function provisionLocalComposePublicationFacts(tx: OwnerTx,
   const snapshotDigest = bookedPickupDigest({ tenantId, snapshotId, personId: riderId, addressLine: s.address_line as string,
     source: s.source as "profile" | "entered", sourceRevision: s.source_revision as number | null });
   // The same synthetic start place the offer-time matrix (local-compose-offer-facts.ts) records.
-  const placeId = `lc-start-${occurrenceId.replaceAll("-", "")}`, candidateId = "local-compose-synthetic-candidate";
+  const placeId = localPickupId(occurrenceId), candidateId = "local-compose-synthetic-candidate";
   const providerResult = { schema: "seats.booked-pickup-place.v1", selectedCandidateId: candidateId,
     geocode: { provider: "geoapify", product_version: PRODUCT_VERSION, coordinate_revision: COORDINATE_REVISION, profile: "geocode",
       departure_bucket: null, generated_at: now, freshness_expires_at: until, storage_policy_id: STORAGE_POLICY, persistence_allowed: true,

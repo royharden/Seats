@@ -6,6 +6,7 @@
  * 20 minutes each way); nothing here calls a provider. Ordinary Sundays only. */
 import type { Tx } from "@seats/db";
 import type { MatrixEntry } from "../../../../packages/geo/src/matrix.ts";
+import { localRouteEntries } from "./local-compose-route-matrix.ts";
 import { planningConfigRevision, recordedMatrixDigest, type RecordedMatrixSource } from "../../../../packages/domain/dispatch/src/recorded-matrix-source.ts";
 import type { TimingScope } from "../../../../packages/domain/supply/src/offers.ts";
 import { POLICY_V2, policyDigest } from "../../../../packages/policy/src/version.ts";
@@ -14,7 +15,6 @@ const PROFILE = "drive";
 const CONFIG_REVISION = "local-compose-config-v1";
 const PLACE_REVISION = 1;
 const TRIP_MINUTES = 20, APPROACH_MINUTES = 0, RETURN_MINUTES = 20, BUFFER_MINUTES = 10;
-const GENERATED_AT = "2026-01-01T00:00:00.000Z", EXPIRES_AT = "2099-01-01T00:00:00.000Z";
 
 const DEPARTURES_SQL = `/* dispatch:local-compose-offer-departures */
   SELECT o.local_date::text AS local_date,
@@ -33,19 +33,7 @@ function matrixFor(occurrenceId: string, localDate: string): { source: RecordedM
   // Place ids follow the canonical pseudonymous form (4-64 of [A-Za-z0-9_-]); a colon is refused by the place code.
   const compact = occurrenceId.replaceAll("-", "");
   const origin = `lc-start-${compact}`, venue = `lc-venue-${compact}`;
-  const first = Date.parse(`${localDate}T00:00:00Z`) - 24 * 3_600_000;
-  const matrixEntries: MatrixEntry[] = [];
-  for (let hour = 0; hour < 72; hour += 1) {
-    const departureBucket = new Date(first + hour * 3_600_000).toISOString().slice(0, 13);
-    for (const [from, to] of [[origin, venue], [venue, origin]] as const) {
-      matrixEntries.push({ from: { placeId: from, revision: PLACE_REVISION }, to: { placeId: to, revision: PLACE_REVISION },
-        profile: PROFILE, departureBucket,
-        result: { provider: "geoapify", product_version: "local-compose-synthetic-v1", coordinate_revision: 1, profile: PROFILE,
-          departure_bucket: departureBucket, generated_at: GENERATED_AT, freshness_expires_at: EXPIRES_AT,
-          storage_policy_id: "local-compose-synthetic", persistence_allowed: true,
-          attribution: "Synthetic local estimate, not provider data", result: { seconds: TRIP_MINUTES * 60, measured: false } } });
-    }
-  }
+  const matrixEntries = localRouteEntries(occurrenceId, localDate, origin, venue, PLACE_REVISION);
   return { origin, venue, source: { matrixRevision: `local-compose:${occurrenceId}`, venuePlaceId: venue, venuePlaceRevision: PLACE_REVISION,
     matrixProfile: PROFILE, matrixEntries, matrixProvenance: "synthetic_external_estimate" } };
 }

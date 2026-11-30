@@ -8,6 +8,7 @@
  * nothing here calls a provider. Ordinary Sundays are left to local-compose-offer-facts.ts. */
 import type { Tx } from "@seats/db";
 import type { MatrixEntry } from "../../../../packages/geo/src/matrix.ts";
+import { localRouteEntries } from "./local-compose-route-matrix.ts";
 import { planningConfigRevision, recordedMatrixDigest, type RecordedMatrixSource } from "../../../../packages/domain/dispatch/src/recorded-matrix-source.ts";
 import type { TimingScope } from "../../../../packages/domain/supply/src/offers.ts";
 import { POLICY_V2, policyDigest } from "../../../../packages/policy/src/version.ts";
@@ -16,7 +17,6 @@ const PROFILE = "drive";
 const CONFIG_REVISION = "local-compose-event-config-v1";
 const ORIGIN_REVISION = 1;
 const TRIP_MINUTES = 20, APPROACH_MINUTES = 0, RETURN_MINUTES = 20, BUFFER_MINUTES = 10;
-const GENERATED_AT = "2026-01-01T00:00:00.000Z", EXPIRES_AT = "2099-01-01T00:00:00.000Z";
 
 const EVENT_SQL = `/* dispatch:local-compose-event-offer-event */
   SELECT o.local_date::text AS local_date, e.destination_place_id AS venue, e.destination_revision AS venue_revision
@@ -33,20 +33,7 @@ const PROVISION_SQL = `/* dispatch:local-compose-event-offer-facts */
 export function eventMatrixFor(occurrenceId: string, localDate: string, venue: string, venueRevision: number):
   { source: RecordedMatrixSource; origin: string } {
   const origin = `lc-start-${occurrenceId.replaceAll("-", "")}`;
-  const first = Date.parse(`${localDate}T00:00:00Z`) - 24 * 3_600_000;
-  const matrixEntries: MatrixEntry[] = [];
-  const ends = [[{ placeId: origin, revision: ORIGIN_REVISION }, { placeId: venue, revision: venueRevision }],
-    [{ placeId: venue, revision: venueRevision }, { placeId: origin, revision: ORIGIN_REVISION }]] as const;
-  for (let hour = 0; hour < 72; hour += 1) {
-    const departureBucket = new Date(first + hour * 3_600_000).toISOString().slice(0, 13);
-    for (const [from, to] of ends) {
-      matrixEntries.push({ from: { ...from }, to: { ...to }, profile: PROFILE, departureBucket,
-        result: { provider: "geoapify", product_version: "local-compose-synthetic-v1", coordinate_revision: 1, profile: PROFILE,
-          departure_bucket: departureBucket, generated_at: GENERATED_AT, freshness_expires_at: EXPIRES_AT,
-          storage_policy_id: "local-compose-synthetic", persistence_allowed: true,
-          attribution: "Synthetic local estimate, not provider data", result: { seconds: TRIP_MINUTES * 60, measured: false } } });
-    }
-  }
+  const matrixEntries = localRouteEntries(occurrenceId, localDate, origin, venue, venueRevision);
   return { origin, source: { matrixRevision: `local-compose-event:${occurrenceId}:${venueRevision}`, venuePlaceId: venue,
     venuePlaceRevision: venueRevision, matrixProfile: PROFILE, matrixEntries, matrixProvenance: "synthetic_external_estimate" } };
 }

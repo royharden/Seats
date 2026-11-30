@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { eventMatrixFor } from "./local-compose-event-offer-facts.ts";
 import { planningConfigRevision, recordedMatrixDigest, type RecordedMatrixSource } from "../../../../packages/domain/dispatch/src/recorded-matrix-source.ts";
 import { createStoredFixtureTimingDataParser } from "../../../../packages/domain/supply/src/stored-fixture-ports.ts";
-import type { MatrixEntry } from "../../../../packages/geo/src/matrix.ts";
+import { createTravelMatrix, type MatrixEntry } from "../../../../packages/geo/src/matrix.ts";
 import type { TimingScope } from "../../../../packages/domain/supply/src/offers.ts";
 
 const TENANT = "11111111-1111-4111-8111-111111111111", EVENT = "22222222-2222-4222-8222-222222222222";
@@ -75,4 +75,17 @@ test("the matrix depends only on the event and its destination revision", () => 
   assert.equal(stored("ridge-hall-1", 3).digest, stored("ridge-hall-1", 3).digest);
   assert.notEqual(stored("ridge-hall-1", 3).digest, stored("ridge-hall-1", 4).digest);
   assert.notEqual(stored("ridge-hall-1", 3).matrix.matrixRevision, stored("ridge-hall-1", 4).matrix.matrixRevision);
+});
+
+test("the solver can time every pickup hop in both directions at the stored venue revision", () => {
+  const { matrix, origin } = stored("ridge-hall-1", 3);
+  const travel = createTravelMatrix(matrix.matrixEntries as MatrixEntry[], {
+    now: "2026-11-29T20:00:00Z", provider: "geoapify", profile: "drive",
+  });
+  const start = { placeId: origin, revision: 1 };
+  const pickup = { placeId: `lc-pickup-${EVENT.replaceAll("-", "")}`, revision: 1 };
+  const venue = { placeId: "ridge-hall-1", revision: 3 };
+  for (const [from, to, minutes] of [[start, pickup, 5], [pickup, venue, 15], [venue, pickup, 15], [pickup, start, 5]] as const) {
+    assert.equal(travel.lookup(from, to, "2026-11-29T21").minutes, minutes);
+  }
 });
