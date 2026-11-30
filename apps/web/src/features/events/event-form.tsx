@@ -40,7 +40,14 @@ export function EventForm(p:EventFormProps):ReactElement{
  h("fieldset",{disabled:locked},h("legend",null,"Event details and coordination windows"),...(Object.keys(labels)as(keyof EventFields)[]).map(key=>h("label",{key},labels[key],h("input",{name:key,value:f[key],type:key==="date"?"date":key==="time"?"time":"text",placeholder:key.endsWith("Open")||["confirmationClose","publish","requestClose","driverClose","insertionClose"].includes(key)?"YYYY-MM-DDTHH:mm:ss.sssZ":undefined,onChange:(e:{target:{value:string}})=>change(key,e.target.value)}))),
  h("fieldset",null,h("legend",null,"Audience - approved-person selection"),p.selection.render(locked),p.selection.status==="ready"?h("p",null,ids.length?`${ids.length} selected accounts`:"Select at least one approved account before previewing."):h("p",{role:"status"},"Current audience selection is unavailable.")),h("button",{type:"button",disabled:p.selection.status!=="ready"||ids.length===0,onClick:inspect},"Preview event")),
  preview&&!usablePreview?h("p",{role:"status"},"Audience changed. Preview again before saving."):null,
- usablePreview?h("aside",{"aria-label":"Event preview"},h("p",null,`${usablePreview.tuple.startsAt} to ${usablePreview.tuple.endsAt} (${usablePreview.tuple.timezone})`),h("ul",null,...usablePreview.clocks.map(c=>h("li",{key:c.id},`${c.id}: ${c.at}`))),h("p",null,`${ids.length} selected audience accounts`)):null,
+ usablePreview ? h("aside", {"aria-label":"Event preview"},
+   h("p", null, usablePreview.draft.destination.label),
+   h("p", null, `${usablePreview.tuple.startsAt} to ${usablePreview.tuple.endsAt} (${usablePreview.tuple.timezone})`),
+   h("ul", null, ...usablePreview.clocks.map(clock => h("li", {key:clock.id},
+     clock.id, ": ", h("time", {dateTime:clock.at}, new Intl.DateTimeFormat("en-US", {
+       timeZone:usablePreview.tuple.timezone, dateStyle:"medium", timeStyle:"long",
+     }).format(new Date(clock.at)))))),
+   h("p", null, `${ids.length} selected audience accounts`)) : null,
  h("button",{type:"button",disabled:busy||done||staleEvent||(!retry&&!usablePreview),onClick:()=>save()},retry?"Retry same event command":p.existing?"Save event revision":"Create event"),
  p.existing?h("div",null,h("label",null,h("input",{type:"checkbox",checked:cancelConfirmed,disabled:locked,onChange:(e:{target:{checked:boolean}})=>setCancel(e.target.checked)}),"Confirm cancellation of this event"),h("button",{type:"button",disabled:locked||!cancelConfirmed,onClick:()=>save(true)},"Cancel event")):null,h("p",{role:"status","aria-live":"polite"},message));
 }

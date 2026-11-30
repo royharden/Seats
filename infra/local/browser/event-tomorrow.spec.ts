@@ -122,9 +122,11 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   // The deadlines are shown in the preview before anything is saved.
   const preview = form.getByRole("complementary", { name: "Event preview" });
   await expect(preview.getByText(`${iso(startsAt)} to ${iso(startsAt + 120 * 60_000)} (${timezone})`)).toBeVisible();
+  await expect(preview.getByText(`Ridge Hall ${n}`, { exact: true })).toBeVisible();
+  const localClock = new Intl.DateTimeFormat("en-US", { timeZone: timezone, dateStyle: "medium", timeStyle: "long" });
   for (const [id, at] of [["rider_ask", deadlines.requestOpen], ["ordinary_close", deadlines.confirmationClose], ["publish", deadlines.publish],
     ["new_request_close", deadlines.requestClose], ["driver_ask", deadlines.driverOpen], ["driver_offer_close", deadlines.driverClose]] as const) {
-    await expect(preview.getByText(`${id}: ${at}`, { exact: true })).toBeVisible();
+    await expect(preview.getByText(`${id}: ${localClock.format(new Date(at))}`, { exact: true })).toBeVisible();
   }
   expect(await count("SELECT count(*) AS n FROM occurrence WHERE tenant_id = $1 AND kind = 'one_off'", [ward.wardId]), "a preview saves nothing").toBe(0);
 
@@ -270,7 +272,7 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   await dp.getByRole("button", { name: "Offer to drive" }).click();
   await expect(dp.getByText("Acknowledgment recorded")).toBeVisible();
   await rp.getByRole("button", { name: "Request or check a ride" }).click();
-  await expect(rp.getByRole("region", { name: "Outbound status" }).getByText(/assigned|confirmed ride|driver/i).first()).toBeVisible();
+  await expect(rp.getByRole("region", { name: "Outbound status" }).getByText("assigned", { exact: true })).toBeVisible();
   await l.getByRole("button", { name: "Leader coordination" }).click();
   await expect(board.getByText("Assignment 1: Outbound — Assigned; driver acknowledged.")).toBeVisible();
   for (const phone of [rider.phone,driver.phone]) {
@@ -319,7 +321,23 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
     count(DISTINCT n.recipient_person_id)::int AS recipients FROM dispatch_plan p JOIN dispatch_publication_notice n
     USING(tenant_id,occurrence_id,plan_id) WHERE p.tenant_id=$1 AND p.occurrence_id=$2`,[ward.wardId,eventId]))
     .toEqual([{plans:1,notices:2,recipients:2}]);
-  for (const phone of [rider.phone,driver.phone]) expect(await notices(phone)).toHaveLength(1);
+  const attempts = await rows<{ audience: string; client_ref: string; state: string; plan_id: string }>(
+    `SELECT n.recipient_audience AS audience, a.client_ref, i.state, p.plan_id
+       FROM dispatch_plan p JOIN dispatch_publication_notice n USING (tenant_id, occurrence_id, plan_id)
+       JOIN domain_outbox b ON b.tenant_id=n.tenant_id AND b.outbox_id=n.outbox_id
+       JOIN message_intent i ON i.tenant_id=b.tenant_id AND i.source_outbox_id=b.outbox_id
+       JOIN delivery_attempt a ON a.tenant_id=i.tenant_id AND a.intent_id=i.intent_id
+      WHERE p.tenant_id=$1 AND p.occurrence_id=$2 AND p.plan_revision=1 ORDER BY n.recipient_audience`,
+    [ward.wardId, eventId]);
+  expect(attempts.map(row => row.audience)).toEqual(["driver", "requester"]);
+  expect(new Set(attempts.map(row => row.client_ref)).size).toBe(2);
+  for (const attempt of attempts) {
+    expect(attempt.state).toBe("provider_accepted");
+    const entries = await notices(attempt.audience === "driver" ? driver.phone : rider.phone);
+    expect(entries).toMatchObject([{ delivery: "mock", message: { clientRef: attempt.client_ref } }]);
+  }
+  await testInfo.attach("published event", { contentType: "application/json",
+    body: JSON.stringify({ occurrenceId: eventId, planId: attempts[0]!.plan_id, revision: 1, acceptedNotices: attempts.length }) });
   for (const phone of [ward.leaderPhone,other.leaderPhone]) expect(await notices(phone)).toHaveLength(0);
 
   for (const seat of [leader, r, d]) await seat.context.close();
