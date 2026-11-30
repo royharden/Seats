@@ -3,7 +3,12 @@
 CREATE FUNCTION public.seats_guard_publication_assignment_timing() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $guard$
 BEGIN
-  IF NOT OLD.active OR OLD.timing_revoked_at IS NOT NULL
+  -- Same deployment marker as seats_local_mock_delivery_admitted, whose EXECUTE privilege
+  -- belongs to the publication worker. The application cannot create or alter roles.
+  IF NEW.timing_qualification IS DISTINCT FROM 'synthetic-fixture'
+    OR NOT EXISTS (SELECT FROM pg_catalog.pg_roles marker WHERE marker.rolname='seats_local_mock_delivery'
+      AND NOT marker.rolcanlogin AND NOT marker.rolsuper AND NOT marker.rolbypassrls AND NOT marker.rolcreaterole)
+    OR NOT OLD.active OR OLD.timing_revoked_at IS NOT NULL
     OR NOT (ROW(OLD.stop_position, OLD.timing_departure_at, OLD.promised_pickup_offset_minutes,
       OLD.promised_dropoff_offset_minutes, OLD.ready_from_at, OLD.ready_until_at, OLD.promised_leg_end_at,
       OLD.timing_timezone, OLD.timing_fact_id, OLD.timing_source_revision, OLD.timing_matrix_revision,

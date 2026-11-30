@@ -305,3 +305,13 @@ test("missing or inverted authoritative resource windows never reserve guessed t
     assert.equal(f.plans.length, 0);
   }
 });
+
+test("publication accepts the final microsecond before the cutoff and refuses the boundary", async () => {
+  const f = fixture();
+  f.state = { ...f.state, automaticPublishBefore: "2026-10-11T12:30:00.000002Z" };
+  await f.prepare();
+  f.clock = ["2026-10-11 12:30:00.000002+00"];
+  assert.deepEqual(await publishSundayPlan(f.repo, f.command), { family: "cutoff_closed" });
+  f.clock = ["2026-10-11 12:30:00.000001+00"];
+  assert.equal((await publishSundayPlan(f.repo, f.command)).family, "committed");
+});

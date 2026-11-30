@@ -5,6 +5,7 @@
  * publication needs CURRENT reads after lock waits, PostgreSQL overlap/uniqueness
  * constraints and rollback on EVERY thrown error, including the
  * final clock check. In-memory tests establish orchestration, not those SQL claims. */
+import { databaseTimestampMicros } from "../../../shared/src/database-clock.ts";
 import { canonicalDigest } from "../../../shared/src/digest.ts";
 import { createHash } from "node:crypto";
 import { buildSundayMatchInput, type ConfirmedDemandSnapshot, type YesSupplySnapshot, type SundayContextSnapshot, type SundayMatchScope } from "../../../matching/src/sunday-input.ts";
@@ -233,10 +234,10 @@ function validateSelection(input: MatchInput, result: MatchResult): RouteCandida
 
 async function checkClock<Tx>(repo: SundayRepository<Tx>, tx: Tx, state: SundayState): Promise<void> {
   const now = await repo.databaseNow(tx);
-  const instant = now === null ? NaN : Date.parse(now);
+  const instant = databaseTimestampMicros(now);
   const cutoffValue = state.mode === "leader_event" ? state.eventPublishBefore : state.automaticPublishBefore;
-  const cutoff = typeof cutoffValue === "string" ? Date.parse(cutoffValue) : NaN;
-  if (!Number.isFinite(instant) || !Number.isFinite(cutoff)) throw new PublicationAbort({ family: "time_unverified" });
+  const cutoff = databaseTimestampMicros(cutoffValue);
+  if (instant === null || cutoff === null) throw new PublicationAbort({ family: "time_unverified" });
   if (instant >= cutoff) throw new PublicationAbort({ family: "cutoff_closed" });
 }
 
