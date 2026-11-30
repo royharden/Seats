@@ -74,10 +74,23 @@ test("RD-4b: notices due in quiet hours are held, released at the stored time ac
     // 3. A new worker starts, still inside the hold. It knows the stored time only from the database.
     const releaseAt = opening;
     assert.ok(Date.now() < releaseAt - 8000, "the hold ended before the restart could be shown; run again");
-    await startWorker();
-    await until("three seconds before the stored time", () => Date.now() >= releaseAt - 3000, 120_000);
-    assert.deepEqual(await sinkMessages(sinkPort), [], "a notice was released before its stored time");
-    assert.equal((await intents()).filter(row => row.state === "held_quiet").length, 4, "still held just before the stored time");
+    // Simulate a temporary resolver outage in this fresh fixture. The original
+    // permission is restored even when the assertions fail.
+    const resolver = "FUNCTION public.seats_resolve_publication_worker_source(uuid)";
+    await db.query(`REVOKE EXECUTE ON ${resolver} FROM seats_worker`);
+    try {
+      await startWorker();
+      await until("three seconds before the stored time", () => Date.now() >= releaseAt - 3000, 120_000);
+      assert.deepEqual(await sinkMessages(sinkPort), [], "a notice was released before its stored time");
+      await until("due resolver failure for this rider",
+        () => procs.logged("publication-notice-release-error", seed.rider.outboxId), 60_000, workerLog);
+      const held = (await intents()).find(row => row.source === seed.rider.outboxId);
+      assert.equal(held?.state, "held_quiet", "transient resolution failure must leave the row retryable");
+      assert.equal(held?.attempts, 0);
+      assert.deepEqual(await sinkMessages(sinkPort), []);
+    } finally {
+      await db.query(`GRANT EXECUTE ON ${resolver} TO seats_worker`);
+    }
 
     // 4. Released: the driver and the consenting rider get one notice each, at or after the stored time.
     let messages: SinkEntry[] = [];

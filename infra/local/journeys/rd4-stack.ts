@@ -90,6 +90,10 @@ export function stackProcesses(env: Record<string, string>) {
     "-f", path.join(here, "..", "compose.yaml"), ...args], { env: { ...process.env, SEATS_OWNER_ROOT: path.join(here, "..") }, windowsHide: true });
   let sink: ChildProcess | undefined, worker: ChildProcess | undefined;
   return { compose, sinkPort, publicBaseUrl, workerUrl, workerLog,
+    async logged(event: string, outboxId: string): Promise<boolean> {
+      const lines = compose ? (await docker("logs", "--tail", "200", "worker")).stdout.split(/\r?\n/) : workerLog;
+      return lines.some(line => line.includes(`"event":"${event}"`) && line.includes(outboxId));
+    },
     async startSink(): Promise<void> {
       if (compose) {
         await until("compose sink answering", async () => { try { await sinkMessages(sinkPort); return true; } catch { return false; } }, 20_000);
