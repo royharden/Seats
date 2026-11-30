@@ -41,6 +41,15 @@ import {
 } from "@seats/people";
 import { asMember, asPublic, body, scoped, invalidId, isUuid, observedOrigin, text, type RouteDeps } from "./http.ts";
 
+import { canonicalDigest } from "@seats/shared";
+import { POLICY_V2 } from "../../../../../packages/policy/src/version.ts";
+
+const ridePolicies = [
+  { label: "Ride matching policy", rules: POLICY_V2.rules, digest: canonicalDigest(POLICY_V2) },
+  { label: "Assignment contact policy", rules: "Assignment contact access ends three hours after the last promised leg.",
+    digest: canonicalDigest({ policy_id: "seats.assignment-contact", version: 1, post_last_promised_leg_ms: 10800000 }) },
+];
+
 const PRIVATE = NOT_AVAILABLE;
 
 /**
@@ -193,6 +202,22 @@ function routes(app: FastifyInstance, deps: RouteDeps): void {
   );
 
   // ---- Join code (BL-006 A3, G4). A super-leader sets the code; anyone with it asks to join and waits.
+  if (["local", "test"].includes(process.env.SEATS_ENV ?? "") && process.env.LOCAL_PUBLICATION_PROFILE === "local-compose") {
+    app.get("/v1/ride-policies", (request, reply) => asMember(deps, request, reply, async (tx, actor) => {
+      if (!actor.capabilities.includes("super-leader")) return refuse("forbidden", "seat", PRIVATE);
+      const rows = await tx.query<{policy_digest: string}>(`SELECT policy_digest FROM dispatch_policy_acceptance
+        WHERE tenant_id=$1 AND acceptance_authority_ref='leader-web-policy-v1'`, [actor.tenantId]);
+      return ok(ridePolicies.map(policy => ({ ...policy, accepted: rows.some(row => row.policy_digest === policy.digest) })));
+    }));
+    app.post("/v1/ride-policies", (request, reply) => asMember(deps, request, reply, async (tx, actor, identity) => {
+      const digest = body(request).digest;
+      if (!actor.capabilities.includes("super-leader")) return refuse("forbidden", "seat", PRIVATE);
+      if (!ridePolicies.some(policy => policy.digest === digest)) return refuse("invalid", "policy", "Reload the current policy.");
+      const rows = await tx.query<{accepted: boolean}>("SELECT public.seats_local_accept_ride_policy($1,$2) AS accepted",
+        [identity.authUserId, digest]);
+      return rows[0]?.accepted ? ok(true) : refuse("forbidden", "seat", PRIVATE);
+    }));
+  }
   app.put("/v1/join-code", (request, reply) => asMember(deps, request, reply, (tx, actor) => setJoinCode(tx, actor, deps.clock, text(body(request).code))));
 
   // Public. Rate-limited by contact and by the server-observed origin (review N8), never a client header.

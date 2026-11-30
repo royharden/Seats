@@ -1,3 +1,4 @@
+import { previewOneOffEvent } from "../../../../packages/domain/calendar/src/one-off-event.ts";
 /** Pure protocol tests with scripted SQL. These do not execute PostgreSQL,
  * establish runtime/source authority, accept a packet or prove a journey. */
 import assert from "node:assert/strict";
@@ -11,7 +12,10 @@ import { provisionStoredMatchingFacts, StoredMatchingFactsUnavailable, type Matc
 const id=(n:number)=>`10000000-0000-4000-8000-${String(n).padStart(12,"0")}`;
 const at=(h:string)=>`2026-10-18T${h}:00.000Z`;
 type Row=Record<string,unknown>;
-function fixture() {
+const draft={label:"Evening event",localDate:"2026-10-18",startLocal:"03:30",timezone:"UTC",durationMinutes:20,
+  destination:{label:"Hall",placeId:"venue",revision:1},deadlines:{requestOpensAt:at("00:10"),confirmationClosesAt:at("01:30"),
+  publishAt:at("02:00"),requestClosesAt:at("02:30")},driverOfferWindow:{opensAt:at("00:05"),closesAt:at("01:45")}};
+function fixture(event=false) {
   const booked={tenantId:id(1),snapshotId:id(5),personId:id(4),addressLine:"Unit 4 — immutable synthetic booking",source:"entered" as const,sourceRevision:null};
   const matrix:RecordedMatrixSource={matrixRevision:"synthetic-matrix-1",venuePlaceId:"venue",venuePlaceRevision:1,matrixProfile:"drive",
     matrixProvenance:"synthetic_external_estimate",matrixEntries:[{from:{placeId:"driver-home",revision:1},to:{placeId:"venue",revision:1},
@@ -39,6 +43,18 @@ function fixture() {
       startPoint:"Explicit driver start",earliestLeave:"02:00",originPlaceId:"driver-home",originPlaceRevision:1,destinationPlaceId:"venue",destinationPlaceRevision:1,
       departureAt:at("03:00"),reservationFrom:at("02:50"),reservationTo:at("03:30"),approachMinutes:10,returnMinutes:5,bufferMinutes:5,
       generatedAt:at("00:00"),freshnessExpiresAt:at("05:00"),provenanceRef:"Explicit synthetic driver timing"}]};
+  if(event){
+    p.schema="seats.one-off-matching-source-packet.v1";
+    p.eventPreviewDigest=previewOneOffEvent(draft,at("00:00")).digest;
+    const first=matrix.matrixEntries[0]!;
+    matrix.matrixEntries=[first,{...first,from:first.to,to:first.from,departureBucket:"2026-10-18T04",
+      result:{...first.result,departure_bucket:"2026-10-18T04"}}];
+    p.context.matrixDigest=recordedMatrixDigest(matrix);
+    p.context.effectiveConfigRevision=planningConfigRevision(p.context.configRevision,matrix);
+    p.timings=[...p.timings,{...p.timings[0]!,factId:id(14),sourceRef:"return-timing",leg:"return",
+      startPoint:"Event hall",earliestLeave:"03:55",originPlaceId:"venue",destinationPlaceId:"driver-home",
+      departureAt:at("04:00"),reservationFrom:at("03:50"),reservationTo:at("04:30")}];
+  }
   const q:MatchingWriterTransactionIdentity={operationAuthorityRef:"scripted grant; no actual authorization",loginRole:"synthetic_owner",database:"seats_scratch_source23",
     databaseOid:"123",systemIdentifier:"456",serverAddress:"127.0.0.1",serverPort:5432,backendPid:10,transactionId:"111",acceptedPacketDigest:canonicalDigest(p)};
   const request:Row={tenant_id:id(1),occurrence_id:id(2),request_id:id(6),version:3,occurrence_revision:1,requested_by:id(4),pickup_snapshot_id:id(5),
@@ -52,7 +68,7 @@ function fixture() {
   const driverRow:Row={person_id:id(8),profile_revision:2,membership_revision:"9",household_id:id(9),household_revision:2,
     vehicle_revision:3,setup_updated_at:at("00:00"),setup_exact_milliseconds:true,departure_date:"2026-10-18",departure_local:"03:00:00",occurrence_date:"2026-10-18",timezone:"UTC"};
   const state={now:at("01:00"),transactionId:"111",role:"synthetic_owner",superuser:true,backendPid:10,isolation:"read committed",input:2,
-    request,subjects,context,driverRow,driverMissing:false,afterWrite:false,afterAdvance:false,
+    eventRevision:1,eventDigest:p.eventPreviewDigest,request,subjects,context,driverRow,driverMissing:false,afterWrite:false,afterAdvance:false,
     oldOperation:[] as Row[],oldPlace:[] as Row[],hook:(_sql:string,_args:readonly unknown[])=>{}};
   const calls:{sql:string;args:readonly unknown[]}[]=[];
   const tx:PublicationTx=Object.freeze({async query<T extends Row>(sql:string,args:readonly unknown[]=[]):Promise<T[]> {
@@ -61,12 +77,14 @@ function fixture() {
     if(marker==="identity") rows=[{database:q.database,database_oid:q.databaseOid,system_identifier:q.systemIdentifier,server_address:q.serverAddress,
       server_port:q.serverPort,backend_pid:state.backendPid,transaction_id:state.transactionId,login_role:state.role,actor_role:state.role,superuser:state.superuser,
       can_login:true,isolation:state.isolation,read_only:"off",context_tenant:p.tenantId,context_actor:p.actorId,database_now:state.now}];
-    else if(marker==="occurrence") rows=[{tenant_id:p.tenantId,occurrence_id:p.occurrenceId,revision:1,input_version:state.input,status:"scheduled",kind:"sunday"}];
+    else if(marker==="occurrence") rows=[{tenant_id:p.tenantId,occurrence_id:p.occurrenceId,revision:1,input_version:state.input,status:"scheduled",kind:event?"one_off":"sunday"}];
+    else if(marker==="event-edition") rows=[{tenant_id:p.tenantId,occurrence_id:p.occurrenceId,revision:state.eventRevision,
+      input_version:state.input,preview_digest:state.eventDigest,draft,recorded_at:at("00:00")}];
     else if(marker==="request") rows=[state.request];
     else if(marker==="subjects") rows=state.subjects;
     else if(marker==="context") rows=[state.context];
     else if(marker==="accepted-identity") rows=[{id:p.source.acceptedBy}];
-    else if(marker==="driver") rows=state.driverMissing?[]:[state.driverRow];
+    else if(marker==="driver") rows=state.driverMissing?[]:[event?{...state.driverRow,departure_local:String(args[3]).slice(11,19)}:state.driverRow];
     else if(marker==="current-operation") rows=state.oldOperation;
     else if(marker==="current-place") rows=state.oldPlace;
     else if(marker==="captured-request") rows=[{occurrence_id:p.occurrenceId,pickup_snapshot_id:p.request.pickupSnapshotId}];
@@ -171,4 +189,27 @@ test("replacement is exact object/version/revision scoped and preserves historic
   assert.deepEqual(revocations[0]!.args.slice(1),[id(1),"old-operation","1",id(6),3]);
   assert.match(revocations[1]!.sql,/pickup_snapshot_id=\$5::uuid/);
   assert.ok(!h.calls.some(c=>/\bDELETE\b/.test(c.sql)));
+});
+
+test("one-off writes independent leg windows against the same preview and venue",async()=>{
+  const h=fixture(true),r=await h.run();
+  assert.deepEqual(r.timingFactIds,[id(11),id(14)]);
+  assert.deepEqual(h.calls.filter(c=>c.sql.includes("matching23:event-edition")).map(c=>c.args[3]),[2,2,3]);
+  assert.ok(h.calls.filter(c=>c.sql.includes("matching23:driver")).every(c=>c.sql.includes("AT TIME ZONE e.timezone") && c.args[5]===h.p.eventPreviewDigest));
+});
+test("stale revision before writes and changed preview after writes deny the packet",async()=>{
+  const early=fixture(true);early.state.eventRevision++;
+  await assert.rejects(early.run(),StoredMatchingFactsUnavailable);assert.equal(early.state.afterWrite,false);
+  const late=fixture(true);late.state.hook=()=>{if(late.state.afterAdvance)late.state.eventDigest="b".repeat(64);};
+  await assert.rejects(late.run(),StoredMatchingFactsUnavailable);assert.equal(late.state.afterAdvance,true);
+});
+test("two event legs cannot reserve the same vehicle during overlapping windows", async () => {
+  const h = fixture(true);
+  const first = h.p.timings[0]!;
+  const second = h.p.timings[1]!;
+  second.reservationFrom = first.reservationFrom;
+  second.reservationTo = first.reservationTo;
+  h.repin();
+  await assert.rejects(h.run(), StoredMatchingFactsUnavailable);
+  assert.equal(h.state.afterWrite, false);
 });

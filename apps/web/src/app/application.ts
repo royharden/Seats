@@ -267,7 +267,7 @@ export function mountSeats(element: HTMLElement, url = new URL(element.ownerDocu
       if (activity === "driver") return scope.wrap(mountDriverOffer(feature, { occurrence: event, csrf: csrfToken, onReauthorize: accessLost, onAuthorityLost: lost,
         allowNewOffer: picked.status === "scheduled" }));
       if (activity === "leader") {
-        const guarded = guardPublicationActivity(createLeaderPublicationClient(wardId, picked.occurrenceId, scope.fetcher)), root = createRoot(feature);
+        const guarded = guardPublicationActivity(createLeaderPublicationClient(wardId, picked.occurrenceId, scope.fetcher, picked.kind === "one_off" ? "leader_event" : "weekly_automatic")), root = createRoot(feature);
         root.render(createElement(LeaderPublicationBoard, { client: guarded.client, accessKey: `${sessionGeneration()}:${wardId}:${picked.occurrenceId}` }));
         return scope.wrap({ hasUncertainIntent: guarded.hasUncertainIntent, clear: guarded.clear, dispose() { guarded.clear(); root.unmount(); } });
       }

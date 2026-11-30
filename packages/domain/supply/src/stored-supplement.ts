@@ -150,7 +150,7 @@ export function createStoredSupplySupplement(options:StoredFixtureTimingOptions)
   const phone=await textPhone(guarded,s.driver_person_id);if(!phone||!text(phone.phone))return null;
   const consentArgs=[scope.tenantId,s.driver_person_id,phone.phone],consents=await query(SUPPLEMENT_CONSENT_SQL,consentArgs),c=consents[0];
   if(consents.length!==1||!c||!['given','stopped','disputed'].includes(String(c.state))||!text(c.route)||!uuid(c.recorded_by)||!(time(c.recorded_at)<=time(now)))return null;
-  const timingScope={tenantId:scope.tenantId,occurrenceId:scope.occurrenceId,occurrenceRevision:g.occurrenceRevision,inputVersion:g.numericInputVersion,
+  const timingScope={...(g.eventPreviewDigest === undefined ? {} : {eventPreviewDigest:g.eventPreviewDigest}),tenantId:scope.tenantId,occurrenceId:scope.occurrenceId,occurrenceRevision:g.occurrenceRevision,inputVersion:g.numericInputVersion,
    driverId:s.driver_person_id,vehicleId:s.vehicle_id,legs:[...s.legs],startPoint:s.start_point,earliestLeave:s.earliest_leave};
   const timingRead=structuredClone(await timing(tx,timingScope,access));await check();if(!timingRead)return null;
   const legRows=await query(SUPPLEMENT_LEGS_SQL,[scope.tenantId,s.offer_id]);

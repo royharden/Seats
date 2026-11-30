@@ -162,6 +162,14 @@ export async function chooseRideDate(page: Page, from: string, to: string): Prom
 
 /** The rider (date already chosen) saves a request for both legs and returns its id.
  * `formOpen`: the request form is already on screen, so the activity button is not pressed. */
+export async function saveRideFacts(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Your traveler facts" }).click();
+  await page.getByLabel("Sex for ride rules").selectOption("female");
+  await page.getByLabel("Car seat need").selectOption("none");
+  await page.getByRole("button", { name: "Save traveler facts" }).click();
+  await expect(page.getByText("Traveler facts saved.", { exact: false })).toBeVisible();
+}
+
 export async function requestBothLegs(page: Page, pickup: string, formOpen = false): Promise<string> {
   if (!formOpen) await page.getByRole("button", { name: "Request or check a ride" }).click();
   await page.getByLabel("Pickup address").fill(pickup);
@@ -177,4 +185,26 @@ export async function expectLegWords(page: Page, outbound: string, back: string)
   const status = page.getByRole("region", { name: "Your ride status" });
   await expect(status.getByRole("region", { name: "Outbound status" }).getByText(outbound, { exact: true })).toBeVisible();
   await expect(status.getByRole("region", { name: "Return status" }).getByText(back, { exact: true })).toBeVisible();
+}
+
+/** A real zone where the local hour is now between 09:00 and 18:59, so no notice is held for quiet hours. */
+export function daytimeZone(): string {
+  const zones = ["America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "Pacific/Honolulu",
+    "Pacific/Auckland", "Asia/Tokyo", "Asia/Kolkata", "Europe/Berlin", "Europe/London", "America/Sao_Paulo"];
+  const hour = (timeZone: string) => Number(new Intl.DateTimeFormat("en-US", { timeZone, hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+  const zone = zones.find((candidate) => hour(candidate) >= 9 && hour(candidate) < 19);
+  if (!zone) throw new Error("no daytime zone in the list");
+  return zone;
+}
+
+/** The notices (not one-time codes) the sink holds for one number. */
+export async function notices(phone: string) {
+  return (await sinkMessages(phone)).filter((record) => !/^MOCK OTP/.test(record.message.body ?? ""));
+}
+
+/** The member agrees to texts on the Text messages screen. */
+export async function agreeToTexts(seat: Seat): Promise<void> {
+  await seat.page.getByRole("button", { name: "Text messages", exact: true }).click();
+  await seat.page.getByRole("button", { name: "Agree to texts from Seats" }).click();
+  await expect(seat.page.getByText("Texts from Seats are on for your number.")).toBeVisible();
 }

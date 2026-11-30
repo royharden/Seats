@@ -53,6 +53,35 @@ export function mountJoinRequests(root: HTMLElement, options: JoinRequestsOption
     finally { if (method !== "GET") pending--; }
   }
 
+  const policies = element("section");
+  section.append(policies);
+  async function loadPolicies() {
+    const result = await send("GET", "/v1/ride-policies");
+    if (!current() || result?.status !== 200) return;
+    const entries = (result.body as {value?: unknown})?.value;
+    if (!Array.isArray(entries)) return;
+    policies.replaceChildren();
+    for (const policy of entries) {
+      if (!policy || typeof policy.label !== "string" || typeof policy.rules !== "string"
+        || typeof policy.digest !== "string" || typeof policy.accepted !== "boolean") continue;
+      policies.append(element("h3", policy.label), element("p", policy.rules));
+      if (policy.accepted) {
+        policies.append(element("p", policy.label + " accepted."));
+        continue;
+      }
+      const accept = element("button", "Accept " + policy.label.toLowerCase());
+      accept.type = "button";
+      accept.addEventListener("click", async () => {
+        accept.disabled = true;
+        const saved = await send("POST", "/v1/ride-policies", { digest: policy.digest });
+        if (!current()) return;
+        if (saved?.status === 200) await loadPolicies();
+        else { accept.disabled = false; say("The policy could not be accepted. Reload the current rules."); }
+      });
+      policies.append(accept);
+    }
+  }
+
   function render(rows: readonly Waiting[]) {
     list.replaceChildren();
     if (rows.length === 0) { list.append(element("p", "Nobody is waiting for approval.")); return; }
@@ -111,6 +140,7 @@ export function mountJoinRequests(root: HTMLElement, options: JoinRequestsOption
   });
   refresh.addEventListener("click", () => { void load(); });
   void load();
+  void loadPolicies();
   return {
     hasUncertainIntent: () => pending > 0,
     clear() { live = false; root.replaceChildren(); },

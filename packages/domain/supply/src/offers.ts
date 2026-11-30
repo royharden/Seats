@@ -6,6 +6,7 @@ import { canonicalDigest, type AuthorizedContext, type Clock, type CommandEnvelo
 import { z } from "zod";
 import { lockOccurrence, localDateKey, occurrenceClocks, clockInstant, type OccurrenceRecord } from "@seats/calendar";
 import { localDate, ageOn, assertIsoDate } from "../../people/src/dates.ts";
+import { currentEventOfferReceipt } from "./accepted-offer-receipt.ts";
 import { appendOutbox, lockCommand, priorReceipt, storeReceipt } from "../../demand/src/receipts.ts";
 import { driverEligibility, offerReadiness, readOfferFacts } from "./offer-facts.ts";
 import type { Leg } from "./rules.ts";
@@ -357,7 +358,7 @@ export async function withdrawDriverOffer(tx:Tx,actor:AuthorizedContext,envelope
 
 export async function readOwnSupply(tx:Tx,actor:AuthorizedContext,occurrenceId:string,clock:Clock){
   if(!(await contextCurrent(tx,actor)))return null;
-  const rows=await tx.query<{sunday:string;timezone:string;input_version:number}>(`/* supply:read-occurrence */ SELECT o.local_date::text AS sunday,t.timezone,o.input_version
+  const rows=await tx.query<{sunday:string;timezone:string;input_version:number;kind:string;revision:number}>(`/* supply:read-occurrence */ SELECT o.local_date::text AS sunday,t.timezone,o.input_version,o.kind,o.revision
     FROM occurrence o JOIN tenant t ON t.tenant_id=o.tenant_id WHERE o.tenant_id=$1::uuid AND o.occurrence_id=$2::uuid`,[actor.tenantId,occurrenceId]);
   const o=rows[0];if(!o)return null;
   const f=await readOfferFacts(tx,actor,localDate(clock.now(),o.timezone));
@@ -384,6 +385,16 @@ export async function readOwnSupply(tx:Tx,actor:AuthorizedContext,occurrenceId:s
   const missingDeclaration = f?.account_state === "claimed" && (typeof f.full_time_missionary !== "boolean"
     || f.missionary_recorded_by !== actor.actorId || !f.missionary_recorded_at || !Number.isFinite(Date.parse(f.missionary_recorded_at)));
   const driverFactRevision = missingDeclaration && Number.isSafeInteger(f?.profile_revision) ? f!.profile_revision : undefined;
+  if (o.kind === "one_off") {
+    const access = await readEventOfferWindow(tx,actor,occurrenceId,o.revision);
+    if (access.family !== "ready") return null;
+    for (const offer of offers) {
+      if (offer.status === "confirmed" && !await currentEventOfferReceipt(tx,actor.tenantId,occurrenceId,
+        actor.actorId,offer,o.revision,access.window.digest)) return null;
+    }
+    const final = await readEventOfferWindow(tx,actor,occurrenceId,o.revision);
+    if (final.family !== "ready" || final.window.digest !== access.window.digest) return null;
+  }
   return {driverFactRevision, firstVehicleNeedsLanguage: f?.message_language === null, firstVehicleNeedsHousehold: !f?.household_id,occurrenceId,inputVersion:String(o.input_version),tenantVersion:version[0].version,readiness,canDeclareFirstVehicle:canDeclareFirstVehicle(f,o.sunday,actor.actorId),rideAlongPeople,
     vehicle:f?.vehicle_id && f.vehicle_household_id===f.household_id ? {vehicleId:f.vehicle_id,label:f.vehicle_label,seatCount:f.seat_count,restraintPositions:f.restraint_positions,revision:f.vehicle_revision,retired:f.vehicle_retired} : null,
     offers:offers.map(v=>({offerId:v.offer_id,vehicleId:v.vehicle_id,status:v.status,legs:v.legs,rideAlongs:v.ride_alongs??null}))};

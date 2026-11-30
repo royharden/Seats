@@ -1,0 +1,320 @@
+// RD-5 journey on a running stack with a fresh database: the leader creates a special event dated
+// tomorrow in the web UI (local date, time, time zone, destination, explicit deadlines, both legs
+// arranged separately), sees the deadlines in a preview before saving, and finds the event after a
+// reload. An approved rider in a separate session selects the event and requests the outbound leg;
+// an approved driver offers the outbound leg on it. A member who is not a leader is refused when
+// creating an event. The database holds no job for the event dated before it was created, and the
+// ward's ordinary Sunday schedule is unchanged.
+//
+// The only seed is the ward and its first leader (the documented seed command). Everything else
+// goes through the web UI; the database is only read back. One-time codes come from the mock sink.
+import { test, type Page } from "@playwright/test";
+import {
+  SLOW, daytimeZone, notices, agreeToTexts, saveRideFacts, acceptMembership, approve, count, expect, reloadAndRecheck, rows, seedWard, setJoinCode, signIn, signUp, wardDates,
+} from "./journey-helpers.ts";
+
+test.use(SLOW);
+
+const DAY = 86_400_000;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+/** The UTC instant of a wall-clock time in a time zone (no DST fold or gap at 18:00 in practice). */
+function zonedInstant(localDate: string, time: string, timeZone: string): number {
+  const [y, m, d] = localDate.split("-").map(Number), [hh, mm] = time.split(":").map(Number);
+  const guess = Date.UTC(y!, m! - 1, d!, hh!, mm!);
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(new Date(guess));
+  const get = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  const shown = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+  return guess - (shown - guess);
+}
+
+/** Lists ride dates from..to and selects the one option for this event (by its name and date). */
+async function chooseEvent(page: Page, from: string, to: string, label: string): Promise<string> {
+  await page.getByLabel("From", { exact: true }).fill(from);
+  await page.getByLabel("Through", { exact: true }).fill(to);
+  await page.getByRole("button", { name: "Check ride dates" }).click();
+  const picker = page.getByRole("combobox", { name: "Ride date", exact: true });
+  const option = picker.locator("option", { hasText: `${label} · ${to}` });
+  await expect(option).toHaveCount(1);
+  const occurrenceId = (await option.getAttribute("value")) ?? "";
+  expect(occurrenceId).toMatch(/^[0-9a-f-]{36}$/);
+  await picker.selectOption(occurrenceId);
+  return occurrenceId;
+}
+
+test("a leader creates tomorrow's event; a rider requests and a driver offers on it; a non-leader is refused", async ({ browser }, testInfo) => {
+  test.setTimeout(600_000);
+  // Own ward and people per viewport project, distinct from the other journeys, so every spec and
+  // both projects can share one fresh database.
+  const n = testInfo.project.name === "narrow-360" ? 1 : testInfo.project.name === "desktop-wide" ? 2 : 3;
+  const timezone = daytimeZone();
+  const joinCode = `RIDGE-${n}-2026`;
+  const rider = { name: "Erin", birthDate: "1990-04-11", phone: `+120255501${45 + n - 1}` };
+  const driver = { name: "Evan", birthDate: "1984-09-23", phone: `+120255501${47 + n - 1}` };
+  const ward = seedWard({ "ward-name": `Ridge Ward ${n}`, timezone, "leader-name": "Elise", "leader-phone": `+120255501${43 + n - 1}` });
+
+  const leader = await signIn(browser, ward.invitationUrl, ward.leaderPhone);
+  await setJoinCode(leader.page, joinCode);
+  await leader.page.getByRole("button", { name: "Accept ride matching policy" }).click();
+  await expect(leader.page.getByText("Ride matching policy accepted.")).toBeVisible();
+  await leader.page.getByRole("button", { name: "Accept assignment contact policy" }).click();
+  await expect(leader.page.getByText("Assignment contact policy accepted.")).toBeVisible();
+  const r = await signUp(browser, ward.invitationUrl, rider, joinCode);
+  const d = await signUp(browser, ward.invitationUrl, driver, joinCode);
+  await approve(leader.page, rider.name);
+  await approve(leader.page, driver.name);
+  await acceptMembership(r.page, "Rider");
+  await acceptMembership(d.page, "Driver");
+  await saveRideFacts(r.page);
+  await saveRideFacts(d.page);
+  await agreeToTexts(r);
+  await agreeToTexts(d);
+
+  const { today } = wardDates(timezone);
+  const tomorrow = iso(Date.parse(`${today}T00:00:00Z`) + DAY).slice(0, 10);
+  const twoWeeks = iso(Date.parse(`${today}T00:00:00Z`) + 14 * DAY).slice(0, 10);
+  const l = leader.page;
+
+  // The leader lists the next two weeks first, so the ordinary Sundays are what they will stay.
+  await l.getByLabel("From", { exact: true }).fill(today);
+  await l.getByLabel("Through", { exact: true }).fill(twoWeeks);
+  await l.getByRole("button", { name: "Check ride dates" }).click();
+  await expect(l.getByText(/Choose a (Sunday )?ride date|No ride dates are available/).first()).toBeVisible();
+  const sundays = () => rows(`SELECT o.occurrence_id::text, o.local_date::text, o.start_local::text, o.status, o.revision, o.input_version,
+      o.publication_revision, s.label, s.version FROM occurrence o JOIN event_series s ON s.tenant_id = o.tenant_id AND s.series_id = o.series_id
+    WHERE o.tenant_id = $1 AND o.kind = 'sunday' ORDER BY o.local_date`, [ward.wardId]);
+  const sundaysBefore = await sundays();
+
+  // --- The leader creates the event in the UI. Deadlines are explicit UTC instants; requests and
+  // driver offers open two minutes from now, everything else closes hours before tomorrow 18:00.
+  const label = `Ridge service day ${n}`;
+  const startsAt = zonedInstant(tomorrow, "18:00", timezone);
+  const opens = Math.ceil((Date.now() + 120_000) / 1000) * 1000;
+  const deadlines = {
+    requestOpen: iso(opens), confirmationClose: iso(startsAt - 4 * 3_600_000), publish: iso(startsAt - 3 * 3_600_000),
+    requestClose: iso(startsAt - 2 * 3_600_000), driverOpen: iso(opens), driverClose: iso(startsAt - 3 * 3_600_000),
+  };
+  await l.getByRole("button", { name: "Create a special event" }).click();
+  const form = l.getByRole("region", { name: "Coordinate an event" });
+  await expect(form.getByRole("heading", { name: "Create an event" })).toBeVisible();
+  await expect(form.getByText("Outbound and return rides are arranged separately.", { exact: false })).toBeVisible();
+  await form.getByLabel("Event name").fill(label);
+  await form.getByLabel("Local event date").fill(tomorrow);
+  await form.getByLabel("Local start time").fill("18:00");
+  await form.getByLabel("Time zone (IANA)").fill(timezone);
+  await form.getByLabel("Duration (minutes)").fill("120");
+  await form.getByLabel("Destination name").fill(`Ridge Hall ${n}`);
+  await form.getByLabel("Destination place reference").fill(`ridge-hall-${n}`);
+  await form.getByLabel("Destination revision").fill("1");
+  await form.getByLabel("Rider requests open (UTC)").fill(deadlines.requestOpen);
+  await form.getByLabel("Rider confirmation closes (UTC)").fill(deadlines.confirmationClose);
+  await form.getByLabel("Publish assignments (UTC)").fill(deadlines.publish);
+  await form.getByLabel("Rider requests close (UTC)").fill(deadlines.requestClose);
+  await form.getByLabel("Driver offers open (UTC)").fill(deadlines.driverOpen);
+  await form.getByLabel("Driver offers close (UTC)").fill(deadlines.driverClose);
+  const invited = form.getByRole("group", { name: "People invited to this event" });
+  await invited.getByLabel(rider.name, { exact: true }).check();
+  await invited.getByLabel(driver.name, { exact: true }).check();
+  await expect(form.getByRole("button", { name: "Create event" })).toBeDisabled();
+  await form.getByRole("button", { name: "Preview event" }).click();
+
+  // The deadlines are shown in the preview before anything is saved.
+  const preview = form.getByRole("complementary", { name: "Event preview" });
+  await expect(preview.getByText(`${iso(startsAt)} to ${iso(startsAt + 120 * 60_000)} (${timezone})`)).toBeVisible();
+  for (const [id, at] of [["rider_ask", deadlines.requestOpen], ["ordinary_close", deadlines.confirmationClose], ["publish", deadlines.publish],
+    ["new_request_close", deadlines.requestClose], ["driver_ask", deadlines.driverOpen], ["driver_offer_close", deadlines.driverClose]] as const) {
+    await expect(preview.getByText(`${id}: ${at}`, { exact: true })).toBeVisible();
+  }
+  expect(await count("SELECT count(*) AS n FROM occurrence WHERE tenant_id = $1 AND kind = 'one_off'", [ward.wardId]), "a preview saves nothing").toBe(0);
+
+  const createSent = l.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/v1/calendar/events");
+  await form.getByRole("button", { name: "Create event" }).click();
+  const createRequest = await createSent;
+  const created = (await (await createRequest.response())!.json()) as { family: string; occurrenceId: string; committedVersion: number };
+  expect(created).toMatchObject({ family: "committed", committedVersion: 1 });
+  await expect(form.getByText("Event saved.")).toBeVisible();
+  const eventId = created.occurrenceId;
+
+  const stored = await rows<{ local_date: string; start_local: string; status: string; timezone: string; starts_at: string; destination_place_id: string;
+    publish_at: string; driver_offer_opens_at: string; series_kind: string }>(
+    `SELECT o.local_date::text, to_char(o.start_local, 'HH24:MI') AS start_local, o.status, e.timezone,
+       to_char(e.starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS starts_at, e.destination_place_id,
+       to_char(e.publish_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS publish_at,
+       to_char(e.driver_offer_opens_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS driver_offer_opens_at, s.kind AS series_kind
+     FROM occurrence o JOIN one_off_event e ON e.tenant_id = o.tenant_id AND e.occurrence_id = o.occurrence_id
+     JOIN event_series s ON s.tenant_id = o.tenant_id AND s.series_id = o.series_id
+     WHERE o.tenant_id = $1 AND o.occurrence_id = $2 AND o.kind = 'one_off'`, [ward.wardId, eventId]);
+  expect(stored).toEqual([{ local_date: tomorrow, start_local: "18:00", status: "scheduled", timezone, starts_at: iso(startsAt),
+    destination_place_id: `ridge-hall-${n}`, publish_at: deadlines.publish, driver_offer_opens_at: deadlines.driverOpen, series_kind: "one_off" }]);
+  expect(await count("SELECT count(*) AS n FROM occurrence_member_grant WHERE tenant_id = $1 AND occurrence_id = $2 AND revoked_at IS NULL",
+    [ward.wardId, eventId]), "the two invited people").toBe(2);
+
+  // After reload the event is there for the leader.
+  await reloadAndRecheck(l);
+  expect(await chooseEvent(l, today, tomorrow, label)).toBe(eventId);
+
+  // --- A member who is not a leader is refused when creating an event: in the UI, and when the
+  // leader's own create command is sent from the rider's session with a new command id.
+  const rp = r.page;
+  await rp.getByRole("button", { name: "Create a special event" }).click();
+  await expect(rp.getByText("You do not currently have permission to manage events.")).toBeVisible();
+  const leaderBody = JSON.parse(createRequest.postData() ?? "{}") as Record<string, unknown>;
+  const refused = await rp.evaluate(async ({ wardId, body }) => {
+    const csrf = (await (await fetch("/v1/auth/csrf", { credentials: "same-origin", cache: "no-store", headers: { "x-seats-ward": wardId } })).json()) as { csrfToken: string };
+    const response = await fetch("/v1/calendar/events", { method: "POST", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-seats-ward": wardId, "x-seats-csrf": csrf.csrfToken }, body: JSON.stringify(body) });
+    return { status: response.status, body: (await response.json()) as { family?: string } };
+  }, { wardId: ward.wardId, body: { ...leaderBody, command_id: crypto.randomUUID() } });
+  expect(refused.status).toBe(403);
+  expect(refused.body.family).toBe("forbidden");
+  expect(await count("SELECT count(*) AS n FROM occurrence WHERE tenant_id = $1 AND kind = 'one_off'", [ward.wardId]), "the refusal stored no event").toBe(1);
+
+  // Requests and driver offers open at `opens`; wait for it on the real clock.
+  const wait = opens + 2_000 - Date.now();
+  if (wait > 0) await rp.waitForTimeout(wait);
+
+  // --- The rider selects the event and requests the outbound leg only.
+  await reloadAndRecheck(rp);
+  expect(await chooseEvent(rp, today, tomorrow, label)).toBe(eventId);
+  await rp.getByRole("button", { name: "Request or check a ride" }).click();
+  await rp.getByLabel("Pickup address").fill(`${n}4 Fictional Lane`);
+  await rp.getByLabel("Return ride needed").uncheck();
+  await expect(rp.getByLabel("Outbound ride needed")).toBeChecked();
+  const requestSent = rp.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/v1/demand/requests");
+  await rp.getByRole("button", { name: "Save request" }).click();
+  const requested = (await (await (await requestSent).response())!.json()) as { family: string; requestId: string };
+  expect(requested.family).toBe("committed");
+  const status = rp.getByRole("region", { name: "Your ride status" });
+  await expect(status.getByRole("region", { name: "Outbound status" }).getByText("requested", { exact: true })).toBeVisible();
+  const legs = () => rows<{ leg: string; active: boolean }>(
+    "SELECT leg, active FROM request_rider_leg WHERE tenant_id = $1 AND request_id = $2 AND occurrence_id = $3 ORDER BY leg",
+    [ward.wardId, requested.requestId, eventId]);
+  expect((await legs()).filter((leg) => leg.active).map((leg) => leg.leg)).toEqual(["outbound"]);
+  await reloadAndRecheck(rp);
+  expect(await chooseEvent(rp, today, tomorrow, label)).toBe(eventId);
+  await rp.getByRole("button", { name: "Request or check a ride" }).click();
+  await expect(rp.getByRole("region", { name: "Your ride status" }).getByRole("region", { name: "Outbound status" })
+    .getByText("requested", { exact: true })).toBeVisible();
+  expect(await count("SELECT count(*) AS n FROM ride_request WHERE tenant_id = $1 AND occurrence_id = $2", [ward.wardId, eventId]), "one request on the event").toBe(1);
+
+  // --- The driver declares a vehicle and offers the outbound leg on the event.
+  const dp = d.page;
+  await reloadAndRecheck(dp);
+  expect(await chooseEvent(dp, today, tomorrow, label)).toBe(eventId);
+  await dp.getByRole("button", { name: "Offer to drive" }).click();
+  const missionary = dp.getByRole("group", { name: "Are you currently a full-time missionary?" });
+  const vehicle = dp.getByRole("group", { name: "Declare your first vehicle" });
+  const offer = dp.getByRole("region", { name: "Offer a ride" });
+  await expect(missionary.or(vehicle).first()).toBeVisible();
+  if (await missionary.isVisible()) {
+    await missionary.getByLabel("No").check();
+    await dp.getByRole("button", { name: "Save driver status" }).click();
+  }
+  await expect(vehicle).toBeVisible();
+  const household = dp.getByLabel(/Create my household in this community/);
+  if (await household.count()) await household.check();
+  await dp.getByLabel("Vehicle name").fill(`Green van ${n}`);
+  await dp.getByLabel("Usable seats including the driver").fill("6");
+  await dp.getByLabel("Usable child-restraint positions").fill("0");
+  await dp.getByLabel("Volunteer preference").selectOption("every_week");
+  await dp.getByLabel("I have a current driver's license.").check();
+  await dp.getByLabel("I volunteer to drive.").check();
+  await dp.getByRole("button", { name: "Save vehicle" }).click();
+  await expect(offer).toBeVisible();
+  await offer.getByRole("group", { name: "Offer outbound" }).getByLabel("Yes").check();
+  await offer.getByRole("group", { name: "Offer return" }).getByLabel("No").check();
+  await offer.getByLabel("Start point").fill(`${n}2 Fictional Court`);
+  await offer.getByLabel("Earliest leave (local time)").fill("16:30");
+  await offer.getByLabel("I confirm this is the complete outbound ride-along list, including nobody if empty.").check();
+  const offerSent = dp.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/v1/supply/offers");
+  await offer.getByRole("button", { name: "Save offer" }).click();
+  const offered = (await (await (await offerSent).response())!.json()) as { family: string; eventPreviewDigest?: string };
+  expect(offered.family, JSON.stringify(offered)).toBe("committed");
+  expect(offered.eventPreviewDigest).toMatch(/^[a-f0-9]{64}$/);
+  const saved = dp.getByRole("region", { name: "Your saved offers" });
+  await expect(saved.getByRole("heading", { name: "Saved availability offer" })).toBeVisible();
+  await expect(saved.getByText("Return: Not offered.")).toBeVisible();
+  expect(await rows(`SELECT l.leg FROM supply_offer o JOIN supply_offer_leg l ON l.tenant_id = o.tenant_id AND l.offer_id = o.offer_id
+    WHERE o.tenant_id = $1 AND o.occurrence_id = $2 ORDER BY l.leg`, [ward.wardId, eventId])).toEqual([{ leg: "outbound" }]);
+  await reloadAndRecheck(dp);
+  expect(await chooseEvent(dp, today, tomorrow, label)).toBe(eventId);
+  await dp.getByRole("button", { name: "Offer to drive" }).click();
+  await expect(saved.getByRole("heading", { name: "Saved availability offer" })).toBeVisible();
+  await expect(saved.getByText("Return: Not offered.")).toBeVisible();
+
+  await chooseEvent(l, today, tomorrow, label);
+  await l.getByRole("button", { name: "Leader coordination" }).click();
+  const board = l.getByRole("region", { name: "Leader ride plan" });
+  await board.getByRole("button", { name: "Prepare validated plan" }).click();
+  await expect(board.getByText("1 legs covered; 0 legs with leaders.")).toBeVisible({ timeout: 120_000 });
+  const publishing = l.waitForResponse(response => response.url().endsWith("/publish") && response.request().method() === "POST",
+    { timeout: 120_000 });
+  await board.getByRole("button", { name: "Publish this validated plan" }).click();
+  expect((await publishing).status()).toBe(200);
+  await board.getByRole("button", { name: "Reload current plan" }).click();
+  await expect(board.getByText("Assignment 1: Outbound — Assigned; driver not acknowledged.")).toBeVisible();
+
+  await dp.getByRole("button", { name: "Reload my published plan" }).click();
+  await dp.getByRole("button", { name: "Acknowledge this outbound plan" }).click();
+  await expect(dp.getByText("Acknowledgment recorded")).toBeVisible();
+  expect(await rows(`SELECT p.plan_revision, l.direction, l.request_id::text FROM dispatch_plan p
+    JOIN occurrence o USING (tenant_id,occurrence_id) JOIN dispatch_driver_ack a USING (tenant_id,plan_id)
+    JOIN dispatch_assignment_leg l ON l.tenant_id=a.tenant_id AND l.route_id=a.route_id
+    WHERE p.tenant_id=$1 AND p.occurrence_id=$2 AND p.plan_revision=o.publication_revision AND l.active`,
+    [ward.wardId,eventId])).toEqual([{plan_revision:1,direction:"outbound",request_id:requested.requestId}]);
+
+  for (const page of [dp, rp, l]) {
+    await reloadAndRecheck(page);
+    await chooseEvent(page, today, tomorrow, label);
+  }
+  await dp.getByRole("button", { name: "Offer to drive" }).click();
+  await expect(dp.getByText("Acknowledgment recorded")).toBeVisible();
+  await rp.getByRole("button", { name: "Request or check a ride" }).click();
+  await expect(rp.getByRole("region", { name: "Outbound status" }).getByText(/assigned|confirmed ride|driver/i).first()).toBeVisible();
+  await l.getByRole("button", { name: "Leader coordination" }).click();
+  await expect(board.getByText("Assignment 1: Outbound — Assigned; driver acknowledged.")).toBeVisible();
+  for (const phone of [rider.phone,driver.phone]) {
+    await expect.poll(async () => (await notices(phone)).length, { timeout: 90_000 }).toBe(1);
+  }
+  expect(await notices(ward.leaderPhone)).toHaveLength(0);
+
+  const other = seedWard({ "ward-name": `Brookside Event Ward ${n}`, timezone, "leader-name": "Alma",
+    "leader-phone": n === 1 ? "+12025550149" : "+12025550160" });
+  const outsider = await signIn(browser, other.invitationUrl, other.leaderPhone);
+  const denials = await outsider.page.evaluate(async ({ ward, occurrence, request }) => {
+    const results = [];
+    for (const path of [`/v1/dispatch/occurrences/${occurrence}`, `/v1/demand/requests/${request}`]) {
+      const reply = await fetch(path, { credentials: "same-origin", headers: { "x-seats-ward": ward } });
+      results.push({ status: reply.status, body: await reply.text() });
+    }
+    return results;
+  }, { ward: ward.wardId, occurrence: eventId, request: requested.requestId });
+  for (const denial of denials) {
+    expect([403, 404]).toContain(denial.status);
+    for (const privateValue of [requested.requestId, rider.name, driver.name]) expect(denial.body).not.toContain(privateValue);
+  }
+  expect(await notices(other.leaderPhone)).toHaveLength(0);
+  await outsider.context.close();
+
+  // --- No timer or job for the event is dated before the event was created, and the ordinary
+  // Sunday schedule is unchanged.
+  const createdAt = (await rows<{ at: string }>(
+    "SELECT recorded_at::text AS at FROM one_off_event_revision WHERE tenant_id = $1 AND occurrence_id = $2 AND revision = 1", [ward.wardId, eventId]))[0]!.at;
+  expect(await count("SELECT count(*) AS n FROM domain_outbox WHERE tenant_id = $1 AND payload->>'occurrenceId' = $2 AND created_at < $3::timestamptz",
+    [ward.wardId, eventId, createdAt]), "no outbox row for the event is dated before it was created").toBe(0);
+  expect(await count(`SELECT count(*) AS n FROM pgboss.job WHERE data::text LIKE '%' || $1 || '%'
+      AND (start_after < $2::timestamptz OR created_on < $2::timestamptz)`, [eventId, createdAt]),
+    "no queued job for the event is dated before it was created").toBe(0);
+  const timerTable = (await rows<{ reg: string | null }>("SELECT to_regclass('public.event_timer')::text AS reg"))[0]?.reg;
+  if (timerTable) {
+    const timers = await rows<{ row: Record<string, unknown> }>("SELECT to_jsonb(t) AS row FROM event_timer t WHERE t.occurrence_id = $1", [eventId]);
+    for (const { row } of timers) for (const [key, value] of Object.entries(row)) {
+      if (/_at$/.test(key) && typeof value === "string") expect(Date.parse(value), `event_timer.${key}`).toBeGreaterThanOrEqual(Date.parse(createdAt));
+    }
+  }
+  expect(await sundays(), "the ordinary Sunday schedule is unchanged").toEqual(sundaysBefore);
+  expect(await count("SELECT count(*) AS n FROM occurrence WHERE tenant_id = $1 AND kind = 'one_off'", [ward.wardId])).toBe(1);
+
+  for (const seat of [leader, r, d]) await seat.context.close();
+});

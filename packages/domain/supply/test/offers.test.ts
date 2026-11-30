@@ -182,6 +182,12 @@ test("accepted one-off uses only its stored response window and the selected leg
   assert.equal(result.family,"committed");assert.deepEqual(tx.legs.map(l=>l.leg),["outbound"]);assert.equal(tx.reservations.length,2);
   const retry=await saveDriverOffer(tx,actor,e,{now:()=>closes},source);
   assert.equal(retry.family,"already_applied");assert.equal(retry.offerId,result.offerId);assert.equal(tx.outbox.length,1);
+  assert.equal((await readOwnSupply(tx,actor,occurrence,clock))?.offers[0]?.offerId,result.offerId);
+  tx.revision++;
+  assert.equal(await readOwnSupply(tx,actor,occurrence,clock),null);
+  tx.revision--;
+  tx.eventWindow.digest="b".repeat(64);
+  assert.equal(await readOwnSupply(tx,actor,occurrence,clock),null);
   const receipts=structuredClone(tx.receipts);
   tx.revision=2;tx.eventWindow.digest="b".repeat(64);tx.offers[0]!.status="withdrawn";
   assert.deepEqual(await saveDriverOffer(tx,actor,e,clock,source),{family:"event_revised",commandId:e.command_id});

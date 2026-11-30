@@ -17,9 +17,10 @@ const CHILD2 = "22222222-2222-4222-8222-222222222222";
 const H = "ffffffff-ffff-4fff-8fff-ffffffffffff";
 function fixture() {
   let hook: ((phase: string, sql?: string) => void | Promise<void>) | undefined;
+  let approved = true;
   let accessValid = true; const clocks: string[] = [];
   const scope = { tenantId: T, occurrenceId: O, inputVersion: "7" };
-  const occurrence = { sunday: "2026-10-18", status: "scheduled", revision: 2, input_version: 7, fresh_answers_from: null as string | null, context_tenant: T, isolation: "read committed", timezone: "America/New_York", local_today: "2026-10-17", database_now: "2026-10-17T15:00:00Z" };
+  const occurrence = { kind:"sunday", event_digest:null as string|null, sunday: "2026-10-18", status: "scheduled", revision: 2, input_version: 7, fresh_answers_from: null as string | null, context_tenant: T, isolation: "read committed", timezone: "America/New_York", local_today: "2026-10-17", database_now: "2026-10-17T15:00:00Z" };
   let stateTransform: ((row: typeof occurrence) => void) | undefined;
   let lastState: typeof occurrence | undefined;
   const driver = { person_id: D, account_state: "claimed", birth_date: "1980-01-01" as string | null, profile_revision: 3, membership_revision: "12", member_active: true, full_time_missionary: false as boolean | null, missionary_recorded_at: "2026-10-16T17:00:00Z" as string | null, missionary_recorded_by: D };
@@ -44,6 +45,8 @@ function fixture() {
     assert.equal(failSql, false, "synthetic SQL failure"); calls.push({ sql, params: structuredClone(params) }); await hook?.("query", sql);
     if (sql === HELD_SUPPLY_STATE_SQL) { snapshots++; lastState = { ...occurrence }; stateTransform?.(lastState); return [lastState]; }
     if (sql === HELD_SUPPLY_DRIVER_SQL) return [{ ...driver }];
+    if (sql.includes("SELECT e.preview_digest")) return [{preview_digest:occurrence.event_digest}];
+    if (sql.includes("FROM occurrence_member_grant")) return approved ? [{ approved:true }] : [];
     if (sql === SUPPLY_SNAPSHOT_SQL) { snapshots++; return [{ ...occurrence }]; }
     if (sql === YES_SUPPLY_SQL) return rows;
     if (sql === SUPPLY_PEOPLE_SQL) return people;
@@ -66,6 +69,7 @@ function fixture() {
   } } as unknown as HeldPublicationSupplyAccess<Tx>;
   const reader = createHeldPublicationSqlSupplyReader(deps as HeldSupplySqlDependencies);
   return { scope, occurrence, stored, people, extra, receipt, calls, deps, tx, access, driver, clocks,
+    revokeAudience:()=>{approved=false;},
     setStateTransform: (value: typeof stateTransform) => { stateTransform = value; }, get lastState() { return lastState; },
     setHook: (value: typeof hook) => { hook = value; }, invalidate: () => { accessValid = false; },
     held: (s = scope, actualTx = tx, a = access) => reader.yesOffersForHeldPublication(s, actualTx, a),
@@ -229,4 +233,27 @@ test("capture regression: stale state result cannot change to the requested vers
   });
   assert.equal((await f.held()).ok, false); assert.equal(mutated, true);
   assert.equal(f.calls.some(c => c.sql === YES_SUPPLY_SQL), false);
+});
+
+test("held event supply requires the accepted revision and digest for this offer",async()=>{
+  const f=fixture(), digest="a".repeat(64);
+  Object.assign(f.occurrence,{kind:"one_off",event_digest:digest});
+  Object.assign(f.receipt,{event_revision:2,event_digest:digest});
+  f.stored.channel="app";
+  (f.deps as HeldSupplySqlDependencies).supplement=async grant=>{
+    assert.equal(grant.eventPreviewDigest,digest);
+    return f.extra;
+  };
+  assert.equal((await f.held()).ok,true);
+  Object.assign(f.receipt,{event_revision:1});
+  assert.equal((await f.held()).ok,false);
+  Object.assign(f.receipt,{event_revision:2,event_digest:"b".repeat(64)});
+  assert.equal((await f.held()).ok,false);
+  Object.assign(f.receipt,{event_digest:digest});
+  f.stored.status="withdrawn";
+  assert.equal((await f.held()).ok,false);
+  f.stored.status="confirmed";
+  assert.equal((await f.held({...f.scope,tenantId:D})).ok,false);
+  f.revokeAudience();
+  assert.equal((await f.held()).ok,false);
 });

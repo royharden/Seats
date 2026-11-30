@@ -1,3 +1,4 @@
+import { saveRideFacts } from "./journey-helpers.ts";
 // RD-3 journey on a running stack with a fresh database: a driver declares a vehicle and offers the
 // outbound leg only, the leader publishes from the publication board, the rider gets an outbound
 // ride and an honest "no return yet", and the driver acknowledges.
@@ -14,8 +15,18 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { expect as baseExpect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 
-// The NUC is shared and a cold API answers its first requests in seconds, so UI waits get 20 s.
-const expect = baseExpect.configure({ timeout: 20_000 });
+// The NUC is shared: a cold API answered its first request in 35 s and later ones in up to 12 s on
+// 28 Nov 2026, so UI waits get 30 s (as in journey-helpers.ts).
+// Prepare and publish re-check every stored fact in one transaction; on a loaded NUC that took up
+// to 100 s (28 Nov 2026), so those two clicks wait for their own response instead.
+const expect = baseExpect.configure({ timeout: 30_000 });
+const PLAN_WAIT = 240_000;
+async function planCommand(page: Page, button: ReturnType<Page["getByRole"]>, command: "prepare" | "publish"): Promise<number> {
+  const answered = page.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname.endsWith(`/${command}`), { timeout: PLAN_WAIT });
+  await button.click({ timeout: PLAN_WAIT });
+  return (await answered).status();
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..", "..");
@@ -96,11 +107,29 @@ async function acceptMembership(page: Page, role: "Rider" | "Driver"): Promise<v
 }
 
 /** After a reload nothing private is restored; the person asks again and the server answers from the session. */
+/** The driver agrees to texts (publication needs a recorded text choice for the driver). */
+async function agreeToTexts(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Text messages" }).click();
+  await page.getByRole("button", { name: "Agree to texts from Seats" }).click();
+  await expect(page.getByText("Texts are on.", { exact: false })).toBeVisible();
+}
+
 async function reloadAndRecheck(page: Page): Promise<void> {
   await page.reload();
   await expect(page.getByRole("button", { name: "Sign out" })).toHaveCount(0);
   await page.getByRole("button", { name: "Recheck community access" }).click();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+}
+
+// Fictional people per viewport project and per run: a fresh database needs RD3_RUN unset; a rerun
+// on a used database takes RD3_RUN=1..4 so ward names and phones (+1 202 555 0100-0199) do not repeat.
+// Each run uses 20 numbers: the publish test slots 0-4 per project, the cancel test 10-14.
+function people(project: string, offset: 0 | 10) {
+  const n = project === "narrow-360" ? 1 : project === "desktop-wide" ? 2 : 3;
+  const run = Number(process.env.RD3_RUN ?? "0");
+  if (!Number.isInteger(run) || run < 0 || run > 4) throw new Error("RD3_RUN must be 0 to 4");
+  const phone = (slot: number) => `+12025550${100 + ((run * 20 + (offset === 10 ? 50 : 0) + (n - 1) * 5 + slot) % 100)}`;
+  return { n, run, phone, tag: `${run}${n}${offset ? "c" : ""}` };
 }
 
 function wardDates(timeZone: string): { today: string; nextSunday: string } {
@@ -140,21 +169,16 @@ async function requestBothLegs(page: Page, pickup: string): Promise<string> {
 
 test("driver offers outbound only, leader publishes, rider has outbound and no return yet, driver acknowledges", async ({ browser }, testInfo) => {
   test.setTimeout(240_000);
-  // Fictional people per viewport project and per run: a fresh database needs RD3_RUN unset; a rerun
-  // on a used database takes RD3_RUN=1..9 so ward names and phones (+1 202 555 01xx) do not repeat.
-  const n = testInfo.project.name === "narrow-360" ? 1 : testInfo.project.name === "desktop-wide" ? 2 : 3;
-  const run = Number(process.env.RD3_RUN ?? "0");
-  const phone = (slot: number) => `+12025550${100 + run * 10 + (n - 1) * 5 + slot}`;
-  const tag = `${run}${n}`;
+  const { n, phone, tag } = people(testInfo.project.name, 0);
   const timezone = "America/New_York";
   const joinCode = `RIVER-${tag}-2026`;
-  const rider = { name: `Rosa${tag}`, birthDate: "1990-05-17", phone: phone(1) };
-  const driver = { name: `Dan${tag}`, birthDate: "1985-09-03", phone: phone(3) };
+  const rider = { name: "Rosa", birthDate: "1990-05-17", phone: phone(1) };
+  const driver = { name: "Dan", birthDate: "1985-09-03", phone: phone(3) };
   // Seen on 21 Nov 2026 (runs 1 and 5): after the API has been idle, its first request takes 3 to 5 s
   // (new database connection), and the entry screen then stays on disabled buttons. That is a
   // known product weakness; this journey asks the API once first so it is not about that.
   await fetch(`http://127.0.0.1:${envValue("WEB_PORT")}/v1/auth/csrf`).catch(() => undefined);
-  const ward = seedWard({ "ward-name": `Riverside Ward ${tag}`, timezone, "leader-name": `Lena${tag}`, "leader-phone": phone(0) });
+  const ward = seedWard({ "ward-name": `Riverside Ward ${tag}`, timezone, "leader-name": "Lena", "leader-phone": phone(0) });
   // --- RD-2's steps: leader signs in and sets the join code; rider, second rider and driver sign up; leader approves.
   const leader = await open(browser, ward.invitationUrl);
   await leader.page.getByRole("button", { name: "Sign in to an existing account" }).click();
@@ -164,6 +188,10 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   await leader.page.getByLabel("New community join code").fill(joinCode);
   await leader.page.getByRole("button", { name: "Set join code" }).click();
   await expect(leader.page.getByText("Join code set.")).toBeVisible();
+  await leader.page.getByRole("button", { name: "Accept ride matching policy" }).click();
+  await expect(leader.page.getByText("Ride matching policy accepted.")).toBeVisible();
+  await leader.page.getByRole("button", { name: "Accept assignment contact policy" }).click();
+  await expect(leader.page.getByText("Assignment contact policy accepted.")).toBeVisible();
   const riderSeat = await open(browser, ward.invitationUrl);
   await signUp(riderSeat.page, rider, joinCode);
   const driverSeat = await open(browser, ward.invitationUrl);
@@ -175,13 +203,16 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   }
   await acceptMembership(riderSeat.page, "Rider");
   await acceptMembership(driverSeat.page, "Driver");
+  await saveRideFacts(driverSeat.page);
 
+  await saveRideFacts(riderSeat.page);
   const { today, nextSunday } = wardDates(timezone);
   const occurrenceId = await chooseRideDate(riderSeat.page, today, nextSunday);
   const requestId = await requestBothLegs(riderSeat.page, `${n}2 Fictional Lane`);
 
-  // --- The driver declares a vehicle and offers outbound only, declining return.
+  // --- The driver agrees to texts, declares a vehicle and offers outbound only, declining return.
   const d = driverSeat.page;
+  await agreeToTexts(d);
   expect(await chooseRideDate(d, today, nextSunday)).toBe(occurrenceId);
   await d.getByRole("button", { name: "Offer to drive" }).click();
   // The driver page asks one thing at a time: missionary status, then the first vehicle, then the offer.
@@ -232,10 +263,11 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   expect(await chooseRideDate(l, today, nextSunday)).toBe(occurrenceId);
   await l.getByRole("button", { name: "Leader coordination" }).click();
   const board = l.getByRole("region", { name: "Leader ride plan" });
-  await expect(board.getByText("No published plan yet.", { exact: false })).toBeVisible();
-  await board.getByRole("button", { name: "Prepare validated plan" }).click();
+  await expect(board.getByText("No published plan yet.", { exact: false }).first()).toBeVisible();
+  expect(await planCommand(l, board.getByRole("button", { name: "Prepare validated plan" }), "prepare")).toBe(200);
   await expect(board.getByText("1 legs covered; 1 legs with leaders.")).toBeVisible();
-  await board.getByRole("button", { name: "Publish this validated plan" }).click();
+  expect(await planCommand(l, board.getByRole("button", { name: "Publish this validated plan" }), "publish")).toBe(200);
+  await board.getByRole("button", { name: "Reload current plan" }).click();
   await expect(board.getByText("Assignment 1: Outbound — Assigned; driver not acknowledged.")).toBeVisible();
   await expect(board.getByText(/Request leg 1: Return — With leaders\./)).toBeVisible();
 
@@ -250,9 +282,9 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   expect(first.outbox).toBe(1);
 
   // Publishing again adds nothing.
-  await board.getByRole("button", { name: "Prepare validated plan" }).click();
+  await planCommand(l, board.getByRole("button", { name: "Prepare validated plan" }), "prepare");
   const again = board.getByRole("button", { name: "Publish this validated plan" });
-  if (await again.count()) await again.click();
+  if (await again.count()) await planCommand(l, again, "publish");
   await board.getByRole("button", { name: "Reload current plan" }).click();
   await expect(board.getByText("Assignment 1: Outbound — Assigned; driver not acknowledged.")).toBeVisible();
   expect(await stored()).toEqual(first);
@@ -282,7 +314,7 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   await expect(rideStatus.getByRole("region", { name: "Return status" }).getByText(/no return|not yet|with leaders|unmet/i).first()).toBeVisible();
 
   // --- A member of another ward is refused.
-  const other = seedWard({ "ward-name": `Lakeside Ward ${tag}`, timezone, "leader-name": `Omar${tag}`, "leader-phone": phone(4) });
+  const other = seedWard({ "ward-name": `Lakeside Ward ${tag}`, timezone, "leader-name": "Omar", "leader-phone": phone(4) });
   const outsider = await open(browser, other.invitationUrl);
   await outsider.page.getByRole("button", { name: "Sign in to an existing account" }).click();
   await phoneCode(outsider.page, other.leaderPhone);
@@ -306,9 +338,101 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   for (const seat of [leader, riderSeat, driverSeat, outsider]) await seat.context.close();
 });
 
-// RD-3 also asks: "a request cancelled before publication is not assigned". Found on the running
-// stack on 21 Nov 2026: the rider has no way to cancel. The web request screen has no cancel
-// control and the API has no cancel command (routes/demand has only POST /v1/demand/requests and
-// two reads). The first-Sunday publication path also accepts exactly one request per occurrence.
-// This stays a visible open item until the product has a cancel path; it is not covered above.
-test.fixme("a request cancelled before publication is not assigned", async () => {});
+// RD-3 also asks: "a request cancelled before publication is not assigned". The cancel step is
+// RD-2b's (cancel-stop.spec.ts). It runs in its own ward: the first-Sunday publication path covers
+// exactly one request per Sunday and refuses a Sunday that has any other request, cancelled or not
+// (first-sunday-coverage.ts), so a cancelled request beside the published one would block it.
+test("a request cancelled before publication is not assigned", async ({ browser }, testInfo) => {
+  test.setTimeout(300_000);
+  const { n, phone, tag } = people(testInfo.project.name, 10);
+  const timezone = "America/New_York";
+  const joinCode = `CANCEL-${tag}-2026`;
+  const rider = { name: "Cara", birthDate: "1991-02-11", phone: phone(1) };
+  const driver = { name: "Drew", birthDate: "1984-07-21", phone: phone(2) };
+  await fetch(`http://127.0.0.1:${envValue("WEB_PORT")}/v1/auth/csrf`).catch(() => undefined);
+  const ward = seedWard({ "ward-name": `Cedar Ward ${tag}`, timezone, "leader-name": "Lou", "leader-phone": phone(0) });
+  const leader = await open(browser, ward.invitationUrl);
+  await leader.page.getByRole("button", { name: "Sign in to an existing account" }).click();
+  await phoneCode(leader.page, ward.leaderPhone);
+  await expect(leader.page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await leader.page.getByRole("button", { name: "Join requests", exact: true }).click();
+  await leader.page.getByLabel("New community join code").fill(joinCode);
+  await leader.page.getByRole("button", { name: "Set join code" }).click();
+  await expect(leader.page.getByText("Join code set.")).toBeVisible();
+  await leader.page.getByRole("button", { name: "Accept ride matching policy" }).click();
+  await expect(leader.page.getByText("Ride matching policy accepted.")).toBeVisible();
+  await leader.page.getByRole("button", { name: "Accept assignment contact policy" }).click();
+  await expect(leader.page.getByText("Assignment contact policy accepted.")).toBeVisible();
+  const riderSeat = await open(browser, ward.invitationUrl);
+  await signUp(riderSeat.page, rider, joinCode);
+  const driverSeat = await open(browser, ward.invitationUrl);
+  await signUp(driverSeat.page, driver, joinCode);
+  await leader.page.getByRole("button", { name: "Check join requests" }).click();
+  for (const person of [rider, driver]) {
+    await leader.page.getByRole("button", { name: `Approve ${person.name}` }).click();
+    await expect(leader.page.getByText(`Approved ${person.name}.`)).toBeVisible();
+  }
+  await acceptMembership(riderSeat.page, "Rider");
+  await acceptMembership(driverSeat.page, "Driver");
+  await saveRideFacts(driverSeat.page);
+
+  // --- The rider asks for both legs, then cancels before anything is published.
+  const r = riderSeat.page;
+  await saveRideFacts(r);
+  const { today, nextSunday } = wardDates(timezone);
+  const occurrenceId = await chooseRideDate(r, today, nextSunday);
+  const requestId = await requestBothLegs(r, `${n}4 Fictional Court`);
+  await r.getByRole("button", { name: "Cancel this ride request" }).click();
+  await expect(r.getByText("This cancels both your outbound and return ride for this date.")).toBeVisible();
+  await r.getByRole("button", { name: "Yes, cancel my request" }).click();
+  await expect(r.getByText("Your ride request is cancelled.")).toBeVisible();
+
+  // --- A driver offers outbound for that Sunday.
+  const d = driverSeat.page;
+  await agreeToTexts(d);
+  expect(await chooseRideDate(d, today, nextSunday)).toBe(occurrenceId);
+  await d.getByRole("button", { name: "Offer to drive" }).click();
+  const status = d.getByRole("group", { name: "Are you currently a full-time missionary?" });
+  const vehicle = d.getByRole("group", { name: "Declare your first vehicle" });
+  const offer = d.getByRole("region", { name: "Offer a ride" });
+  await expect(status.or(vehicle).first()).toBeVisible();
+  if (await status.count()) {
+    await status.getByLabel("No").check();
+    await d.getByRole("button", { name: "Save driver status" }).click();
+  }
+  await expect(vehicle).toBeVisible();
+  const language = d.getByLabel("Preferred message language");
+  if (await language.count()) await language.selectOption("en");
+  const household = d.getByLabel(/Create my household in this community/);
+  if (await household.count()) await household.check();
+  await d.getByLabel("Vehicle name").fill(`Green van ${n}`);
+  await d.getByLabel("Usable seats including the driver").fill("5");
+  await d.getByLabel("Usable child-restraint positions").fill("0");
+  await d.getByLabel("Volunteer preference").selectOption("every_week");
+  await d.getByLabel("I have a current driver's license.").check();
+  await d.getByLabel("I volunteer to drive.").check();
+  await d.getByRole("button", { name: "Save vehicle" }).click();
+  await expect(offer).toBeVisible();
+  await offer.getByRole("group", { name: "Offer outbound" }).getByLabel("Yes").check();
+  await offer.getByRole("group", { name: "Offer return" }).getByLabel("No").check();
+  await offer.getByLabel("Start point").fill(`${n}6 Fictional Garage`);
+  await offer.getByLabel("Earliest leave (local time)").fill("08:00");
+  await offer.getByLabel("I confirm this is the complete outbound ride-along list, including nobody if empty.").check();
+  await offer.getByRole("button", { name: "Save offer" }).click();
+  await expect(d.getByRole("region", { name: "Your saved offers" }).getByRole("heading", { name: "Saved availability offer" })).toBeVisible();
+
+  // --- The leader tries to plan that Sunday: there is nothing to assign, and nothing is assigned.
+  const l = leader.page;
+  expect(await chooseRideDate(l, today, nextSunday)).toBe(occurrenceId);
+  await l.getByRole("button", { name: "Leader coordination" }).click();
+  const board = l.getByRole("region", { name: "Leader ride plan" });
+  const prepared = await planCommand(l, board.getByRole("button", { name: "Prepare validated plan" }), "prepare");
+  expect(prepared, "no plan can be prepared from a cancelled request").not.toBe(200);
+  await expect(board.getByRole("button", { name: "Publish this validated plan" })).toHaveCount(0);
+  expect(await rows("SELECT state FROM request_leg WHERE tenant_id = $1 AND request_id = $2 ORDER BY leg", [ward.wardId, requestId]))
+    .toEqual([{ state: "cancelled" }, { state: "cancelled" }]);
+  expect(await count("SELECT count(*) AS n FROM dispatch_assignment_leg WHERE tenant_id = $1 AND occurrence_id = $2", [ward.wardId, occurrenceId])).toBe(0);
+  expect(await count("SELECT count(*) AS n FROM dispatch_plan WHERE tenant_id = $1 AND occurrence_id = $2", [ward.wardId, occurrenceId])).toBe(0);
+  expect(await count("SELECT count(*) AS n FROM domain_outbox WHERE tenant_id = $1 AND intent = 'messaging.dispatch'", [ward.wardId])).toBe(0);
+  for (const seat of [leader, riderSeat, driverSeat]) await seat.context.close();
+});

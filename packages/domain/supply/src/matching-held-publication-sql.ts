@@ -2,11 +2,13 @@ import type { Tx } from "@seats/db";
 import type { HeldPublicationSupplyAccess } from "../../dispatch/src/producer-bindings.ts";
 import { createYesSupplyReader, type SupplySnapshotGrant, type StoredYes, type YesSupplyResult } from "./matching-supply.ts";
 import { createSupplySqlFactPorts, type SqlSupplyGrant, type SupplySqlDependencies } from "./matching-supply-sql.ts";
+import { currentEventOfferReceipt } from "./accepted-offer-receipt.ts";
 import { ageOn } from "./rules.ts";
 
 export interface HeldSqlSupplyGrant extends SqlSupplyGrant {
   /** Observed database clock immediately before the disposition port, not request time. */
   databaseNow: string;
+  eventPreviewDigest?: string;
 }
 export interface HeldSupplySqlDependencies extends Omit<SupplySqlDependencies, "localDate" | "disposition" | "supplement"> {
   disposition(grant: HeldSqlSupplyGrant, stored: StoredYes, tx: Tx): ReturnType<SupplySqlDependencies["disposition"]>;
@@ -19,13 +21,18 @@ export interface HeldSupplySqlDependencies extends Omit<SupplySqlDependencies, "
  * occurrence and input locks; this reader does not assert selected resource locks.
  */
 export const HELD_SUPPLY_STATE_SQL = `WITH observed AS MATERIALIZED (SELECT clock_timestamp() AS now)
- SELECT o.local_date::text AS sunday, o.status, o.revision, o.input_version,
+ SELECT o.local_date::text AS sunday, o.status, o.revision, o.input_version, o.kind,
  o.fresh_answers_from::text, t.timezone, observed.now::text AS database_now,
  (observed.now AT TIME ZONE t.timezone)::date::text AS local_today,
  current_setting('seats.tenant_id', true) AS context_tenant,
  current_setting('transaction_isolation') AS isolation
  FROM occurrence o JOIN tenant t ON t.tenant_id=o.tenant_id CROSS JOIN observed
  WHERE o.tenant_id=$1::uuid AND o.occurrence_id=$2::uuid`;
+
+const HELD_EVENT_EDITION_SQL = `SELECT e.preview_digest FROM one_off_event e
+ JOIN one_off_event_revision v ON v.tenant_id=e.tenant_id AND v.occurrence_id=e.occurrence_id
+ AND v.preview_digest=e.preview_digest AND v.revision=$3 AND v.status='scheduled'
+ WHERE e.tenant_id=$1::uuid AND e.occurrence_id=$2::uuid`;
 
 /** Driver membership/claim/attributed eligibility are CURRENT stored facts.
  * Missing readiness columns or permissions fail closed; no inferred missionary=false.
@@ -39,7 +46,7 @@ export const HELD_SUPPLY_DRIVER_SQL = `SELECT p.person_id::text, p.account_state
  WHERE p.tenant_id=$1::uuid AND p.person_id=$2::uuid`;
 
 interface State extends Record<string, unknown> {
-  sunday: string; status: string; revision: number; input_version: number;
+  kind: string; event_digest: string | null; sunday: string; status: string; revision: number; input_version: number;
   fresh_answers_from: string | null; timezone: string; database_now: string;
   local_today: string; context_tenant: string; isolation: string;
 }
@@ -70,7 +77,7 @@ export function createHeldPublicationSqlSupplyReader(deps: HeldSupplySqlDependen
     let current: State | null = null;
     let active = true;
     const grants = new WeakMap<SupplySnapshotGrant, HeldSqlSupplyGrant>();
-    const sameTuple = (a: State, b: State) => a.sunday === b.sunday && a.local_today === b.local_today
+    const sameTuple = (a: State, b: State) => a.kind === b.kind && a.event_digest === b.event_digest && a.sunday === b.sunday && a.local_today === b.local_today
       && a.timezone === b.timezone && a.status === b.status && a.revision === b.revision
       && a.input_version === b.input_version && a.fresh_answers_from === b.fresh_answers_from;
     const live = async () => {
@@ -79,8 +86,16 @@ export function createHeldPublicationSqlSupplyReader(deps: HeldSupplySqlDependen
       // Capture this observation before the next authority await can expose aliases.
       const rows = freeze(structuredClone(await tx.query<State>(HELD_SUPPLY_STATE_SQL, [scope.tenantId, scope.occurrenceId])));
       await access.assertCurrent(tx, scope);
-      const s = rows[0];
+      const row = rows[0];
+      let digest = null;
+      if (rows.length === 1 && row?.kind === "one_off" && row.context_tenant === scope.tenantId) {
+        const edition = await tx.query(HELD_EVENT_EDITION_SQL,[scope.tenantId,scope.occurrenceId,row.revision]);
+        digest = edition.length === 1 && typeof edition[0]?.preview_digest === "string" ? edition[0].preview_digest : null;
+        await access.assertCurrent(tx,scope);
+      }
+      const s = row && {...row,event_digest:digest};
       if (!active || rows.length !== 1 || !s || s.context_tenant !== scope.tenantId || s.isolation !== "read committed"
+        || !(s.kind === "sunday" || (s.kind === "one_off" && typeof s.event_digest === "string" && /^[a-f0-9]{64}$/.test(s.event_digest)))
         || s.status !== "scheduled" || !integer(s.revision) || s.revision < 1 || !integer(s.input_version)
         || String(s.input_version) !== scope.inputVersion || !date(s.sunday) || !date(s.local_today)
         || typeof s.timezone !== "string" || !s.timezone.trim() || !instant(s.database_now)
@@ -103,6 +118,16 @@ export function createHeldPublicationSqlSupplyReader(deps: HeldSupplySqlDependen
       return result;
     };
     const driver = async (stored: StoredYes) => {
+      const event = current!;
+      if (event.kind === "one_off") {
+        const audience = await guarded.query(`SELECT 1 FROM membership m WHERE m.tenant_id=$1::uuid
+          AND m.person_id=$2::uuid AND 'member'=ANY(m.capabilities) AND ('super-leader'=ANY(m.capabilities)
+          OR EXISTS (SELECT 1 FROM occurrence_member_grant g WHERE g.tenant_id=m.tenant_id
+            AND g.person_id=m.person_id AND g.occurrence_id=$3::uuid AND g.revoked_at IS NULL))`,
+          [scope.tenantId, stored.driver_person_id, scope.occurrenceId]);
+        if (audience.length !== 1 || !await currentEventOfferReceipt(guarded,scope.tenantId,scope.occurrenceId,
+          stored.driver_person_id,stored,event.revision,event.event_digest!)) return false;
+      }
       const rows = await guarded.query(HELD_SUPPLY_DRIVER_SQL, [scope.tenantId, stored.driver_person_id]);
       const p = rows[0];
       return rows.length === 1 && p?.person_id === stored.driver_person_id && p.account_state === "claimed"
@@ -138,6 +163,7 @@ export function createHeldPublicationSqlSupplyReader(deps: HeldSupplySqlDependen
           if (!await original(() => deps.authorize(scope, tx))) return null;
           const s = current!;
           const grant: HeldSqlSupplyGrant = freeze({ scope, sunday: s.sunday, localDate: s.local_today,
+            ...(s.kind === "one_off" ? { eventPreviewDigest: s.event_digest! } : {}),
             scheduled: true, occurrenceRevision: s.revision, numericInputVersion: s.input_version,
             freshAnswersFrom: s.fresh_answers_from, databaseNow: s.database_now });
           grants.set(grant, grant); return grant;

@@ -50,7 +50,7 @@ function fixture(){
   else if(sql===SUPPLEMENT_PEOPLE_SQL)lastRows=people;
   else if(sql===SUPPLEMENT_LEGS_SQL)lastRows=legs;
   else if(sql===SUPPLEMENT_CONSENT_SQL)lastRows=[consent];
-  else if(sql===STORED_FIXTURE_TIMING_SQL)lastRows=tf.rows;
+  else if(sql===STORED_FIXTURE_TIMING_SQL || sql.includes('/* supply:stored-fixture-timing */'))lastRows=tf.rows;
   else if(sql.includes('FROM contact_point'))lastRows=[{value:'+15555550199',state:'verified'}];
   else throw Error('unexpected SQL');return lastRows as T[];
  }};
@@ -131,3 +131,14 @@ test('caller and returned SQL JSON aliases are captured before following authori
 });
 // Isolated exact-canonical dependency binding harness, never a product fixture.
 export {fixture as storedSupplementFixture};
+
+test('held event supplement resolves each leg against its own stored timing fact',async()=>{
+ const f=fixture(), digest='a'.repeat(64);
+ Object.assign(f.grant,{eventPreviewDigest:digest});
+ for(const row of f.tf.rows)Object.assign(row,{kind:'one_off',event_preview_digest:digest});
+ const valid=await f.read();
+ assert.ok(valid?.legs.outbound && valid.legs.return);
+ assert.ok(f.calls.some(c=>c.params[8]===digest));
+ f.legs[1]!.timing_fact_id=f.legs[0]!.timing_fact_id;
+ assert.equal(await f.read(),null);
+});

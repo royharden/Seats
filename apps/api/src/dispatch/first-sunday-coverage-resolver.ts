@@ -14,8 +14,9 @@ import { readFirstSundayCoverage, type FirstSundayCoverage } from "./first-sunda
  *
  * NOT YET WIRED INTO A MOUNT and not run against PostgreSQL. */
 export const CURRENT_FIRST_SUNDAY_COVERAGE_SQL = `/* dispatch:current-first-sunday-coverage */
-  SELECT c.coverage_id::text,c.input_version::text,c.request_id::text,c.offer_id::text,c.rider_id::text,c.driver_id::text
+  SELECT c.coverage_id::text,c.input_version::text,c.request_id::text,c.offer_id::text,c.rider_id::text,c.driver_id::text,o.kind,o.revision,e.preview_digest
   FROM dispatch_first_sunday_coverage c JOIN occurrence o USING (tenant_id,occurrence_id)
+  LEFT JOIN one_off_event e USING (tenant_id,occurrence_id)
   WHERE c.tenant_id=$1::uuid AND c.occurrence_id=$2::uuid AND c.fixture_ref=$3 AND c.authority_ref=$4 AND c.source_revision=$5
     AND c.input_version=o.input_version AND c.revoked_at IS NULL
     AND c.effective_from<=clock_timestamp() AND clock_timestamp()<c.effective_until
@@ -30,11 +31,12 @@ export async function selectCurrentFirstSundayCoverage(tx: PublicationTx, key: R
   const selected = Object.freeze({ ...source });
   if (selected.tenantId !== scope.tenantId || !uuid.test(scope.tenantId) || !uuid.test(scope.occurrenceId)) return null;
   const rows = await tx.query<{ coverage_id: string; input_version: string; request_id: string; offer_id: string;
-    rider_id: string; driver_id: string }>(CURRENT_FIRST_SUNDAY_COVERAGE_SQL,
+    rider_id: string; driver_id: string; kind: string; revision: number; preview_digest: string }>(CURRENT_FIRST_SUNDAY_COVERAGE_SQL,
     [scope.tenantId, scope.occurrenceId, selected.fixtureRef, selected.authorityRef, selected.sourceRevision]);
   const row = rows[0];
   if (rows.length !== 1 || !row) return null;
-  const coverage: Readonly<FirstSundayCoverage> = Object.freeze({ coverageId: row.coverage_id, inputVersion: row.input_version,
+  if (row.kind === "one_off" && (!Number.isSafeInteger(row.revision) || !/^[0-9a-f]{64}$/.test(row.preview_digest))) return null;
+  const coverage: Readonly<FirstSundayCoverage> = Object.freeze({ ...(row.kind === "one_off" ? {event: {revision: row.revision, digest: row.preview_digest}} : {}), coverageId: row.coverage_id, inputVersion: row.input_version,
     requestId: row.request_id, offerId: row.offer_id, riderId: row.rider_id, driverId: row.driver_id });
   if (![coverage.coverageId, coverage.requestId, coverage.offerId, coverage.riderId, coverage.driverId]
       .every(value => typeof value === "string" && uuid.test(value))

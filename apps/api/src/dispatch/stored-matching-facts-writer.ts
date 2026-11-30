@@ -8,6 +8,7 @@
  * acceptance, owner transaction creation and application-runtime attestation are
  * named Foundation/root integrations, not implied by this helper's existence.
  */
+import { readMatchingEventEdition } from "./one-off-matching-edition.ts";
 import type { PublicationTx } from "../../../../packages/domain/dispatch/src/publication-sql.ts";
 import { canonicalDigest } from "../../../../packages/shared/src/digest.ts";
 import { bookedPickupDigest, parseCurrentRequestOperationData, parseQualifiedPickupPlaceData,
@@ -38,7 +39,8 @@ export interface MatchingDriverTiming {
   generatedAt: string; freshnessExpiresAt: string; provenanceRef: string;
 }
 export interface MatchingSourcePacket {
-  schema: "seats.matching-source-packet.v1";
+  schema: "seats.matching-source-packet.v1" | "seats.one-off-matching-source-packet.v1";
+  eventPreviewDigest?: string;
   tenantId: string; occurrenceId: string; actorId: string;
   expectedOccurrenceRevision: number; expectedInputVersion: number;
   source: { fixtureRef: string; authorityRef: string; revision: number;
@@ -125,24 +127,30 @@ export const MATCHING_WRITER_CONTEXT_SQL = `/* matching23:context */
  mx.matrix_profile,mx.matrix_entries,mx.matrix_provenance
  FROM public.dispatch_planning_context c JOIN public.dispatch_recorded_matrix mx ON mx.tenant_id=c.tenant_id AND mx.matrix_revision=c.matrix_revision
  WHERE c.tenant_id=$1::uuid AND c.occurrence_id=$2::uuid FOR SHARE OF c,mx`;
-export const MATCHING_WRITER_DRIVER_SQL = `/* matching23:driver */
+function driverSql(event:boolean) {
+ const timezone=event?"e.timezone":"t.timezone";
+ return `/* matching23:driver */
  SELECT p.person_id::text,p.revision AS profile_revision,m.revision::text AS membership_revision,
  h.household_id::text,h.revision AS household_revision,pv.revision AS vehicle_revision,
  ${utc("s.updated_at")} AS setup_updated_at,(date_trunc('milliseconds',s.updated_at)=s.updated_at) AS setup_exact_milliseconds,
- ($4::timestamptz AT TIME ZONE t.timezone)::date::text AS departure_date,
- to_char($4::timestamptz AT TIME ZONE t.timezone,'HH24:MI:SS') AS departure_local,
- o.local_date::text AS occurrence_date,t.timezone
+ ($4::timestamptz AT TIME ZONE ${timezone})::date::text AS departure_date,
+ to_char($4::timestamptz AT TIME ZONE ${timezone},'HH24:MI:SS') AS departure_local,
+ o.local_date::text AS occurrence_date,${timezone}
  FROM public.membership m JOIN public.people_profile p ON p.tenant_id=m.tenant_id AND p.person_id=m.person_id AND p.account_state='claimed'
  JOIN public.tenant t ON t.tenant_id=m.tenant_id
+ ${event ? "JOIN public.one_off_event e ON e.tenant_id=m.tenant_id AND e.occurrence_id=$5::uuid AND e.preview_digest=$6" : ""}
  JOIN public.supply_driver_setup s ON s.tenant_id=m.tenant_id AND s.person_id=m.person_id AND s.volunteering='driving'
    AND s.driving_vehicle_id=$3::uuid AND s.license_attested_at IS NOT NULL
  JOIN public.supply_vehicle v ON v.tenant_id=m.tenant_id AND v.vehicle_id=$3::uuid AND v.retired_at IS NULL
  JOIN public.supply_physical_vehicle pv ON pv.vehicle_id=v.vehicle_id AND pv.retired_at IS NULL
  JOIN public.household_member hm ON hm.tenant_id=m.tenant_id AND hm.person_id=m.person_id AND hm.left_on IS NULL
-   AND hm.joined_on<=(clock_timestamp() AT TIME ZONE t.timezone)::date
+   AND hm.joined_on<=(clock_timestamp() AT TIME ZONE ${timezone})::date
  JOIN public.household h ON h.tenant_id=hm.tenant_id AND h.household_id=hm.household_id AND h.household_id=v.household_id
  JOIN public.occurrence o ON o.tenant_id=m.tenant_id AND o.occurrence_id=$5::uuid
  WHERE m.tenant_id=$1::uuid AND m.person_id=$2::uuid AND 'member'=ANY(m.capabilities)`;
+}
+export const MATCHING_WRITER_DRIVER_SQL=driverSql(false);
+const EVENT_DRIVER_SQL=driverSql(true);
 const operationColumns = `tenant_id,request_id,request_version,occurrence_id,pickup_snapshot_id,subject_person_id,
  revision,source_ref,qualification,source_input_version,effective_from,effective_to,speaker_flag,standing_review_valid_until`;
 export const MATCHING_WRITER_INSERT_OPERATION_SQL = `/* matching23:insert-operation */
@@ -178,7 +186,7 @@ function validate(q: MatchingWriterTransactionIdentity, p: MatchingSourcePacket)
     || ["seats_app","seats_worker","seats_publication_worker"].includes(q.loginRole)
     || ![q.databaseOid,q.systemIdentifier,q.transactionId].every(decimal) || !epoch(q.backendPid,1)
     || !epoch(q.serverPort,1) || q.serverPort>65535 || !digest(q.acceptedPacketDigest)
-    || p.schema!=="seats.matching-source-packet.v1" || ![p.tenantId,p.occurrenceId,p.actorId].every(uuid)
+    || (p.schema==="seats.one-off-matching-source-packet.v1" ? !digest(p.eventPreviewDigest) : p.schema!=="seats.matching-source-packet.v1" || Object.hasOwn(p,"eventPreviewDigest")) || ![p.tenantId,p.occurrenceId,p.actorId].every(uuid)
     || !epoch(p.expectedOccurrenceRevision,1) || !epoch(p.expectedInputVersion) || p.expectedInputVersion===2147483647
     || !p.source || p.source.qualification!=="synthetic-fixture" || p.source.provenance!=="synthetic_fixture"
     || ![p.source.fixtureRef,p.source.authorityRef,p.source.provenanceRef,p.source.acceptanceAuthorityRef].every(text)
@@ -213,6 +221,13 @@ function validate(q: MatchingWriterTransactionIdentity, p: MatchingSourcePacket)
       || keys.has(`${t.driver.personId}:${t.vehicleId}:${t.leg}`) || facts.has(t.factId)) fail();
     keys.add(`${t.driver.personId}:${t.vehicleId}:${t.leg}`); facts.add(t.factId);
   }
+  for (const [index, leg] of p.timings.entries()) {
+    const conflict = p.timings.slice(0, index).some(other =>
+      (leg.driver.personId === other.driver.personId || leg.vehicleId === other.vehicleId)
+      && Date.parse(leg.reservationFrom) < Date.parse(other.reservationTo)
+      && Date.parse(other.reservationFrom) < Date.parse(leg.reservationTo));
+    if (conflict) fail();
+  }
   if (canonicalDigest(p)!==q.acceptedPacketDigest) fail();
 }
 function subjectRow(row: Row): MatchingSubjectRevision {
@@ -229,6 +244,16 @@ export async function provisionStoredMatchingFacts(tx: PublicationTx, qualificat
   if (!Object.isFrozen(tx)) fail();
   validate(q,p);
   const key=[p.tenantId,p.occurrenceId], revision=String(p.source.revision), nextInput=p.expectedInputVersion+1;
+  const eventDigest=p.eventPreviewDigest;
+  const driverQuery=eventDigest ? EVENT_DRIVER_SQL : MATCHING_WRITER_DRIVER_SQL;
+  const readEdition=async(inputVersion:number)=>{
+    if (!eventDigest) return null;
+    if (tx.query!==originalQuery) fail();
+    const edition=await readMatchingEventEdition(tx,{tenantId:p.tenantId,occurrenceId:p.occurrenceId,
+      occurrenceRevision:p.expectedOccurrenceRevision,inputVersion,previewDigest:eventDigest});
+    if (!edition) fail();
+    return edition;
+  };
   let observedAt="", previous=-Infinity;
   const observe=async()=>{
     if (tx.query!==originalQuery) fail();
@@ -246,7 +271,7 @@ export async function provisionStoredMatchingFacts(tx: PublicationTx, qualificat
   await query(MATCHING_WRITER_AUTHORITY_SQL);
   const occurrences=await query<Row>(MATCHING_WRITER_OCCURRENCE_SQL,key),occ=occurrences[0];
   if (occurrences.length!==1 || !occ || occ.tenant_id!==p.tenantId || occ.occurrence_id!==p.occurrenceId
-    || occ.revision!==p.expectedOccurrenceRevision || occ.input_version!==p.expectedInputVersion || occ.status!=="scheduled" || occ.kind!=="sunday") fail();
+    || occ.revision!==p.expectedOccurrenceRevision || occ.input_version!==p.expectedInputVersion || occ.status!=="scheduled" || occ.kind!==(eventDigest?"one_off":"sunday")) fail();
   await query(MATCHING_WRITER_INPUT_SQL,key);
   await query(`/* matching23:lock-requests */ SELECT request_id FROM public.ride_request WHERE tenant_id=$1::uuid AND occurrence_id=$2::uuid ORDER BY request_id FOR UPDATE`,key);
   await query(`/* matching23:lock-offers */ SELECT offer_id FROM public.supply_offer WHERE tenant_id=$1::uuid AND occurrence_id=$2::uuid ORDER BY offer_id FOR UPDATE`,key);
@@ -294,11 +319,13 @@ export async function provisionStoredMatchingFacts(tx: PublicationTx, qualificat
           storagePolicyId:p.place.storagePolicyId,coordinateRevision:p.place.coordinateRevision})) fail();
   };
   validateData();
+  const edition=await readEdition(p.expectedInputVersion);
+  if (edition && (edition.destination.placeId!==matrix.venuePlaceId || edition.destination.revision!==matrix.venuePlaceRevision)) fail();
   const drivers: { args: readonly unknown[]; rows: Row[] }[]=[];
   const timingRows:Row[]=[];
   for (const t of p.timings) {
-    const args=[p.tenantId,t.driver.personId,t.vehicleId,t.departureAt,p.occurrenceId],rows=structuredClone(await query<Row>(MATCHING_WRITER_DRIVER_SQL,args)),d=rows[0];
-    if (rows.length!==1 || !d || canonicalDigest(subjectRow(d))!==canonicalDigest(t.driver) || d.vehicle_revision!==t.vehicleRevision
+    const args=[p.tenantId,t.driver.personId,t.vehicleId,t.departureAt,p.occurrenceId,...(eventDigest?[eventDigest]:[])],rows=structuredClone(await query<Row>(driverQuery,args)),d=rows[0];
+    if (rows.length!==1 || !d || (edition && (d.timezone!==edition.timezone || d.occurrence_date!==edition.localDate)) || canonicalDigest(subjectRow(d))!==canonicalDigest(t.driver) || d.vehicle_revision!==t.vehicleRevision
       || d.setup_updated_at!==t.setupUpdatedAt || d.setup_exact_milliseconds!==true) fail();
     drivers.push({args,rows});
     timingRows.push({...d,tenant_id:p.tenantId,occurrence_id:p.occurrenceId,driver_person_id:t.driver.personId,vehicle_id:t.vehicleId,leg:t.leg,
@@ -314,7 +341,7 @@ export async function provisionStoredMatchingFacts(tx: PublicationTx, qualificat
       start_point:t.startPoint,earliest_leave:t.earliestLeave,origin_place_id:t.originPlaceId,origin_place_revision:t.originPlaceRevision,
       destination_place_id:t.destinationPlaceId,destination_place_revision:t.destinationPlaceRevision,
       venue_place_id:matrix.venuePlaceId,venue_place_revision:matrix.venuePlaceRevision,matrix_profile:matrix.matrixProfile,
-      matrix_entries:matrix.matrixEntries,matrix_provenance:matrix.matrixProvenance,status:"scheduled",kind:"sunday",held:false,
+      matrix_entries:matrix.matrixEntries,matrix_provenance:matrix.matrixProvenance,status:"scheduled",kind:occ.kind,event_preview_digest:eventDigest,held:false,
       departure_at:t.departureAt,reservation_from:t.reservationFrom,reservation_to:t.reservationTo,
       approach_minutes:t.approachMinutes,return_minutes:t.returnMinutes,buffer_minutes:t.bufferMinutes,
       provenance_kind:"synthetic_fixture",provenance_ref:t.provenanceRef,persistence_allowed:true,
@@ -324,9 +351,9 @@ export async function provisionStoredMatchingFacts(tx: PublicationTx, qualificat
     matrixIdentity:{recordedMatrixDigest,planningConfigRevision}});
   const validateTiming=()=>{
     for (const t of p.timings) {
-      const matching=timingRows.filter(r=>r.driver_person_id===t.driver.personId && r.vehicle_id===t.vehicleId);
+      const matching=timingRows.filter(r=>r.driver_person_id===t.driver.personId && r.vehicle_id===t.vehicleId && (!eventDigest || r.leg===t.leg));
       if (!timingParser({tenantId:p.tenantId,occurrenceId:p.occurrenceId,occurrenceRevision:p.expectedOccurrenceRevision,inputVersion:nextInput,
-        driverId:t.driver.personId,vehicleId:t.vehicleId,legs:matching.map(r=>r.leg as "outbound"|"return"),startPoint:t.startPoint,earliestLeave:t.earliestLeave},
+        ...(eventDigest?{eventPreviewDigest:eventDigest}:{}),driverId:t.driver.personId,vehicleId:t.vehicleId,legs:matching.map(r=>r.leg as "outbound"|"return"),startPoint:t.startPoint,earliestLeave:t.earliestLeave},
         matching.map(r=>({...r,database_now:observedAt})),observedAt)) fail();
     }
   };
@@ -342,7 +369,7 @@ export async function provisionStoredMatchingFacts(tx: PublicationTx, qualificat
       || BigInt(revision)<=BigInt(replaces.revision)) fail();
     oldRows.push({args,replace:replaces,table,idColumn,version:versionParam});
   }
-  await observe(); validateData(); validateTiming();
+  await observe(); validateData(); validateTiming(); await readEdition(p.expectedInputVersion);
   // All actual source/identity/revision checks precede the first write. Record
   // the existing immutable SQL13 request-version identity before referencing it.
   await query(`/* matching23:capture-request */ INSERT INTO public.dispatch_request_revision(tenant_id,request_id,request_version,occurrence_id,pickup_snapshot_id,captured_at)
@@ -386,8 +413,8 @@ export async function provisionStoredMatchingFacts(tx: PublicationTx, qualificat
   if (comparable(await query<Row>(MATCHING_WRITER_REQUEST_SQL,requestArgs))!==comparable(requests)
     || comparable(await query<Row>(MATCHING_WRITER_SUBJECTS_SQL,subjectsArgs))!==comparable(subjects)
     || comparable(await query<Row>(MATCHING_WRITER_CONTEXT_SQL,key))!==comparable(contexts)) fail();
-  for (const d of drivers) if (comparable(await query<Row>(MATCHING_WRITER_DRIVER_SQL,d.args))!==comparable(d.rows)) fail();
-  await observe(); validateData(); validateTiming();
+  for (const d of drivers) if (comparable(await query<Row>(driverQuery,d.args))!==comparable(d.rows)) fail();
+  await observe(); validateData(); validateTiming(); await readEdition(nextInput);
   return Object.freeze({tenantId:p.tenantId,occurrenceId:p.occurrenceId,inputVersion:nextInput,packetDigest:q.acceptedPacketDigest,
     snapshotDigest,requestId:p.request.requestId,requestVersion:p.request.version,
     operation:Object.freeze({sourceRef:p.operation.sourceRef,revision,qualification:"synthetic-fixture"}),

@@ -47,6 +47,9 @@ export class ScriptTx implements Tx {
     this.log.push({sql,params});let rows:unknown[]=[];
     if(sql.includes("supply:context"))rows=[{tenant_id:tenant,actor_id:actorId,member:this.current}];
     else if(sql.includes("pg_advisory_xact_lock"))rows=[];
+    else if(sql.includes("AS event_revision"))rows=[...this.receipts.values()]
+      .filter(r=>r.result.offerId===params[2] && r.result.family==="committed")
+      .map(r=>({event_revision:r.result.eventRevision,event_digest:r.result.eventPreviewDigest}));
     else if(sql.includes("FROM command_receipt"))rows=this.receipts.has(String(params[2]))?[this.receipts.get(String(params[2]))!]:[];
     else if(sql.includes("INSERT INTO command_receipt"))this.receipts.set(String(params[2]),{payload_digest:String(params[3]),result:JSON.parse(String(params[4])),committed_version:Number(params[5])});
     else if(sql.includes("FOR UPDATE OF o"))rows=[{occurrence_id:occurrence,series_id:occurrence,local_date:this.localDate,start_local:"11:00",venue:"Fictional venue",
@@ -60,8 +63,8 @@ export class ScriptTx implements Tx {
     else if(sql.includes("supply:own-picker"))rows=[];
     else if(sql.includes("supply:insert-ride-along"))this.storedRideAlongs.push(params);
     else if(sql.includes("supply:version"))rows=[{version:this.version}];
-    else if(sql.includes("supply:read-occurrence"))rows=[{sunday:"2026-10-18",timezone:"America/New_York",input_version:this.input}];
-    else if(sql==="SAVEPOINT supply_effect")this.snapshot=structuredClone({version:this.version,input:this.input,offers:this.offers,reservations:this.reservations,legs:this.legs,outbox:this.outbox,receipts:this.receipts});
+    else if(sql.includes("supply:read-occurrence"))rows=[{kind:this.kind,revision:this.revision,sunday:this.localDate,timezone:"America/New_York",input_version:this.input}];
+    else if(sql==="SAVEPOINT supply_effect")this.snapshot=structuredClone({version:this.version,input:this.input,offers:this.offers,reservations:this.reservations,legs:this.legs,storedRideAlongs:this.storedRideAlongs,outbox:this.outbox,receipts:this.receipts});
     else if(sql==="ROLLBACK TO SAVEPOINT supply_effect")Object.assign(this,structuredClone(this.snapshot));
     else if(sql==="RELEASE SAVEPOINT supply_effect")this.snapshot=undefined;
     else if(sql.includes("supply:advance-stream")){if(params[1]===this.version)rows=[{version:++this.version}];}

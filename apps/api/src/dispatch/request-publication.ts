@@ -1,3 +1,4 @@
+import { matchesEventCutoff, readMatchingEventEdition } from "./one-off-matching-edition.ts";
 import { allowsLocalSyntheticSource, type SyntheticSourceScope, type VerifiedLocalSyntheticRuntime } from "../../../../packages/db/src/local-synthetic-runtime.ts";
 import { createStoredPlanningPorts } from "../../../../packages/domain/dispatch/src/planning-sql.ts";
 import { authorizeCurrentPurpose } from "../../../../packages/domain/auth/src/current-purpose.ts";
@@ -65,7 +66,7 @@ export function createSundayPublicationForRequest(deps: Pick<RouteDeps, "auth">,
   const acceptedSmsIntake = source.acceptedSmsIntake?.bind(source);
   return (context: Readonly<PublicationRequestContext>): PublicationPorts => {
     const { actorId, key, request, mode } = context;
-    if (key.tenantId !== scope.tenantId || key.occurrenceId !== policy.occurrenceId || mode !== "weekly_automatic") {
+    if (key.tenantId !== scope.tenantId || key.occurrenceId !== policy.occurrenceId || mode !== (coverage.event ? "leader_event" : "weekly_automatic")) {
       throw new PublicationUnavailable();
     }
     const authority = createOriginalRequestProducerAuthority(deps, request, key);
@@ -110,7 +111,13 @@ export function createSundayPublicationForRequest(deps: Pick<RouteDeps, "auth">,
         await authorize(tx);
         if (actual.tenantId!==key.tenantId || actual.occurrenceId!==key.occurrenceId
           || !await readFirstSundayCoverage(tx,{...key,inputVersion:coverage.inputVersion},actorId,coverage,scope,0)) return null;
-        return planning.controls(tx, actual);
+        const controls = await planning.controls(tx, actual);
+        if (coverage.event) {
+          const event = await readMatchingEventEdition(tx, { ...key, inputVersion: Number(coverage.inputVersion),
+            occurrenceRevision: coverage.event.revision, previewDigest: coverage.event.digest });
+          if (!event || controls?.mode !== "leader_event" || !matchesEventCutoff(controls.publishBefore, event.publishAt)) return null;
+        }
+        return controls;
       },
       context: planning.context,
       readers: {

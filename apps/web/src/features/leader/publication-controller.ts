@@ -17,7 +17,7 @@ export function isLeaderCurrent(v: unknown): v is LeaderCurrent {
     && p.unmet.every(l => object(l) && typeof l.legId === "string" && typeof l.reason === "string" && typeof l.owner === "string");
 }
 function isPrepared(v: unknown): v is PreparedPublication {
-  return object(v) && typeof v.proposalId === "string" && v.mode === "weekly_automatic" && object(v.expected)
+  return object(v) && typeof v.proposalId === "string" && (v.mode === "weekly_automatic" || v.mode === "leader_event") && object(v.expected)
     && ["tenant", "input", "progress", "occurrence", "plan"].every(k => decimal((v.expected as Record<string, unknown>)[k]))
     && ["policy", "config"].every(k => typeof (v.expected as Record<string, unknown>)[k] === "string" && (v.expected as Record<string, unknown>)[k] !== "")
     && Number.isSafeInteger(v.coveredLegs) && Number(v.coveredLegs) >= 0 && Number.isSafeInteger(v.unmetLegs) && Number(v.unmetLegs) >= 0;

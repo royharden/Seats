@@ -30,7 +30,9 @@ const PROVISION_SQL = `/* dispatch:local-compose-offer-facts */
 /** Both directions for every UTC hour around the occurrence date, so the stored matrix depends only
  * on the occurrence and stays the same for every driver and every later edit of an offer. */
 function matrixFor(occurrenceId: string, localDate: string): { source: RecordedMatrixSource; origin: string; venue: string } {
-  const origin = `local-compose:start:${occurrenceId}`, venue = `local-compose:venue:${occurrenceId}`;
+  // Place ids follow the canonical pseudonymous form (4-64 of [A-Za-z0-9_-]); a colon is refused by the place code.
+  const compact = occurrenceId.replaceAll("-", "");
+  const origin = `lc-start-${compact}`, venue = `lc-venue-${compact}`;
   const first = Date.parse(`${localDate}T00:00:00Z`) - 24 * 3_600_000;
   const matrixEntries: MatrixEntry[] = [];
   for (let hour = 0; hour < 72; hour += 1) {
