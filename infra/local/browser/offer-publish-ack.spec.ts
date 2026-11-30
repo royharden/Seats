@@ -1,4 +1,4 @@
-import { confirmRequestedRide, planCommand, saveRideFacts } from "./journey-helpers.ts";
+import { confirmRequestedRide, expectPlanCommand, planCommand, saveRideFacts } from "./journey-helpers.ts";
 // RD-3 journey on a running stack with a fresh database: a driver declares a vehicle and offers the
 // outbound leg only, the leader publishes from the publication board, the rider gets an outbound
 // ride and an honest "no return yet", and the driver acknowledges.
@@ -259,9 +259,9 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   await l.getByRole("button", { name: "Leader coordination" }).click();
   const board = l.getByRole("region", { name: "Leader ride plan" });
   await expect(board.getByText("No published plan yet.", { exact: false }).first()).toBeVisible();
-  expect(await planCommand(l, board.getByRole("button", { name: "Prepare validated plan" }), "prepare")).toBe(200);
+  await expectPlanCommand(l, board.getByRole("button", { name: "Prepare validated plan" }), "prepare");
   await expect(board.getByText("1 legs covered; 1 legs with leaders.")).toBeVisible();
-  expect(await planCommand(l, board.getByRole("button", { name: "Publish this validated plan" }), "publish")).toBe(200);
+  await expectPlanCommand(l, board.getByRole("button", { name: "Publish this validated plan" }), "publish");
   await board.getByRole("button", { name: "Reload current plan" }).click();
   await expect(board.getByText("Assignment 1: Outbound — Assigned; driver not acknowledged.")).toBeVisible();
   await expect(board.getByText(/Request leg 1: Return — With leaders\./)).toBeVisible();
