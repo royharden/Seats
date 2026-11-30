@@ -13,6 +13,8 @@ import {
   SLOW, planCommand, publishAndReplay, daytimeZone, notices, agreeToTexts, confirmRequestedRide, saveRideFacts, acceptMembership, approve, count, expect, reloadAndRecheck, rows, seedWard, setJoinCode, signIn, signUp, wardDates,
 } from "./journey-helpers.ts";
 
+import { zoneWhereQuiet } from "../journeys/rd4-stack.ts";
+
 test.use({ ...SLOW, navigationTimeout: 90_000 });
 
 const DAY = 86_400_000;
@@ -48,14 +50,17 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   // Own ward and people per viewport project, distinct from the other journeys, so every spec and
   // both projects can share one fresh database.
   const n = testInfo.project.name === "narrow-360" ? 1 : testInfo.project.name === "desktop-wide" ? 2 : 3;
-  const timezone = daytimeZone();
+  const scenario = process.env.EVENT_SCENARIO ?? "published";
+  if (!["published", "held-cancel", "closed-cutoff"].includes(scenario)) throw new Error("Unknown event scenario");
+  const timezone = scenario === "held-cancel" ? zoneWhereQuiet(true) : daytimeZone();
   // Separate fictional identities permit reruns while retaining earlier database evidence.
   const run = Number(process.env.EVENT_RUN ?? 0);
-  if (!Number.isInteger(run) || run < 0 || run > 4) throw new Error("EVENT_RUN must be 0 through 4");
+  if (!Number.isInteger(run) || run < 0 || run > 9) throw new Error("EVENT_RUN must be 0 through 9");
   const phone = (index: number) => {
+    const first = run <= 4 ? 62 + (run - 1) * 8 : (run - 5) * 8;
     const suffix = run === 0 ? [43 + n - 1, 45 + n - 1, 47 + n - 1, n === 1 ? 49 : 60][index]!
-      : 62 + (run - 1) * 8 + (n - 1) * 4 + index;
-    return `+120255501${suffix}`;
+      : first + (n - 1) * 4 + index;
+    return `+120255501${String(suffix).padStart(2, "0")}`;
   };
   const joinCode = `RIDGE-${n}-${2026 + run}`;
   const rider = { name: "Erin", birthDate: "1990-04-11", phone: phone(1) };
@@ -99,9 +104,10 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   const label = `Ridge service day ${n}`;
   const startsAt = zonedInstant(tomorrow, "18:00", timezone);
   const opens = Math.ceil((Date.now() + 120_000) / 1000) * 1000;
+  const publishAt = scenario === "closed-cutoff" ? opens + 180_000 : startsAt - 3 * 3_600_000;
   const deadlines = {
-    requestOpen: iso(opens), confirmationClose: iso(startsAt - 4 * 3_600_000), publish: iso(startsAt - 3 * 3_600_000),
-    requestClose: iso(startsAt - 2 * 3_600_000), driverOpen: iso(opens), driverClose: iso(startsAt - 3 * 3_600_000),
+    requestOpen: iso(opens), confirmationClose: iso(Math.min(startsAt - 4 * 3_600_000, publishAt)), publish: iso(publishAt),
+    requestClose: iso(startsAt - 2 * 3_600_000), driverOpen: iso(opens), driverClose: iso(publishAt),
   };
   await l.getByRole("button", { name: "Create a special event" }).click();
   const form = l.getByRole("region", { name: "Coordinate an event" });
@@ -273,6 +279,20 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   const board = l.getByRole("region", { name: "Leader ride plan" });
   expect(await planCommand(l, board.getByRole("button", { name: "Prepare validated plan" }), "prepare")).toBe(200);
   await expect(board.getByText("1 legs covered; 0 legs with leaders.")).toBeVisible({ timeout: 120_000 });
+  if (scenario === "closed-cutoff") {
+    expect(Date.now()).toBeLessThan(publishAt);
+    await l.waitForTimeout(publishAt - Date.now() + 1_000);
+    const denied = l.waitForResponse(response => response.request().method() === "POST" &&
+      new URL(response.url()).pathname.endsWith("/publish"));
+    await board.getByRole("button", { name: "Publish this validated plan" }).click();
+    const reply = await denied;
+    expect(reply.ok()).toBe(false);
+    expect(await count("SELECT count(*) AS n FROM dispatch_plan WHERE tenant_id=$1 AND occurrence_id=$2", [ward.wardId,eventId])).toBe(0);
+    expect(await count("SELECT count(*) AS n FROM dispatch_publication_notice WHERE tenant_id=$1 AND occurrence_id=$2", [ward.wardId,eventId])).toBe(0);
+    expect(await reply.json()).toMatchObject({ family: "cutoff_closed" });
+    for (const seat of [leader, r, d]) await seat.context.close();
+    return;
+  }
   await publishAndReplay(l, board.getByRole("button", {name:"Publish this validated plan"}), ward.wardId);
   await board.getByRole("button", { name: "Reload current plan" }).click();
   await expect(board.getByText("Assignment 1: Outbound — Assigned; driver not acknowledged.")).toBeVisible();
@@ -296,12 +316,19 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   await expect(rp.getByRole("region", { name: "Outbound status" }).getByText("assigned", { exact: true })).toBeVisible();
   await l.getByRole("button", { name: "Leader coordination" }).click();
   await expect(board.getByText("Assignment 1: Outbound — Assigned; driver acknowledged.")).toBeVisible();
-  for (const phone of [rider.phone,driver.phone]) {
-    await expect.poll(async () => (await notices(phone)).length, { timeout: 90_000 }).toBe(1);
+  const intentStates = () => rows<{ state: string }>(`SELECT i.state FROM dispatch_publication_notice n
+    JOIN message_intent i ON i.tenant_id=n.tenant_id AND i.source_outbox_id=n.outbox_id
+    WHERE n.tenant_id=$1 AND n.occurrence_id=$2 ORDER BY n.recipient_audience`, [ward.wardId,eventId]);
+  if (scenario === "held-cancel") {
+    await expect.poll(intentStates, { timeout: 90_000 }).toEqual([{ state: "held_quiet" }, { state: "held_quiet" }]);
+  } else {
+    for (const phone of [rider.phone,driver.phone]) {
+      await expect.poll(async () => (await notices(phone)).length, { timeout: 90_000 }).toBe(1);
+    }
   }
   expect(await notices(ward.leaderPhone)).toHaveLength(0);
 
-  const other = seedWard({ "ward-name": `Brookside Event Ward ${n}`, timezone, "leader-name": "Alma",
+  const other = seedWard({ "ward-name": `Brookside Event Ward ${n} Run ${run}`, timezone, "leader-name": "Alma",
     "leader-phone": phone(3) });
   const outsider = await signIn(browser, other.invitationUrl, other.leaderPhone);
   const denials = await outsider.page.evaluate(async ({ ward, occurrence, request }) => {
@@ -350,16 +377,20 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
        JOIN delivery_attempt a ON a.tenant_id=i.tenant_id AND a.intent_id=i.intent_id
       WHERE p.tenant_id=$1 AND p.occurrence_id=$2 AND p.plan_revision=1 ORDER BY n.recipient_audience`,
     [ward.wardId, eventId]);
-  expect(attempts.map(row => row.audience)).toEqual(["driver", "requester"]);
-  expect(new Set(attempts.map(row => row.client_ref)).size).toBe(2);
-  for (const attempt of attempts) {
-    expect(attempt.state).toBe("provider_accepted");
-    expect(attempt.attempt_state).toBe("provider_accepted");
-    const entries = await notices(attempt.audience === "driver" ? driver.phone : rider.phone);
-    expect(entries).toMatchObject([{ delivery: "mock", message: { clientRef: attempt.client_ref } }]);
+  if (scenario === "held-cancel") {
+    expect(attempts).toEqual([]);
+  } else {
+    expect(attempts.map(row => row.audience)).toEqual(["driver", "requester"]);
+    expect(new Set(attempts.map(row => row.client_ref)).size).toBe(2);
+    for (const attempt of attempts) {
+      expect(attempt.state).toBe("provider_accepted");
+      expect(attempt.attempt_state).toBe("provider_accepted");
+      const entries = await notices(attempt.audience === "driver" ? driver.phone : rider.phone);
+      expect(entries).toMatchObject([{ delivery: "mock", message: { clientRef: attempt.client_ref } }]);
+    }
+    await testInfo.attach("published event", { contentType: "application/json",
+      body: JSON.stringify({ occurrenceId: eventId, planId: attempts[0]!.plan_id, revision: 1, acceptedNotices: attempts.length }) });
   }
-  await testInfo.attach("published event", { contentType: "application/json",
-    body: JSON.stringify({ occurrenceId: eventId, planId: attempts[0]!.plan_id, revision: 1, acceptedNotices: attempts.length }) });
   for (const phone of [ward.leaderPhone,other.leaderPhone]) expect(await notices(phone)).toHaveLength(0);
 
   // The leader cancels through the calendar command after the accepted notices are witnessed.
@@ -383,5 +414,13 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
     USING (tenant_id, occurrence_id, outbox_id) WHERE h.tenant_id=$1 AND h.occurrence_id=$2 AND h.revision=2
     AND NOT seats_publication_revision_open(h.tenant_id,h.outbox_id)`, [ward.wardId,eventId])).toBe(2);
 
+  if (scenario === "held-cancel") {
+    expect(await intentStates()).toEqual([{ state: "superseded" }, { state: "superseded" }]);
+    expect(await count(`SELECT count(*) AS n FROM dispatch_publication_notice n
+      JOIN message_intent i ON i.tenant_id=n.tenant_id AND i.source_outbox_id=n.outbox_id
+      JOIN delivery_attempt a ON a.tenant_id=i.tenant_id AND a.intent_id=i.intent_id
+      WHERE n.tenant_id=$1 AND n.occurrence_id=$2`, [ward.wardId,eventId])).toBe(0);
+    for (const phone of [driver.phone, rider.phone]) expect(await notices(phone)).toHaveLength(0);
+  }
   for (const seat of [leader, r, d]) await seat.context.close();
 });
