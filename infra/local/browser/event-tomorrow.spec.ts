@@ -55,11 +55,12 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   const timezone = scenario === "held-cancel" ? zoneWhereQuiet(true) : daytimeZone();
   // Separate fictional identities permit reruns while retaining earlier database evidence.
   const run = Number(process.env.EVENT_RUN ?? 0);
-  if (!Number.isInteger(run) || run < 0 || run > 4) throw new Error("EVENT_RUN must be 0 through 4");
+  if (!Number.isInteger(run) || run < 0 || run > 9) throw new Error("EVENT_RUN must be 0 through 9");
   const phone = (index: number) => {
+    const first = run <= 4 ? 62 + (run - 1) * 8 : (run - 5) * 8;
     const suffix = run === 0 ? [43 + n - 1, 45 + n - 1, 47 + n - 1, n === 1 ? 49 : 60][index]!
-      : 62 + (run - 1) * 8 + (n - 1) * 4 + index;
-    return `+120255501${suffix}`;
+      : first + (n - 1) * 4 + index;
+    return `+120255501${String(suffix).padStart(2, "0")}`;
   };
   const joinCode = `RIDGE-${n}-${2026 + run}`;
   const rider = { name: "Erin", birthDate: "1990-04-11", phone: phone(1) };
@@ -286,8 +287,9 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
     await board.getByRole("button", { name: "Publish this validated plan" }).click();
     const reply = await denied;
     expect(reply.ok()).toBe(false);
-    expect(await reply.json()).toMatchObject({ family: "cutoff_closed" });
     expect(await count("SELECT count(*) AS n FROM dispatch_plan WHERE tenant_id=$1 AND occurrence_id=$2", [ward.wardId,eventId])).toBe(0);
+    expect(await count("SELECT count(*) AS n FROM dispatch_publication_notice WHERE tenant_id=$1 AND occurrence_id=$2", [ward.wardId,eventId])).toBe(0);
+    expect(await reply.json()).toMatchObject({ family: "cutoff_closed" });
     for (const seat of [leader, r, d]) await seat.context.close();
     return;
   }
@@ -326,7 +328,7 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   }
   expect(await notices(ward.leaderPhone)).toHaveLength(0);
 
-  const other = seedWard({ "ward-name": `Brookside Event Ward ${n}`, timezone, "leader-name": "Alma",
+  const other = seedWard({ "ward-name": `Brookside Event Ward ${n} Run ${run}`, timezone, "leader-name": "Alma",
     "leader-phone": phone(3) });
   const outsider = await signIn(browser, other.invitationUrl, other.leaderPhone);
   const denials = await outsider.page.evaluate(async ({ ward, occurrence, request }) => {
