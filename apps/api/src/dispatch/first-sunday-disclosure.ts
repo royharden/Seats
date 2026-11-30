@@ -51,32 +51,32 @@ export function createFirstSundayDisclosure(planId: string, source: Readonly<Syn
     const scope = {tenantId:plan.tenantId,occurrenceId:plan.occurrenceId,inputVersion:plan.revisions.input};
     const grant = await currentGrant(tx);
     if (!grant || grant.purpose!=="publish-plan" || grant.principalId!==plan.actorId || grant.tenantId!==scope.tenantId
-      || grant.occurrenceId!==scope.occurrenceId || plan.revisions.plan!=="0") return null;
+      || grant.occurrenceId!==scope.occurrenceId || plan.revisions.plan!=="0") { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check disclosure-54"); return null; }
     const coverage = await readFirstSundayCoverage(tx,scope,plan.actorId,selected,source,1);
-    if (!coverage) return null;
+    if (!coverage) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check disclosure-56"); return null; }
     if (!assignments.length) return [];
     const a = assignments[0]!;
     if (assignments.length!==1 || a.requestId!==selected.requestId || a.direction!=="outbound" || a.driverId!==selected.driverId
-      || a.personIds.length!==1 || a.personIds[0]!==selected.riderId || coverage.relationships.blocks.length) return null;
+      || a.personIds.length!==1 || a.personIds[0]!==selected.riderId || coverage.relationships.blocks.length) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check disclosure-60"); return null; }
     if (coverage.contactId===null) return [];
     const configuration = await createSqlStoredProducerConfiguration(tx,config,{localSyntheticContext:seal})(tx,
       {...scope,actorId:plan.actorId,occurrenceRevision:plan.revisions.occurrence,policyRevision:plan.revisions.policy,
         configRevision:plan.revisions.config},grant);
-    if (!configuration) return null;
+    if (!configuration) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check disclosure-65"); return null; }
     const promises = await timing(tx,plan,planId,assignments);
-    if (promises?.length!==1 || promises[0]?.assignmentId!==a.assignmentId) return null;
+    if (promises?.length!==1 || promises[0]?.assignmentId!==a.assignmentId) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check disclosure-67"); return null; }
     const expiresAt = contactGrantExpiresAt(configuration,promises);
-    if (!expiresAt) return null;
+    if (!expiresAt) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check disclosure-69"); return null; }
     const rows = await tx.query<ContactRow>(DIRECT_SQL,[scope.tenantId,scope.occurrenceId,planId,plan.proposalId,plan.actorId,
       a.assignmentId,a.routeId,a.requestId,a.driverId,coverage.contactId,selected.riderId,plan.revisions.occurrence,scope.inputVersion,selected.offerId]);
     const facts = rows[0];
-    if (rows.length!==1 || facts?.subject.personId!==selected.riderId || facts.contact.contactId!==coverage.contactId) return null;
+    if (rows.length!==1 || facts?.subject.personId!==selected.riderId || facts.contact.contactId!==coverage.contactId) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check disclosure-73"); return null; }
     const revisions = deriveContactScopeRevisions({...facts,tenantId:scope.tenantId,occurrenceId:scope.occurrenceId,
       occurrenceRevision:plan.revisions.occurrence,planId,planRevision:"1",assignmentId:a.assignmentId,driverPersonId:a.driverId,
       onDate:coverage.serviceDate,routeKind:"direct",owner:facts.subject,acceptedLeader:null,
       configurationIdentity:canonicalDigest({configurationRevision:configuration.configurationRevision,
         contactPolicyDigest:configuration.contactPolicyDigest,configRevision:plan.revisions.config})});
-    if (!revisions) return null;
+    if (!revisions) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check disclosure-79"); return null; }
     return [{assignmentId:a.assignmentId,subjectPersonId:selected.riderId,driverPersonId:a.driverId,expiresAt,
       contactRevision:revisions.contactRevision,authorityRevision:revisions.authorityRevision}];
   };

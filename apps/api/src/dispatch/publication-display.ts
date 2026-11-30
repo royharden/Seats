@@ -40,14 +40,14 @@ const DISPLAY_SQL = `SELECT a.assignment_id::text, a.route_id::text, a.request_i
 export function createInitialPublicationDisplay(publicBaseUrl: string): PublicationDisplaySource["read"] {
   const signInUrl = new URL("/app", publicBaseUrl).href;
   return async (tx, { plan, assignments, aboutPersonIds, direction, audience, recipientPersonId }) => {
-    if (plan.revisions.plan !== "0" || !assignments.length || !aboutPersonIds.length) return null;
+    if (plan.revisions.plan !== "0" || !assignments.length || !aboutPersonIds.length) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check display-43"); return null; }
     const selected = new Set(aboutPersonIds);
     const expected = new Map<string, Set<string>>();
     for (const assignment of assignments) {
       if (assignment.direction !== direction || expected.has(assignment.assignmentId)
-        || (audience === "driver" && assignment.driverId !== recipientPersonId)) return null;
+        || (audience === "driver" && assignment.driverId !== recipientPersonId)) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check display-48"); return null; }
       const people = new Set(assignment.personIds.filter(id => selected.has(id)));
-      if (people.size === 0 || (audience === "driver" && people.size !== assignment.personIds.length)) return null;
+      if (people.size === 0 || (audience === "driver" && people.size !== assignment.personIds.length)) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check display-50"); return null; }
       expected.set(assignment.assignmentId, people);
     }
     const byId = new Map(assignments.map(a => [a.assignmentId, a]));
@@ -56,19 +56,19 @@ export function createInitialPublicationDisplay(publicBaseUrl: string): Publicat
     const names = new Map<string, string>();
     const stops: { label: string; time: string }[] = [];
     const first = rows[0];
-    if (!first) return null;
+    if (!first) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check display-59"); return null; }
     for (const row of rows) {
       const assignment = byId.get(row.assignment_id);
       if (!assignment || assignment.driverId !== row.driver_id || assignment.routeId !== row.route_id
         || assignment.requestId !== row.request_id || !expected.get(row.assignment_id)?.delete(row.person_id)
         || !row.given_name?.trim() || !row.driver_name?.trim() || !row.vehicle_label?.trim()
-        || !/^\d{2}:\d{2}$/.test(row.ready_from) || !/^\d{2}:\d{2}$/.test(row.ready_until)) return null;
+        || !/^\d{2}:\d{2}$/.test(row.ready_from) || !/^\d{2}:\d{2}$/.test(row.ready_until)) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check display-65"); return null; }
       if (audience === "requester" && (row.driver_id !== first.driver_id || row.vehicle_id !== first.vehicle_id
-        || row.ready_from !== first.ready_from || row.ready_until !== first.ready_until)) return null;
+        || row.ready_from !== first.ready_from || row.ready_until !== first.ready_until)) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check display-67"); return null; }
       names.set(row.person_id, row.given_name);
       stops.push({ label: row.given_name, time: row.ready_from === row.ready_until ? row.ready_from : `${row.ready_from}–${row.ready_until}` });
     }
-    if (names.size !== selected.size || [...expected.values()].some(people => people.size)) return null;
+    if (names.size !== selected.size || [...expected.values()].some(people => people.size)) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check display-71"); return null; }
     const params: Record<string, string> = audience === "driver"
       ? { firstNames: JSON.stringify([...names.values()]), stops: JSON.stringify(stops), signInUrl, leg: direction }
       : { driverFirstName: first.driver_name, vehicle: first.vehicle_label,

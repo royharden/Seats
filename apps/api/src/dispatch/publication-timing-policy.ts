@@ -76,7 +76,7 @@ function context(row: Row, tenantId: string, actorId: string): boolean {
 }
 
 function capturedPlan(plan: PlanWrite) {
-  if (!plan || !plan.revisions) return null;
+  if (!plan || !plan.revisions) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-79"); return null; }
   const result={tenantId:plan.tenantId,occurrenceId:plan.occurrenceId,actorId:plan.actorId,proposalId:plan.proposalId,
     seed:plan.seed,revisions:{tenant:plan.revisions.tenant,input:plan.revisions.input,progress:plan.revisions.progress,
       occurrence:plan.revisions.occurrence,plan:plan.revisions.plan,policy:plan.revisions.policy,config:plan.revisions.config}};
@@ -107,7 +107,7 @@ export function createSqlPublicationTimingPolicy(boundTx: PublicationTx,
   let previousClock: bigint|undefined;
   return async (actualTx, submitted): Promise<PublicationTimingPolicy|null> => {
     const plan=capturedPlan(submitted);
-    if (!selected || actualTx!==boundTx || databaseClockHistoryFailed(boundTx) || !plan || plan.tenantId!==chosen.tenantId || plan.occurrenceId!==chosen.occurrenceId) return null;
+    if (!selected || actualTx!==boundTx || databaseClockHistoryFailed(boundTx) || !plan || plan.tenantId!==chosen.tenantId || plan.occurrenceId!==chosen.occurrenceId) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-110"); return null; }
     const args=Object.freeze([plan.tenantId,plan.occurrenceId,plan.proposalId]);
     const read=async()=>{
       const rows=structuredClone(await query<Row>(PUBLICATION_TIMING_POLICY_SQL,args));
@@ -132,11 +132,11 @@ export function createSqlPublicationTimingPolicy(boundTx: PublicationTx,
         || row.matrix_revision!==chosen.matrixRevision || row.matrix_authority_ref!==chosen.matrixAuthorityRef
         || row.timing_policy_revision!==chosen.policyRevision || row.timing_policy_source_ref!==chosen.sourceRef
         || row.timing_policy_authority_ref!==chosen.authorityRef || row.timing_policy_qualification!==chosen.qualification
-        || row.matrix_provenance!=="synthetic_external_estimate" || !Array.isArray(row.matrix_entries) || row.matrix_entries.length===0) return null;
+        || row.matrix_provenance!=="synthetic_external_estimate" || !Array.isArray(row.matrix_entries) || row.matrix_entries.length===0) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-135"); return null; }
       const before=duration(row.timing_ready_before_ms),after=duration(row.timing_ready_after_ms),grace=duration(row.timing_validity_grace_ms);
       const from=micros(row.timing_effective_from),to=micros(row.timing_effective_to),now=micros(row.database_now);
       if (before===null || after===null || grace===null || !Number.isSafeInteger(before+after) || before+after<=0
-        || from===null || to===null || now===null || from>=to || now<from || now>=to) return null;
+        || from===null || to===null || now===null || from>=to || now<from || now>=to) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-139"); return null; }
       try {
         const matrix:RecordedMatrixSource={matrixRevision:chosen.matrixRevision,venuePlaceId:row.venue_place_id as string,
           venuePlaceRevision:row.venue_place_revision as number,matrixProfile:row.matrix_profile as string,
@@ -144,32 +144,32 @@ export function createSqlPublicationTimingPolicy(boundTx: PublicationTx,
         const digest=recordedMatrixDigest(matrix),effective=planningConfigRevision(chosen.configSourceRevision,matrix);
         if (digest!==row.matrix_digest || effective!==plan.revisions.config || effective!==row.proposal_config_revision
           || matrix.matrixEntries.some(cell=>{const generated=micros(cell.result.generated_at),expires=micros(cell.result.freshness_expires_at);
-            return generated===null || expires===null || generated>=expires || generated>now || now>=expires;})) return null;
-      } catch { return null; }
+            return generated===null || expires===null || generated>=expires || generated>now || now>=expires;})) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-147"); return null; }
+      } catch { { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-148"); return null; } }
       return {revision:chosen.policyRevision,sourceRef:chosen.sourceRef,qualification:"synthetic-fixture",
         readyWindowBeforeMs:before,readyWindowAfterMs:after,graceAfterFinalPromisedLegMs:grace,
         effectiveFrom:row.timing_effective_from as string,effectiveTo:row.timing_effective_to as string};
     };
     const first=await read(),policy=first.length===1 ? check(first[0]) : null;
-    if (!policy) return null;
+    if (!policy) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-154"); return null; }
     const second=await read(),fresh=second.length===1 ? check(second[0]) : null;
     const identity=(row:Row)=>{const{database_now:_clock,...data}=row;return canonicalDigest(data);};
-    if (!fresh || identity(first[0]!)!==identity(second[0]!) || canonicalDigest(policy)!==canonicalDigest(fresh)) return null;
+    if (!fresh || identity(first[0]!)!==identity(second[0]!) || canonicalDigest(policy)!==canonicalDigest(fresh)) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-157"); return null; }
     const firstClock=micros(first[0]!.database_now),secondClock=micros(second[0]!.database_now);
-    if (firstClock===null || secondClock===null || secondClock<firstClock || (previousClock!==undefined && firstClock<previousClock)) return null;
+    if (firstClock===null || secondClock===null || secondClock<firstClock || (previousClock!==undefined && firstClock<previousClock)) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-159"); return null; }
     const times=await query<Row>(PUBLICATION_TIMING_POLICY_CLOCK_SQL),clock=times[0];
-    if (times.length!==1 || !clock){observeDatabaseClockBatch(boundTx,[]);return null;}
+    if (times.length!==1 || !clock){observeDatabaseClockBatch(boundTx,[]);{ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-161"); return null; }}
     // Every actual observation belongs to this original Tx even when the same
     // row's context is invalid. Do not let context short-circuit sticky history.
     const clockValid=observeDatabaseClockBatch(boundTx,[clock.database_now]);
-    if (!clockValid || !context(clock,plan.tenantId,plan.actorId)) return null;
+    if (!clockValid || !context(clock,plan.tenantId,plan.actorId)) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-165"); return null; }
     const now=micros(clock.database_now),start=micros(policy.effectiveFrom),end=micros(policy.effectiveTo);
     const observations=[micros(first[0]!.database_now),micros(second[0]!.database_now),previousClock];
     if (now===null || start===null || end===null || now<start || now>=end
-      || observations.some(value=>value!==undefined && (value===null || value>now))) return null;
+      || observations.some(value=>value!==undefined && (value===null || value>now))) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-169"); return null; }
     // The current clock also governs every matrix cell, not only its earlier row observation.
     const entries=second[0]!.matrix_entries as RecordedMatrixSource["matrixEntries"];
-    if (entries.some(cell=>{const expires=micros(cell.result.freshness_expires_at);return expires===null || now>=expires;})) return null;
+    if (entries.some(cell=>{const expires=micros(cell.result.freshness_expires_at);return expires===null || now>=expires;})) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check policy-172"); return null; }
     previousClock=now;
     return Object.freeze({...fresh});
   };
