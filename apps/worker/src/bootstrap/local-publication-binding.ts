@@ -9,7 +9,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
 import pg from "pg";
-import { dispatchLocalEventReminders } from "../jobs/local-event-reminders.ts";
+import { startLocalEventReminderRelease } from "../jobs/local-event-reminders.ts";
 import { withTransaction } from "@seats/db";
 import { loadWorkerConfig } from "@seats/shared";
 import { renderPublicationMessage } from "../../../../packages/domain/messaging/src/publication-render.ts";
@@ -228,28 +228,6 @@ export function startLocalNoticeRelease(pool: pg.Pool, binding: LocalPublication
   return { stop() { clearInterval(timer); } };
 }
 
-/** Event delivery is independent of the quiet publication release loop. */
-function startLocalEventReminderRelease(
-  pool: pg.Pool,
-  provider: ReturnType<typeof createLocalHttpProvider>,
-  log: (event: Record<string, unknown>) => void,
-): void {
-  let running = false;
-  const tick = async () => {
-    if (running) return;
-    running = true;
-    try {
-      await dispatchLocalEventReminders(pool, provider);
-    } catch {
-      log({ event: "local-event-reminder-tick-error" });
-    } finally {
-      running = false;
-    }
-  };
-  const timer = setInterval(() => void tick(), 2000);
-  timer.unref();
-}
-
 /** Normal-entry wiring. Returns undefined (no messaging.dispatch subscription, the previous
  * behaviour) unless LOCAL_PUBLICATION_WITNESS_KEY is set. Refuses production outright. */
 export async function localPublicationBindingFromEnv(env: NodeJS.ProcessEnv): Promise<LocalPublicationBinding | undefined> {
@@ -270,6 +248,6 @@ export async function localPublicationBindingFromEnv(env: NodeJS.ProcessEnv): Pr
   const reminderProvider = createLocalHttpProvider({
     ...binding.transport, environment: config.environment, sinkUrl: sink.url,
   });
-  startLocalEventReminderRelease(pool, reminderProvider, log);
+  startLocalEventReminderRelease(pool, reminderProvider, { log });
   return binding;
 }
