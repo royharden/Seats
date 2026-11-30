@@ -5,6 +5,7 @@
  * publication needs CURRENT reads after lock waits, PostgreSQL overlap/uniqueness
  * constraints and rollback on EVERY thrown error, including the
  * final clock check. In-memory tests establish orchestration, not those SQL claims. */
+import { canonicalDigest } from "../../../shared/src/digest.ts";
 import { createHash } from "node:crypto";
 import { buildSundayMatchInput, type ConfirmedDemandSnapshot, type YesSupplySnapshot, type SundayContextSnapshot, type SundayMatchScope } from "../../../matching/src/sunday-input.ts";
 import { buildCandidate, routeInput } from "../../../matching/src/candidates.ts";
@@ -226,7 +227,7 @@ function validateSelection(input: MatchInput, result: MatchResult): RouteCandida
     const count = required.filter((l) => covered.includes(l.legId)).length;
     return { requestId, status: count === required.length ? "complete" : count === 0 ? "uncovered" : "partial" };
   });
-  if (JSON.stringify(expectedRequests) !== JSON.stringify(result.requests)) return null;
+  if (canonicalDigest(expectedRequests) !== canonicalDigest(result.requests)) return null;
   return [...routes.values()];
 }
 

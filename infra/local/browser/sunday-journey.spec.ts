@@ -196,7 +196,7 @@ test("joined Sunday: sign-up, approval, request, cancel, outbound-only offer, pu
   await riderSeat.page.getByRole("button", { name: "Request or check a ride" }).click();
   const rideStatus = riderSeat.page.getByRole("region", { name: "Your ride status" });
   await expect(rideStatus.getByRole("region", { name: "Outbound status" }).getByText(/assigned|confirmed ride|driver/i).first()).toBeVisible();
-  await expect(rideStatus.getByRole("region", { name: "Return status" }).getByText(/no return|not yet|with leaders|unmet/i).first()).toBeVisible();
+  await expect(rideStatus.getByRole("region", { name: "Return status" }).getByText("not arranged yet", {exact:true})).toBeVisible();
   // The cancelled rider, reloaded, still has no ride and may ask again.
   await reloadAndRecheck(quitterSeat.page);
   await chooseRideDate(quitterSeat.page, today, nextSunday);

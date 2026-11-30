@@ -240,7 +240,7 @@ export async function provisionLocalComposePublicationFacts(tx: OwnerTx,
     [tenantId, requestId, requestVersion, occurrenceId, snapshotId]);
   const snapshotDigest = bookedPickupDigest({ tenantId, snapshotId, personId: riderId, addressLine: s.address_line as string,
     source: s.source as "profile" | "entered", sourceRevision: s.source_revision as number | null });
-  // The same synthetic start place the offer-time matrix (local-compose-offer-facts.ts) records.
+  // The rider pickup matches the intermediate stop in the offer-time matrix.
   const placeId = localPickupId(occurrenceId), candidateId = "local-compose-synthetic-candidate";
   const providerResult = { schema: "seats.booked-pickup-place.v1", selectedCandidateId: candidateId,
     geocode: { provider: "geoapify", product_version: PRODUCT_VERSION, coordinate_revision: COORDINATE_REVISION, profile: "geocode",

@@ -37,8 +37,17 @@ export function registerRequesterRoutes(app: FastifyInstance, deps: RouteDeps): 
         return new Map(facts.ok ? facts.value.people.filter(p => p.age !== null)
           .map(p => [p.personId, { isChild: p.age! < 18, authorized: true }]) : []);
       },
-      // Publication details are a separately owned, still unknown projection.
-      withLeaders: async () => null,
+      async withLeaders(db, tenantId, requestId, leg) {
+        const rows = await db.query<{owner: string}>(`SELECT item->>'owner' AS owner
+          FROM ride_request r JOIN occurrence o USING (tenant_id,occurrence_id)
+          JOIN dispatch_plan p ON p.tenant_id=o.tenant_id AND p.occurrence_id=o.occurrence_id AND p.plan_revision=o.publication_revision
+          JOIN dispatch_proposal q ON q.tenant_id=p.tenant_id AND q.occurrence_id=p.occurrence_id AND q.proposal_id=p.proposal_id
+          CROSS JOIN LATERAL jsonb_array_elements(q.result->'unmet') item
+          WHERE r.tenant_id=$1 AND r.request_id=$2 AND r.requested_by=$3 AND item->>'legId'=r.request_id::text || ':' || $4::text`,
+          [tenantId, requestId, actor.actorId, leg]);
+        if (rows.length !== 1) return null;
+        return rows[0]?.owner === "with_leaders" ? true : rows[0]?.owner === "automatic" ? false : null;
+      },
     };
   }
   app.get<{ Querystring: { occurrenceId?: string } }>("/v1/demand/own-requests", privateRoute, async (request, reply) => {
