@@ -67,7 +67,8 @@ export async function until(what: string, check: () => boolean | Promise<boolean
   assert.fail(`${what} within ${ms} ms\n${lines.slice(-25).join("\n")}`);
 }
 export async function stop(child: ChildProcess | undefined): Promise<void> {
-  if (!child || child.exitCode !== null) return;
+  // A child ended by a signal has exitCode null and signalCode set; its exit event has already fired.
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const gone = new Promise(resolve => child.once("exit", resolve));
   child.kill();
   await gone;
@@ -112,7 +113,8 @@ export function stackProcesses(env: Record<string, string>) {
       const from = workerLog.length;
       worker = host("apps/worker/src/main.ts", { SEATS_ENV: "local", WORKER_DATABASE_URL: workerUrl, PUBLIC_BASE_URL: publicBaseUrl,
         SINK_URL: `http://127.0.0.1:${sinkPort}`, LOCAL_PUBLICATION_WITNESS_KEY: WITNESS_KEY }, workerLog);
-      await until("worker started with messaging.dispatch subscribed", () => workerLog.slice(from).some(started), 30_000, workerLog);
+      // tsx compiles the worker on each start; on a loaded machine that alone has taken over 30 s.
+      await until("worker started with messaging.dispatch subscribed", () => workerLog.slice(from).some(started), 90_000, workerLog);
     },
     /** No graceful stop in either mode. */
     async killWorker(): Promise<void> {
