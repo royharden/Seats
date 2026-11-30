@@ -119,7 +119,7 @@ test("RD-4: one mock notice each for rider and driver; none for stopped, ended o
       try {
         for (const recipient of [seed.rider, seed.driver, seed.stopped, seed.ended]) {
           const jobId = await boss.send("messaging.dispatch", { tenant_id: seed.tenantId, outbox_id: recipient.outboxId, command_id: recipient.outboxId, payload: {} });
-          assert.ok(jobId, "queue accepted the replay");
+          assert.ok(typeof jobId === "string" && jobId.length > 0, "queue returned the replay job ID");
           replayIds.push(jobId);
         }
       } finally {
