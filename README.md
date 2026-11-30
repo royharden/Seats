@@ -17,7 +17,13 @@ The local stack ships with a seed for an invented community, "Riverside Ward", a
 5. A driver declares a vehicle and offers seats for the Sunday; the offer is saved with its timing facts.
 6. When a plan is published, notices for it are queued in the database and delivered by the worker to the message sink, in the language pinned on each notice (English, Spanish or Brazilian Portuguese). A notice that falls due in the ward's quiet hours, 21:00 to 07:30 local time, is held and released at the stored time, and a STOP during the hold cancels it.
 
-Steps 1 to 4 pass browser checks in both viewports. Step 5 has saved an offer from the screens in a local browser run. Step 6 passes journey checks that start from a seeded publication. Publishing a plan from the screens and the driver's acknowledgement are still in development (see [Status](#status-and-limitations)).
+The leader reviews the proposed plan before publishing. An offered outbound seat can be assigned while the return stays visibly unmet. A request cancelled before publication stays cancelled. After publishing, the driver acknowledges the assigned leg, and the leader, driver and rider can reload to see the same plan without exposing it to other wards.
+
+## A next-day event
+
+An authorized leader sets the destination and deadlines and previews the event before creating it. A ward member without that permission cannot create it. Riders request a seat and drivers offer seats through the same member screens. The leader can review and publish a checked plan within the event's deadlines. Published plans show acknowledgments and updated outcomes on reload.
+
+Event request reminders are scheduled from the committed event. A future, still-eligible reminder sends once through the local worker. The worker honors quiet hours and suppresses reminders for cancelled events, withdrawn requests, lost membership or STOP. Creating an event after a reminder window has already passed does not backdate a message.
 
 ## What is in the repository
 
@@ -77,32 +83,17 @@ For `pnpm test:isolation`, name two running stacks in `SEATS_ISOLATION_STACKS`. 
 
 ## Status and limitations
 
-Seats is in development and has not been deployed. The version accepted on 21 November 2026 passed these checks on a local development machine with a fresh PostgreSQL 17 database:
+Seats is in development and has not been deployed. The reproduction above uses PostgreSQL 17 and the full Docker Compose stack. It uses fictional identities, deterministic local address and travel inputs and a mock message sink. The sink records delivery attempts. It does not send real texts. Scheduling and authorization use the actual API, database and worker, not substitute application flows.
 
-- The type check and the web build pass, and all 29 migrations apply.
-- The smoke check passes in both viewports, and the stack also starts in Compose.
-- The sign-up and two-leg ride-request journey passes in both viewports, and a code review of the change found no weakened test.
-- Notices for a committed publication reach the local message sink through the real worker. The publication was seeded, and delivery is mocked: no live SMS provider is configured.
+The browser suite runs the ordinary Sunday and next-day event workflows at both 360-pixel and desktop widths. The local journey checks also correlate database records with mock sink delivery. For focused worker checks, make a separate fresh fixture named `seats-worker-demo` with its own ports, database and volume. Start only PostgreSQL and run the migrations there. The journeys bring up their own local worker and sink, including an offline-sink test, so do not start those services in Compose for this fixture.
 
-Later local checks cover an approved applicant signing back in to join, plus cancellation replay, refusal of a second cancellation, and asking again. Those checks passed on the full named Compose stack in both viewports at `fa27948`. The worker ran during that check, but no plan was published.
+```sh
+pnpm stack up seats-worker-demo --services postgres,migrate
+export SEATS_STACK=seats-worker-demo
+node --import tsx --test infra/local/journeys/event-reminders.journey.ts
+```
 
-The 28 November update also added:
-
-- Cancelling a request before publication and stopping texts. Their browser check passed in both viewports in a review run on a local stack.
-- A local publication profile and the first-Sunday coverage and offer-fact migrations (0050 to 0055). With them, a driver's offer saved from the screens in a local browser run; the rest of that journey did not run.
-- Quiet hours (migration 0063): a notice that falls due in the ward's quiet hours is held and released at the stored time, and a languages journey shows notices reaching the sink in the language pinned on each one (choosing a member's language in the app is not built yet). These journeys passed in the developer's runs on a local stack. They have not been independently reviewed or run in Compose.
-- A per-origin limit on join requests that local and test runs can raise, so a scripted journey can sign up several members.
-
-On this tree the type check and the web build pass, and the 46 unit and static tests in the files changed by that merge pass.
-
-Not yet done:
-
-- Publishing a plan and acknowledging it from the screens, and the complete Sunday and next-day special-event journeys. The publish path still reads stored travel facts that nothing writes yet.
-- The real-PostgreSQL test suite does not pass yet: about 8 of its 37 tests failed in the last run, and the row-level security check flags two pre-sign-in tables that are awaiting a decision.
-- `pnpm test:unit` passes 124 of 125 tests. The failing one expects API start-up to stop at the missing message adapter, but start-up now stops earlier, at the missing local account-entry policy.
-- One static test locks the SHA-256 of five migration files. On Windows, clone with `core.autocrlf=false`, because converting line endings on checkout changes those hashes.
-
-Driver screening, insurance, vehicle safety and supervision policies need community and legal review before any real use.
+The reminder journey creates events through the calendar API and uses synthetic consent and request fixtures to cover timed delivery and suppression cases. An uncertain provider outcome is held for reconciliation, not automatically sent again. The app does not yet offer a language picker, and deployment, live messaging and real community operations are outside this reproduction. Use a newly migrated fixture for a separate run of infra/local/journeys/rd4-notices.journey.ts. Driver screening, insurance, vehicle safety and supervision policies need community and legal review before real use.
 
 ## License
 
