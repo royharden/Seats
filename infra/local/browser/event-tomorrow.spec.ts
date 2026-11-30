@@ -164,6 +164,13 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
      WHERE o.tenant_id = $1 AND o.occurrence_id = $2 AND o.kind = 'one_off'`, [ward.wardId, eventId]);
   expect(stored).toEqual([{ local_date: tomorrow, start_local: "18:00", status: "scheduled", timezone, starts_at: iso(startsAt),
     destination_place_id: `ridge-hall-${n}`, publish_at: deadlines.publish, driver_offer_opens_at: deadlines.driverOpen, series_kind: "one_off" }]);
+  expect(await rows(`SELECT r.scheduled_at >= h.recorded_at AS scheduled_after_create,
+      r.scheduled_at < r.due_at AS scheduled_before_due,
+      r.due_at = $4::timestamptz AS matches_confirmation, r.expires_at = $5::timestamptz AS matches_start
+    FROM public.local_event_reminder r JOIN public.one_off_event_revision h USING (tenant_id, occurrence_id, revision)
+    WHERE r.tenant_id=$1 AND r.occurrence_id=$2 AND r.revision=$3`,
+    [ward.wardId, eventId, created.committedVersion, deadlines.confirmationClose, iso(startsAt)]))
+    .toEqual([{ scheduled_after_create: true, scheduled_before_due: true, matches_confirmation: true, matches_start: true }]);
   expect(await count("SELECT count(*) AS n FROM occurrence_member_grant WHERE tenant_id = $1 AND occurrence_id = $2 AND revoked_at IS NULL",
     [ward.wardId, eventId]), "the two invited people").toBe(2);
 
@@ -298,13 +305,22 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   await expect(board.getByText("Assignment 1: Outbound — Assigned; driver not acknowledged.")).toBeVisible();
 
   await dp.getByRole("button", { name: "Reload my published plan" }).click();
+  const ackReply = dp.waitForResponse(response => {
+    const path = new URL(response.url()).pathname;
+    return response.request().method() === "POST" &&
+      path.startsWith(`/v1/dispatch/occurrences/${eventId}/assignments/`) && path.endsWith("/ack");
+  });
   await dp.getByRole("button", { name: "Acknowledge this outbound plan" }).click();
-  await expect(dp.getByText("Acknowledgment recorded")).toBeVisible();
+  const ack = await ackReply;
+  expect(ack.status()).toBe(201);
+  expect(await ack.json()).toMatchObject({ family: "acknowledged" });
   expect(await rows(`SELECT p.plan_revision, l.direction, l.request_id::text FROM dispatch_plan p
     JOIN occurrence o USING (tenant_id,occurrence_id) JOIN dispatch_driver_ack a USING (tenant_id,plan_id)
     JOIN dispatch_assignment_leg l ON l.tenant_id=a.tenant_id AND l.route_id=a.route_id
     WHERE p.tenant_id=$1 AND p.occurrence_id=$2 AND p.plan_revision=o.publication_revision AND l.active`,
     [ward.wardId,eventId])).toEqual([{plan_revision:1,direction:"outbound",request_id:requested.requestId}]);
+
+  await expect(dp.getByText("Acknowledgment recorded")).toBeVisible();
 
   for (const page of [dp, rp, l]) {
     await reloadAndRecheck(page);
@@ -355,13 +371,6 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   expect(await count(`SELECT count(*) AS n FROM pgboss.job WHERE data::text LIKE '%' || $1 || '%'
       AND (start_after < $2::timestamptz OR created_on < $2::timestamptz)`, [eventId, createdAt]),
     "no queued job for the event is dated before it was created").toBe(0);
-  const timerTable = (await rows<{ reg: string | null }>("SELECT to_regclass('public.event_timer')::text AS reg"))[0]?.reg;
-  if (timerTable) {
-    const timers = await rows<{ row: Record<string, unknown> }>("SELECT to_jsonb(t) AS row FROM event_timer t WHERE t.occurrence_id = $1", [eventId]);
-    for (const { row } of timers) for (const [key, value] of Object.entries(row)) {
-      if (/_at$/.test(key) && typeof value === "string") expect(Date.parse(value), `event_timer.${key}`).toBeGreaterThanOrEqual(Date.parse(createdAt));
-    }
-  }
   expect(await sundays(), "the ordinary Sunday schedule is unchanged").toEqual(sundaysBefore);
   expect(await count("SELECT count(*) AS n FROM occurrence WHERE tenant_id = $1 AND kind = 'one_off'", [ward.wardId])).toBe(1);
 
