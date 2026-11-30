@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -62,7 +62,8 @@ export interface JunitCounts {
 }
 
 export function countJunit(xml: string): JunitCounts {
-  const cases = xml.match(/<testcase\b[^>]*?(\/>|>[\s\S]*?<\/testcase>)/g) ?? [];
+  // A literal > is permitted inside a quoted XML attribute, including a test name.
+  const cases = xml.match(/<testcase\b(?:[^"'<>/]|"[^"]*"|'[^']*')*(?:\/>|>[\s\S]*?<\/testcase>)/g) ?? [];
   let failures = 0;
   let skipped = 0;
   for (const block of cases) {
@@ -73,6 +74,18 @@ export function countJunit(xml: string): JunitCounts {
     }
   }
   return { tests: cases.length, failures, skipped, passed: cases.length - failures - skipped };
+}
+
+/** Node counts a parent test containing subtests, even when JUnit represents it as a suite. */
+export function countNodeJunit(xml: string) {
+  const footer = xml.match(/<!-- tests (\d+) -->\s*<!-- suites (\d+) -->\s*<!-- pass (\d+) -->\s*<!-- fail (\d+) -->\s*<!-- cancelled (\d+) -->\s*<!-- skipped (\d+) -->\s*<!-- todo (\d+) -->\s*<!-- duration_ms [\d.]+ -->\s*<\/testsuites>\s*$/);
+  if (!footer) throw new Error("Incomplete Node JUnit report");
+  const [tests, suites, passed, failures, cancelled, skipped, todo] = footer.slice(1).map(Number) as
+    [number, number, number, number, number, number, number];
+  if (tests !== passed + failures + cancelled + skipped + todo || countJunit(xml).tests > tests) {
+    throw new Error("Inconsistent Node JUnit counts");
+  }
+  return { tests, suites, passed, failures, cancelled, skipped, todo };
 }
 
 const entry = process.argv[1];
@@ -100,9 +113,12 @@ if (entry && entry.endsWith("run-tests.ts")) {
     ...files,
   ];
   const started = new Date().toISOString();
+  await rm(junit, { force: true });
+  await rm(path.join(outDir, `${suite}.summary.json`), { force: true });
   const result = spawnSync(process.execPath, args, { cwd: seatsBts, stdio: "inherit", windowsHide: true });
+  if (result.error) throw result.error;
   const xml = await readFile(junit, "utf8");
-  const counts = countJunit(xml);
+  const counts = countNodeJunit(xml);
   const summary = {
     suite,
     files,

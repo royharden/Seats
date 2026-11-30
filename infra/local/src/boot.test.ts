@@ -36,11 +36,12 @@ function boot(entry: string, env: Record<string, string>) {
   });
 }
 
-test("control: a clean production API config passes configuration and stops at the missing OTP adapter", () => {
+test("control: a clean production API config passes configuration and refuses an implicit account entry policy", () => {
   // what_bug_this_catches: a boot test where every config fails, which would prove no refusal.
   const result = boot(API, productionApi);
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /no OTP delivery adapter/);
+  assert.match(result.stderr, /Explicit local account entry policy required/);
+  assert.doesNotMatch(result.stdout, /Server listening/);
   assert.doesNotMatch(result.stderr, /ConfigError/);
 });
 

@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { migrate } from "../src/index.ts";
-import { createScratchDatabase, migrationsDir, passwords } from "./support.ts";
+import { ALL_MIGRATION_VERSIONS, createScratchDatabase, migrationsDir, passwords, readFixture, seedWards, snapshotRetained } from "./support.ts";
 
 const migration=await readFile(new URL("../migrations/0023_matching_source_facts.sql",import.meta.url),"utf8");
 const sql=migration.replace(/--[^\n]*/g,"");
@@ -51,7 +51,7 @@ test("what_bug_this_catches: a revision is overwritten, unrevoked, regressed or 
   assert.match(sql,/NEW\.revision<=last_revision/);assert.match(sql,/IF TG_OP='DELETE' THEN RAISE EXCEPTION/);
 });
 
-test("actual SQL23: migration rollback, typed denials, RLS/ACL roles and preserved preexisting data",async()=>{
+test("installed SQL23: transaction rollback, typed denials, RLS/ACL roles and preserved preexisting data",async()=>{
   const {default:pg}=await import("pg");
   const scratch=await createScratchDatabase("matching_sql23");
   await migrate(scratch.ownerUrl,migrationsDir,await passwords());
@@ -141,4 +141,34 @@ test("actual SQL23: migration rollback, typed denials, RLS/ACL roles and preserv
     }finally{await owner.query("ROLLBACK");}
     assert.deepEqual(await fingerprints(),before,"all preexisting request/snapshot/receipt/outbox/supply/occurrence bytes survived rollback");
   }finally{await Promise.allSettled([owner.end(),app.end(),worker.end()]);await scratch.drop();}
+});
+
+test("0023 DDL rolls back on a populated database migrated through 0021", async () => {
+  const { default: pg } = await import("pg");
+  const scratch = await createScratchDatabase("matching_sql23_upgrade");
+  const owner = new pg.Client({ connectionString: scratch.ownerUrl });
+  try {
+    const prefix = ALL_MIGRATION_VERSIONS.filter(version => version < "0023");
+    await migrate(scratch.ownerUrl, migrationsDir, await passwords(), prefix);
+    await seedWards(scratch.ownerUrl, await readFixture(), "2026-10-18T00:00:00Z");
+    const retained = ["tenant", "person", "membership"];
+    const before = await snapshotRetained(scratch.ownerUrl, retained);
+    await owner.connect();
+    const installed = async () => (await owner.query(
+      "SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace AND relname=ANY($1::text[]) ORDER BY relname",
+      [tables])).rows.map(row => row.relname);
+    assert.deepEqual(await installed(), []);
+    await owner.query("BEGIN");
+    try {
+      await owner.query(migration);
+      assert.deepEqual(await installed(), [...tables].sort());
+    } finally {
+      await owner.query("ROLLBACK");
+    }
+    assert.deepEqual(await installed(), []);
+    assert.deepEqual(await snapshotRetained(scratch.ownerUrl, retained, before.columns), before);
+  } finally {
+    await owner.end();
+    await scratch.drop();
+  }
 });
