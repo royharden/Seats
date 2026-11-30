@@ -20,7 +20,7 @@ const riderRow = { notice_tenant_id: source.tenantId, notice_recipient_id: sourc
   notice_destination: "+15550000011", notice_template: "rider-assignment.v1", notice_template_version: 1, notice_locale: "en",
   notice_params: { driverFirstName: "Dana", vehicle: "Blue Honda", readyWindow: "9:00 AM - 9:15 AM", leg: "outbound" } };
 
-function harness(claim: Record<string, unknown>[], outcome: { kind: "accepted"; sid: string } | { kind: "lost_response" }, databaseNow = "2026-11-21T15:00:00Z", held = true) {
+function harness(claim: Record<string, unknown>[], outcome: { kind: "accepted"; sid: string } | { kind: "lost_response" }, databaseNow = "2026-11-21T15:00:00Z", held = true, ended = true) {
   const calls: string[] = [], submitted: Record<string, unknown>[] = [], recorded: unknown[][] = [];
   let attempt: unknown;
   const pool = { commit() { calls.push("commit"); }, async query(sql: string, args: unknown[]) {
@@ -33,6 +33,7 @@ function harness(claim: Record<string, unknown>[], outcome: { kind: "accepted"; 
       calls.push("witness"); assert.deepEqual(args, [source.sourceOutboxId, attempt, "fake-key", "ab".repeat(32)]); return [{ stored: true }];
     }
     if (sql.includes("seats_record_local_notice_outcome")) { calls.push("record"); recorded.push(args); return [{ recorded: true }]; }
+    if (sql.includes("seats_end_unsendable_local_notice")) { calls.push("end"); assert.deepEqual(args, [source.sourceOutboxId, attempt]); return [{ ended }]; }
     assert.fail("unexpected SQL: " + sql);
   }} as unknown as Pool;
   const provider = {
@@ -65,14 +66,27 @@ test("zero claim rows (stopped texts, ended membership, replay) submits nothing"
   assert.equal(h.submitted.length, 0);
 });
 
-test("a destination that is not a synthetic number, a foreign claim or unrenderable content is never submitted", async () => {
-  for (const row of [{ ...riderRow, notice_destination: "+12025551234" }, { ...riderRow, notice_recipient_id: source.tenantId },
-    { ...riderRow, notice_tenant_id: source.recipientPersonId }, { ...riderRow, notice_params: { leg: "outbound" } },
-    { ...riderRow, notice_locale: "fr" }, { ...riderRow, notice_template_version: 2 }]) {
+test("a foreign claim is an error; nothing is witnessed, committed or submitted", async () => {
+  for (const row of [{ ...riderRow, notice_recipient_id: source.tenantId }, { ...riderRow, notice_tenant_id: source.recipientPersonId }]) {
     const h = harness([row], { kind: "accepted", sid });
     await assert.rejects(h.binding.dispatchCommitted(source, h.provider));
     assert.deepEqual(h.calls, ["claim"]); // no witness, no commit, no submit
   }
+});
+
+test("a notice that cannot be sent as stored is ended in the claim transaction, not retried: never submitted", async () => {
+  for (const row of [{ ...riderRow, notice_destination: "+12025551234" }, { ...riderRow, notice_params: { leg: "outbound" } },
+    { ...riderRow, notice_params: { ...riderRow.notice_params, driverFirstName: "Dana2" } },
+    { ...riderRow, notice_locale: "fr" }, { ...riderRow, notice_template_version: 2 }]) {
+    const h = harness([row], { kind: "accepted", sid });
+    await h.binding.dispatchCommitted(source, h.provider); // resolves: the job completes
+    assert.deepEqual(h.calls, ["claim", "end", "commit"], JSON.stringify(row)); // no witness, no submit
+    assert.equal(h.submitted.length, 0);
+  }
+  // If the database does not end it, the claim rolls back and the job fails, as before.
+  const h = harness([{ ...riderRow, notice_locale: "fr" }], { kind: "accepted", sid }, undefined, true, false);
+  await assert.rejects(h.binding.dispatchCommitted(source, h.provider), /was not ended/);
+  assert.deepEqual(h.calls, ["claim", "end"]);
   for (const number of ["+15550000011", "+12025550123"]) assert.ok(SYNTHETIC_DESTINATION.test(number), number);
   for (const number of ["+12025551234", "+447700900123", "15550000011", "+1555000001"]) assert.equal(SYNTHETIC_DESTINATION.test(number), false, number);
 });
