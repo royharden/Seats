@@ -208,3 +208,8 @@ export async function agreeToTexts(seat: Seat): Promise<void> {
   await seat.page.getByRole("button", { name: "Agree to texts from Seats" }).click();
   await expect(seat.page.getByText("Texts from Seats are on for your number.")).toBeVisible();
 }
+
+export async function confirmRequestedRide(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Confirm I need my requested ride" }).click();
+  await expect(page.getByText("You confirmed your ride.", {exact:true})).toBeVisible();
+}

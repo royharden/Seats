@@ -1,4 +1,4 @@
-import { saveRideFacts } from "./journey-helpers.ts";
+import { confirmRequestedRide, saveRideFacts } from "./journey-helpers.ts";
 // RD-3 journey on a running stack with a fresh database: a driver declares a vehicle and offers the
 // outbound leg only, the leader publishes from the publication board, the rider gets an outbound
 // ride and an honest "no return yet", and the driver acknowledges.
@@ -209,6 +209,7 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   const { today, nextSunday } = wardDates(timezone);
   const occurrenceId = await chooseRideDate(riderSeat.page, today, nextSunday);
   const requestId = await requestBothLegs(riderSeat.page, `${n}2 Fictional Lane`);
+  await confirmRequestedRide(riderSeat.page);
 
   // --- The driver agrees to texts, declares a vehicle and offers outbound only, declining return.
   const d = driverSeat.page;

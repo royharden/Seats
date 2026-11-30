@@ -18,6 +18,7 @@ import type { Tx } from "@seats/db";
 import { canonicalDigest, type AuthorizedContext, type Clock, type CommandEnvelope } from "@seats/shared";
 import { z } from "zod";
 import { CAPABILITY, type MemberFactSource, type MemberFacts } from "./member-facts-placeholder.ts";
+import type { RiderAgeFactsSource } from "./person-facts.ts";
 import { integratedAgeFacts } from "./people-adapter.ts";
 import { appendOutbox, lockCommand, lockKey, priorReceipt, replayed, storeReceipt } from "./receipts.ts";
 import { flagUnconfirmedStandingChanges } from "./standing-rides.ts";
@@ -184,7 +185,7 @@ async function recompute(
   tx: Tx,
   tenantId: string,
   request: RequestState,
-  facts: ReadonlyMap<string, MemberFacts>,
+  facts: ReadonlyMap<string, Pick<MemberFacts, "isChild">>,
   occurrence: OccurrenceRecord,
   now: Date,
 ): Promise<{ legs: LegRecord[]; changed: boolean }> {
@@ -387,7 +388,7 @@ export async function answerSeats(
   envelope: CommandEnvelope,
   clock: Clock,
   receivedAt: Date,
-  deps: AnswerDependencies = placeholderAnswerDependencies,
+  deps: { facts: RiderAgeFactsSource } = placeholderAnswerDependencies,
 ): Promise<AnswerResult> {
   const kind = "answer_seats";
   const payload = parse(answerSeatsPayload, envelope.payload);

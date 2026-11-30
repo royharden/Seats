@@ -10,7 +10,7 @@
 // goes through the web UI; the database is only read back. One-time codes come from the mock sink.
 import { test, type Page } from "@playwright/test";
 import {
-  SLOW, daytimeZone, notices, agreeToTexts, saveRideFacts, acceptMembership, approve, count, expect, reloadAndRecheck, rows, seedWard, setJoinCode, signIn, signUp, wardDates,
+  SLOW, daytimeZone, notices, agreeToTexts, confirmRequestedRide, saveRideFacts, acceptMembership, approve, count, expect, reloadAndRecheck, rows, seedWard, setJoinCode, signIn, signUp, wardDates,
 } from "./journey-helpers.ts";
 
 test.use(SLOW);
@@ -197,6 +197,7 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   await expect(rp.getByRole("region", { name: "Your ride status" }).getByRole("region", { name: "Outbound status" })
     .getByText("requested", { exact: true })).toBeVisible();
   expect(await count("SELECT count(*) AS n FROM ride_request WHERE tenant_id = $1 AND occurrence_id = $2", [ward.wardId, eventId]), "one request on the event").toBe(1);
+  await confirmRequestedRide(rp);
 
   // --- The driver declares a vehicle and offers the outbound leg on the event.
   const dp = d.page;

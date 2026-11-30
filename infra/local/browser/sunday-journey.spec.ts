@@ -18,7 +18,7 @@
 // Each viewport uses a distinct range of fictional 202-555-01xx numbers on the fresh stack.
 import { test } from "@playwright/test";
 import {
-  SLOW, daytimeZone, notices, agreeToTexts, saveRideFacts, acceptMembership, approve, chooseRideDate, count, expect, expectLegWords, open, phoneCode, reloadAndRecheck,
+  SLOW, daytimeZone, notices, agreeToTexts, confirmRequestedRide, saveRideFacts, acceptMembership, approve, chooseRideDate, count, expect, expectLegWords, open, phoneCode, reloadAndRecheck,
   requestBothLegs, rows, seedWard, setJoinCode, signIn, signUp, sinkMessages, wardDates, type Seat,
 } from "./journey-helpers.ts";
 
@@ -67,6 +67,7 @@ test("joined Sunday: sign-up, approval, request, cancel, outbound-only offer, pu
   const { today, nextSunday } = wardDates(timezone);
   const occurrenceId = await chooseRideDate(riderSeat.page, today, nextSunday);
   const requestId = await requestBothLegs(riderSeat.page, `${n}2 Fictional Lane`);
+  await confirmRequestedRide(riderSeat.page);
   expect(await chooseRideDate(quitterSeat.page, today, nextSunday)).toBe(occurrenceId);
   const cancelledId = await requestBothLegs(quitterSeat.page, `${n}4 Fictional Lane`);
   await quitterSeat.page.getByRole("button", { name: "Cancel this ride request" }).click();
