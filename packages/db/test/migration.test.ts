@@ -22,8 +22,7 @@ import {
   readFixture,
   seatsBts,
   seedWards,
-  ALL_MIGRATION_VERSIONS,
-} from "./support.ts";
+  ALL_MIGRATION_VERSIONS, type RetainedSnapshot, snapshotRetained } from "./support.ts";
 
 const PRIOR_COMMIT = "4ce23c6bfda4431dbd03b06de990b072aaba3870";
 const PRIOR_PATH = "Seats-Bts/packages/db/migrations/0001_foundation.sql";
@@ -32,21 +31,13 @@ let prior: ScratchDatabase;
 let fresh: ScratchDatabase;
 let fixture: Fixture;
 let priorSql = "";
-let beforeRows: Record<string, unknown[]> = {};
+let retained: RetainedSnapshot = { columns: {}, rows: {} };
 let upgraded: string[] = [];
 
 function git(...args: string[]): string {
   const result = spawnSync("git", ["-C", seatsBts, ...args], { encoding: "utf8", windowsHide: true });
   assert.equal(result.status, 0, result.stderr);
   return result.stdout;
-}
-
-async function snapshotRows(url: string): Promise<Record<string, unknown[]>> {
-  const rows: Record<string, unknown[]> = {};
-  for (const table of RETAINED) {
-    rows[table] = await ownerQuery(url, `SELECT row_to_json(t)::text AS row FROM ${table} t ORDER BY row_to_json(t)::text`);
-  }
-  return rows;
 }
 
 async function catalog(url: string): Promise<unknown> {
@@ -111,7 +102,7 @@ before(async () => {
      VALUES ('50000000-0000-4000-8000-0000000000a1', $1, $2, 'legacy-token-hash', '2026-12-31T00:00:00Z')`,
     [fixture.actor_id, fixture.tenant_id],
   );
-  beforeRows = await snapshotRows(prior.ownerUrl);
+  retained = await snapshotRetained(prior.ownerUrl, RETAINED);
 
   upgraded = await migrate(prior.ownerUrl, migrationsDir, await passwords());
   await installJobQueue(prior.workerUrl);
@@ -135,8 +126,9 @@ test("the current 0001 is byte-for-byte the 4ce23c6 schema, so both paths share 
 
 test("upgrading the prior schema applies the current migrations and retains every row", async () => {
   assert.deepEqual(upgraded, ALL_MIGRATION_VERSIONS.filter((version) => version > "0001_foundation"));
-  assert.ok(beforeRows.tenant_marker!.length === 2 && beforeRows.domain_outbox!.length === 2);
-  assert.deepEqual(await snapshotRows(prior.ownerUrl), beforeRows);
+  assert.ok(retained.rows.tenant_marker!.length === 2 && retained.rows.domain_outbox!.length === 2);
+  // Retained columns only: later migrations may add columns (membership.revision, for one).
+  assert.deepEqual((await snapshotRetained(prior.ownerUrl, RETAINED, retained.columns)).rows, retained.rows);
 });
 
 test("the old bearer-session table is gone after the upgrade", async () => {

@@ -11,6 +11,7 @@ import { CURRENT_DATABASE_CLOCK_SQL } from "./current-database-clock.ts";
 import { PUBLICATION_CHANGE_CONTEXT_SQL, type PublicationChangeSelection } from "./publication-change-source.ts";
 import { createOriginalRequestCurrentPublicationRecipientSource, CURRENT_PUBLICATION_RECIPIENT_SCOPE_SQL,
   CURRENT_PUBLICATION_RECIPIENT_FACTS_SQL } from "./current-publication-recipient.ts";
+import { memberSessionRows } from "../../../../packages/domain/auth/test/member-session-fake.ts";
 
 type Row=Record<string,unknown>;
 const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,"0")}`;
@@ -34,6 +35,7 @@ function fixture(){
   const tx:PublicationTx={async query<T extends Row>(sql:string,params:readonly unknown[]=[]){
     events.push(sql);let rows:unknown[];
     if(sql.includes("seats_lock_current_authority")){assert.deepEqual(params,[session,user]);rows=[{locked:state.live}];}
+    else if(memberSessionRows(sql,params,{principalId:actor,now:state.now,sessionExpiresAt:state.expiry,live:state.live}))rows=memberSessionRows(sql,params,{principalId:actor,now:state.now,sessionExpiresAt:state.expiry,live:state.live})!;
     else if(sql.startsWith("SELECT expires_at::text FROM identity_session"))rows=state.live?[{expires_at:state.expiry}]:[];
     else if(sql.includes("FROM identity_session"))rows=state.live?[{id:session,user_id:user,expires_at:state.expiry}]:[];
     else if(sql.includes("seats_authorize"))rows=[{person_id:actor,tenant_id:key.tenantId,capabilities:state.leader?["member","super-leader"]:["member"]}];

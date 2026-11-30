@@ -6,6 +6,8 @@ import type { AuthorizedContext } from "@seats/shared";
 import { createSqlPublicationOriginSource, type PublicationOriginSqlDependencies } from "../src/publication-origin-sql.ts";
 import { tokenHash, type WorkerLease } from "../src/worker-lease.ts";
 import { enqueuePublicationNotice, type PublicationNoticeInput } from "../src/publication-notice.ts";
+import { publicationTemplateVersion } from "../src/publication-render.ts";
+const cancellationVersion = String(publicationTemplateVersion("cancellation"));
 
 type Row = Record<string, unknown>;
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -83,6 +85,7 @@ test("actual stored many-assignment relation and same-Tx current purpose/recipie
 test("cancellation binds inactive older assignment's actual plan and route", async () => {
   const f = setup(); f.row.purpose = f.payload.purpose = "cancellation";
   f.row.template=f.payload.template="cancellation";f.row.params=f.payload.params={};
+  f.row.template_version=f.payload.templateVersion=cancellationVersion; // producer writes the current v2 contract
   f.link.plan_id = uuid(20); f.link.plan_revision = "1"; f.state.assignmentRows[0]!.active = false;
   f.state.people[0]!.active = false;
   const result = await f.run(); assert.equal(result?.purpose, "cancellation"); assert.equal(result?.planId, plan);
@@ -114,6 +117,7 @@ test("cancelled or unknown occurrence suppresses assignment even with unchanged 
   const f = setup(); f.row.occurrence_status = "cancelled";
   f.row.purpose = f.payload.purpose = "cancellation";
   f.row.template=f.payload.template="cancellation";f.row.params=f.payload.params={};
+  f.row.template_version=f.payload.templateVersion=cancellationVersion; // producer writes the current v2 contract
   assert.equal((await f.run())?.purpose, "cancellation");
   f.state.controls[0]!.suppressed = true;
   await assert.rejects(f.run, /unavailable/); // cancellation never bypasses STOP

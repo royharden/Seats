@@ -84,8 +84,11 @@ before(async () => {
         await owner(`INSERT INTO resource_commitment (tenant_id,commitment_id,resource_kind,resource_id,during)
           VALUES ($1,$2,$3,$4,tstzrange($5,$6,'[)'))`, [tenant, commitment, kind, kind === "driver" ? person : car, start, end]);
       }
-      await owner(`INSERT INTO supply_offer_leg (tenant_id,offer_id,leg,driver_commitment_id,vehicle_commitment_id)
-        VALUES ($1,$2,$3,$4,$5)`, [tenant, ids.offer[index], direction, ...commitments]);
+      await owner(`INSERT INTO supply_offer_leg (tenant_id,offer_id,leg,driver_commitment_id,vehicle_commitment_id,
+        occupancy_declared_by,occupancy_declared_at,occupancy_declared_count)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,1)`, [tenant, ids.offer[index], direction, ...commitments, person, ANSWERED]);
+      await owner(`INSERT INTO supply_offer_leg_ride_along (tenant_id,offer_id,leg,position,person_id)
+        VALUES ($1,$2,$3,1,$4)`, [tenant, ids.offer[index], direction, ids.along[index]]);
     }
     await owner("INSERT INTO supply_ride_along (tenant_id,offer_id,position,person_id) VALUES ($1,$2,1,$3)", [tenant, ids.offer[index], ids.along[index]]);
   }
@@ -126,16 +129,24 @@ function fixtureReader(index: number) {
   return { scope, reader: createYesSupplyReader(ports) };
 }
 
-test("0008 catalog retains six forced walls, exact FKs, live uniqueness and SELECT-only physical access", async () => {
+test("0008 catalog retains six forced walls, exact FKs, live uniqueness and scoped physical vehicle declaration", async () => {
   // what_bug_this_catches: a missing RLS wall/real composite FK or accidental new global physical privilege.
   const tables = await owner<{ name: string; rls: boolean; forced: boolean }>(`SELECT c.relname AS name,c.relrowsecurity AS rls,c.relforcerowsecurity AS forced
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname=ANY($1::text[]) ORDER BY c.relname`, [TABLES]);
   assert.equal(tables.length, 6); assert.ok(tables.every(t => t.rls && t.forced));
-  const policies = await owner<{ tablename: string; roles: string[]; cmd: string; qual: string; with_check: string | null }>(
+  const policies = await owner<{ tablename: string; roles: string[]; cmd: string; qual: string | null; with_check: string | null }>(
     "SELECT tablename,roles::text[] AS roles,cmd,qual,with_check FROM pg_policies WHERE schemaname='public' AND tablename=ANY($1::text[])", [TABLES]);
-  assert.equal(policies.length, 6);
-  for (const p of policies) { assert.deepEqual(p.roles, ["seats_app"]); assert.ok(p.qual.includes("seats.tenant_id"));
-    if (p.tablename === "supply_physical_vehicle") { assert.equal(p.cmd, "SELECT"); assert.match(p.qual, /owner_person_id/); assert.match(p.qual, /EXISTS/); }
+  assert.equal(policies.length, 7);
+  for (const p of policies) { assert.deepEqual(p.roles, ["seats_app"]); if (p.tablename === "supply_physical_vehicle" && p.cmd === "INSERT") {
+      assert.equal(p.qual, null);
+      assert.match(p.with_check ?? "", /owner_person_id/);
+      assert.match(p.with_check ?? "", /seats.actor_id/);
+      assert.match(p.with_check ?? "", /seats.tenant_id/);
+      assert.match(p.with_check ?? "", /member.*ANY/);
+      continue;
+    }
+    assert.ok(p.qual?.includes("seats.tenant_id"));
+    if (p.tablename === "supply_physical_vehicle") { assert.equal(p.cmd, "SELECT"); assert.match(p.qual ?? "", /owner_person_id/); assert.match(p.qual ?? "", /EXISTS/); }
     else { assert.equal(p.cmd, "ALL"); assert.ok(p.with_check?.includes("seats.tenant_id")); } }
   const privileges = await owner<{ sel: boolean; ins: boolean; upd: boolean; del: boolean; worker: boolean }>(`SELECT
     has_table_privilege('seats_app','supply_physical_vehicle','SELECT') AS sel,

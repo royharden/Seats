@@ -1,12 +1,12 @@
-/** Source checks run without database access. The explicitly gated SQL body is
- * for a LATER separately authorized exact disposable target. No env file or
- * credential is read, database created/dropped, fixture committed or SQL executed
- * by the ordinary source test command. SET ROLE RLS and actual LOGIN identity
- * checks have separate assertions; neither is called end-to-end acceptance. */
+/** Source checks of migration 0023, then the same rules exercised on a real scratch database beside
+ * the stack's own (SEATS_STACK): rollback, typed denials, RLS and grants for the real login roles.
+ * The database part runs inside one transaction that is rolled back, then the scratch database is dropped. */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { migrate } from "../src/index.ts";
+import { ALL_MIGRATION_VERSIONS, createScratchDatabase, migrationsDir, passwords, readFixture, seedWards, snapshotRetained } from "./support.ts";
 
 const migration=await readFile(new URL("../migrations/0023_matching_source_facts.sql",import.meta.url),"utf8");
 const sql=migration.replace(/--[^\n]*/g,"");
@@ -51,17 +51,11 @@ test("what_bug_this_catches: a revision is overwritten, unrevoked, regressed or 
   assert.match(sql,/NEW\.revision<=last_revision/);assert.match(sql,/IF TG_OP='DELETE' THEN RAISE EXCEPTION/);
 });
 
-const executeSQL=process.env.SEATS_MATCHING_SQL23_EXECUTE==="authorized-exact-disposable-target";
-test("actual SQL23: migration rollback, typed denials, RLS/ACL roles and preserved preexisting data",{skip:!executeSQL},async()=>{
+test("installed SQL23: transaction rollback, typed denials, RLS/ACL roles and preserved preexisting data",async()=>{
   const {default:pg}=await import("pg");
-  const required=(name:string)=>{const value=process.env[name];assert.ok(value,`${name} must be supplied by the authorized operation`);return value;};
-  const ownerURL=required("SEATS_MATCHING_SQL23_OWNER_URL"),appURL=required("SEATS_MATCHING_SQL23_APP_URL"),workerURL=required("SEATS_MATCHING_SQL23_WORKER_URL");
-  const expectedDb=required("SEATS_MATCHING_SQL23_DATABASE"),expectedOid=required("SEATS_MATCHING_SQL23_DATABASE_OID"),expectedSystem=required("SEATS_MATCHING_SQL23_SYSTEM_IDENTIFIER");
-  const mode=required("SEATS_MATCHING_SQL23_SCHEMA");assert.ok(["missing","installed"].includes(mode));
-  assert.match(expectedDb,/^[a-z][a-z0-9_]*_scratch_[a-z0-9_]+$/);
-  const ownerEndpoint=new URL(ownerURL);
-  for(const raw of [ownerURL,appURL,workerURL]){const u=new URL(raw);assert.ok(["127.0.0.1","[::1]"].includes(u.hostname));assert.equal(u.host,ownerEndpoint.host);
-    assert.equal(decodeURIComponent(u.pathname.slice(1)),expectedDb);assert.ok(Number(u.port)>=20000&&Number(u.port)<=29999);}
+  const scratch=await createScratchDatabase("matching_sql23");
+  await migrate(scratch.ownerUrl,migrationsDir,await passwords());
+  const ownerURL=scratch.ownerUrl,appURL=scratch.appUrl,workerURL=scratch.workerUrl,expectedDb=scratch.name;
   const owner=new pg.Client({connectionString:ownerURL}),app=new pg.Client({connectionString:appURL}),worker=new pg.Client({connectionString:workerURL});
   const identity=`SELECT current_database() AS database,(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS oid,
     session_user::text AS login,current_user::text AS effective,r.rolsuper,r.rolbypassrls,r.rolcanlogin FROM pg_roles r WHERE r.rolname=session_user`;
@@ -76,14 +70,13 @@ test("actual SQL23: migration rollback, typed denials, RLS/ACL roles and preserv
   try{
     await owner.connect();await app.connect();await worker.connect();
     for(const [client,role] of [[owner,null],[app,"seats_app"],[worker,"seats_worker"]] as const){const rows=(await client.query(identity)).rows;
-      assert.equal(rows.length,1);assert.equal(rows[0].database,expectedDb);assert.equal(rows[0].oid,expectedOid);assert.equal(rows[0].login,rows[0].effective);
+      assert.equal(rows.length,1);assert.equal(rows[0].database,expectedDb);assert.equal(rows[0].login,rows[0].effective);
       assert.equal(rows[0].rolcanlogin,true);if(role){assert.equal(rows[0].login,role);assert.equal(rows[0].rolsuper,false);assert.equal(rows[0].rolbypassrls,false);}
       else assert.equal(rows[0].rolsuper,true);}
-    assert.equal((await owner.query("SELECT system_identifier::text AS id FROM pg_control_system()")).rows[0].id,expectedSystem);
     const before=await fingerprints();await owner.query("BEGIN ISOLATION LEVEL READ COMMITTED");
     try{
       const existed=(await owner.query("SELECT to_regclass('public.matching_request_operation_fact')::text AS name")).rows[0].name;
-      assert.equal(Boolean(existed),mode==="installed");if(mode==="missing")await owner.query(migration);
+      assert.equal(Boolean(existed),true,"every numbered migration is applied, so 0023 is installed");
       for(const table of tables){const rows=(await owner.query(`SELECT relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid=$1::regclass`,[`public.${table}`])).rows;
         assert.equal(rows[0].relrowsecurity,true);assert.equal(rows[0].relforcerowsecurity,true);
         const grants=(await owner.query(`SELECT has_table_privilege('seats_app',$1,'SELECT') AS app_read,
@@ -95,7 +88,7 @@ test("actual SQL23: migration rollback, typed denials, RLS/ACL roles and preserv
       await owner.query("INSERT INTO person(person_id,display_name,created_at) VALUES($1,'Synthetic SQL23 subject',$3),($2,'Synthetic SQL23 foreign subject',$3)",[person,foreignPerson,now]);
       await owner.query("INSERT INTO tenant(tenant_id,name,timezone) VALUES($1,'SQL23 synthetic','UTC'),($2,'SQL23 foreign synthetic','UTC')",[tenant,foreignTenant]);
       await owner.query("INSERT INTO membership(tenant_id,person_id,capabilities) VALUES($1,$3,ARRAY['member']),($2,$4,ARRAY['member'])",[tenant,foreignTenant,person,foreignPerson]);
-      await owner.query("INSERT INTO people_profile(tenant_id,person_id,given_name,sex,car_seat_need,account_state) VALUES($1,$3,'SQL23','unspecified','unknown','claimed'),($2,$4,'Other','unspecified','unknown','claimed')",[tenant,foreignTenant,person,foreignPerson]);
+      await owner.query("INSERT INTO people_profile(tenant_id,person_id,given_name,sex,car_seat_need,account_state,created_by,created_at) VALUES($1,$3,'SQL23','unspecified','unknown','claimed',$3,$5),($2,$4,'Other','unspecified','unknown','claimed',$4,$5)",[tenant,foreignTenant,person,foreignPerson,now]);
       await owner.query("INSERT INTO identity_user(id,name,email,email_verified) VALUES($1,'SQL23 synthetic',$2,false)",[user,`sql23-${user}@example.invalid`]);
       await owner.query("INSERT INTO event_series(tenant_id,series_id,label,start_local,duration_minutes,venue,effective_from,version) VALUES($1,$2,'Synthetic SQL23','03:00',60,'Synthetic venue','2026-10-18',1)",[tenant,series]);
       await owner.query("INSERT INTO occurrence(tenant_id,occurrence_id,series_id,local_date,start_local,venue,status,revision) VALUES($1,$2,$3,'2026-10-18','03:00','Synthetic venue','scheduled',1)",[tenant,occurrence,series]);
@@ -147,6 +140,35 @@ test("actual SQL23: migration rollback, typed denials, RLS/ACL roles and preserv
       await denied(opSQL,opArgs,"23514");
     }finally{await owner.query("ROLLBACK");}
     assert.deepEqual(await fingerprints(),before,"all preexisting request/snapshot/receipt/outbox/supply/occurrence bytes survived rollback");
-    if(mode==="missing")assert.equal((await owner.query("SELECT to_regclass('public.matching_request_operation_fact')::text AS name")).rows[0].name,null);
-  }finally{await Promise.allSettled([owner.end(),app.end(),worker.end()]);}
+  }finally{await Promise.allSettled([owner.end(),app.end(),worker.end()]);await scratch.drop();}
+});
+
+test("0023 DDL rolls back on a populated database migrated through 0021", async () => {
+  const { default: pg } = await import("pg");
+  const scratch = await createScratchDatabase("matching_sql23_upgrade");
+  const owner = new pg.Client({ connectionString: scratch.ownerUrl });
+  try {
+    const prefix = ALL_MIGRATION_VERSIONS.filter(version => version < "0023");
+    await migrate(scratch.ownerUrl, migrationsDir, await passwords(), prefix);
+    await seedWards(scratch.ownerUrl, await readFixture(), "2026-10-18T00:00:00Z");
+    const retained = ["tenant", "person", "membership"];
+    const before = await snapshotRetained(scratch.ownerUrl, retained);
+    await owner.connect();
+    const installed = async () => (await owner.query(
+      "SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace AND relname=ANY($1::text[]) ORDER BY relname",
+      [tables])).rows.map(row => row.relname);
+    assert.deepEqual(await installed(), []);
+    await owner.query("BEGIN");
+    try {
+      await owner.query(migration);
+      assert.deepEqual(await installed(), [...tables].sort());
+    } finally {
+      await owner.query("ROLLBACK");
+    }
+    assert.deepEqual(await installed(), []);
+    assert.deepEqual(await snapshotRetained(scratch.ownerUrl, retained, before.columns), before);
+  } finally {
+    await owner.end();
+    await scratch.drop();
+  }
 });

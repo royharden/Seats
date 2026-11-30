@@ -7,6 +7,7 @@ import type { RouteDeps } from "../platform/session.ts";
 import type { PublicationTx } from "../../../../packages/domain/dispatch/src/publication-sql.ts";
 import { createOriginalRequestPublishedRouteFacts } from "./original-request-route-facts.ts";
 import { wholeAssemblyFixture } from "./test-support/whole-assembly-fixture.ts";
+import { memberSessionRows } from "../../../../packages/domain/auth/test/member-session-fake.ts";
 
 const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 async function fixture() {
@@ -14,16 +15,25 @@ async function fixture() {
   const key = { tenantId: id(1), occurrenceId: id(2) }, actor = id(11), user = id(90), session = id(91);
   const original = { headers: { cookie: "scripted-original-credential" } } as FastifyRequest;
   let live = true, leader = true, authorityCalls = 0, forgedCalls = 0;
+  // One transaction clock: clock_timestamp() never runs backwards, so the
+  // member-session read reports at least the latest clock the binder returned.
+  let databaseNow = "2026-10-15T12:00:00Z";
   const tx: PublicationTx = { async query<T extends Record<string, unknown>>(sql: string, params: readonly unknown[] = []) {
     let rows: unknown[] | undefined;
+    const member = { principalId: actor, now: databaseNow, sessionExpiresAt: "2026-10-15T15:00:00Z", live };
     if (sql.startsWith("SELECT expires_at::text FROM identity_session")) rows = live ? [{ expires_at: "2026-10-15T15:00:00Z" }] : [];
     else if (sql.includes("seats_lock_current_authority")) { assert.deepEqual(params, [session, user]); rows = [{ locked: live }]; }
+    else if (memberSessionRows(sql, params, member)) rows = memberSessionRows(sql, params, member);
     else if (sql.includes("FROM identity_session")) rows = live ? [{ id: session, user_id: user, expires_at: "2026-10-15T15:00:00Z" }] : [];
     else if (sql.includes("seats_authorize")) rows = [{ person_id: actor, tenant_id: key.tenantId, capabilities: leader ? ["member", "super-leader"] : ["member"] }];
     else if (sql.includes("FROM membership m JOIN tenant_stream")) rows = [{ capabilities: leader ? ["member", "super-leader"] : ["member"], version: 8, membership_revision: "2" }];
     else if (sql.startsWith("SELECT occurrence_id::text FROM occurrence WHERE")) { assert.deepEqual(params, [key.occurrenceId]); rows = [{ occurrence_id: key.occurrenceId }]; }
     else if (sql.includes("seats_set_context")) rows = [];
-    return rows ? structuredClone(rows) as T[] : source.tx.query<T>(sql, params);
+    if (rows) return structuredClone(rows) as T[];
+    const result = await source.tx.query<T>(sql, params);
+    const reported = result[0]?.current_database_time;
+    if (typeof reported === "string" && Date.parse(reported) > Date.parse(databaseNow)) databaseNow = reported;
+    return result;
   } };
   const auth = {
     async ward(actual: PublicationTx, request: FastifyRequest, tenant: string) {

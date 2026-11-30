@@ -118,6 +118,33 @@ export async function ownerQuery<T extends pg.QueryResultRow>(url: string, sql: 
   }
 }
 
+export interface RetainedSnapshot {
+  /** The column names each table had when the snapshot was taken. */
+  columns: Record<string, string[]>;
+  /** Each table's rows as JSON text, sorted, holding only `columns`. */
+  rows: Record<string, string[]>;
+}
+
+/**
+ * Rows of `tables` for a before/after comparison across an upgrade. Taken with no `columns` it
+ * records every column a table has now. Taken again after the upgrade with the first snapshot's
+ * `columns`, it reads only those, so a column a later migration adds does not change the result
+ * while a changed, lost or dropped retained value does.
+ */
+export async function snapshotRetained(url: string, tables: readonly string[], columns?: Record<string, string[]>): Promise<RetainedSnapshot> {
+  const snapshot: RetainedSnapshot = { columns: {}, rows: {} };
+  for (const table of tables) {
+    const names = columns?.[table] ?? (await ownerQuery<{ column_name: string }>(url,
+      `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY column_name`, [table])).map((row) => row.column_name);
+    snapshot.columns[table] = names;
+    const rows = await ownerQuery<{ row: string }>(url,
+      `SELECT (SELECT jsonb_object_agg(e.key, e.value) FROM jsonb_each(to_jsonb(t)) AS e WHERE e.key = ANY($1::text[]))::text AS row
+         FROM ${table} t ORDER BY 1`, [names]);
+    snapshot.rows[table] = rows.map((row) => row.row);
+  }
+  return snapshot;
+}
+
 export interface Fixture {
   tenant_name: string;
   timezone: string;

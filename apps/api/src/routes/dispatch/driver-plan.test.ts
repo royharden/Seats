@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import Fastify from "fastify";
 import { registerDriverPlanRoutes, type DriverPlanRouteDeps } from "./driver-plan.ts";
+import { memberSessionRows } from "../../../../../packages/domain/auth/test/member-session-fake.ts";
 
 const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const tenant = id(1), actor = id(2), session = id(3), user = id(4), occurrence = id(5), plan = id(6);
@@ -25,6 +26,9 @@ async function setup() {
     pool: { connect: async () => ({ release() {}, async query(sql: string, params?: unknown[]) {
       state.queries.push({ sql, params }); let rows: unknown[] = [];
       if (sql.includes("seats_lock_current_authority")) { if (state.failStorage) throw Error("synthetic missing storage"); rows = [{ locked: state.live }]; }
+      else if (memberSessionRows(sql, params, { principalId: actor, now: "2026-10-17T22:00:00Z", sessionExpiresAt: "2026-10-20T00:00:00Z", live: state.live })) {
+        rows = memberSessionRows(sql, params, { principalId: actor, now: "2026-10-17T22:00:00Z", sessionExpiresAt: "2026-10-20T00:00:00Z", live: state.live })!;
+      }
       else if (sql.includes("FROM identity_session")) {
         rows = state.live ? [{ id: session, user_id: user, expires_at: "2026-10-20T00:00:00Z" }] : [];
         if (state.releaseAfterMetadata && state.metadataReads > 0) { state.live = false; rows = []; }

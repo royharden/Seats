@@ -6,6 +6,7 @@ import type { Tx } from "@seats/db";
 import { createRequestBoundSupplyFactory } from "./supply-runtime.ts";
 import { storedTimingFixture, storedTimingScope, storedTimingIdentity, fixtureRef, authorityRef }
   from "../../../../packages/domain/supply/test/stored-fixture-ports.test.ts";
+import { memberSessionRows } from "../../../../packages/domain/auth/test/member-session-fake.ts";
 
 const tenant="10000000-0000-4000-8000-000000000001",person="20000000-0000-4000-8000-000000000001";
 const occurrence="30000000-0000-4000-8000-000000000001",user="40000000-0000-4000-8000-000000000001",sessionId="50000000-0000-4000-8000-000000000001";
@@ -25,6 +26,7 @@ async function fixture(useStoredTiming=false){
     if(state.failFinalAuthority && state.sourceRead)throw new Error("Synthetic final authority storage failure");
     return [{locked:true}];
   }
+  { const member=memberSessionRows(sql,params,{principalId:person,now:"2026-10-17T12:00:00Z",sessionExpiresAt:"2099-01-01T00:00:00Z",live:state.live}); if(member)return member; }
   if(sql.includes("FROM identity_session"))return state.live&&params[0]===sessionId&&params[1]===user?[{id:sessionId,user_id:user,expires_at:"2099-01-01T00:00:00Z"}]:[];
   const capabilities=state.member?(state.leader?["member","super-leader"]:["member"]):[];
   if(sql.includes("seats_authorize"))return [{person_id:person,tenant_id:tenant,capabilities}];

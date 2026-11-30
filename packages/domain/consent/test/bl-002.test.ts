@@ -153,12 +153,25 @@ test("BL-002.A3 Rafael cannot change Carla's phone, consent or preferences, and 
 test("BL-002.A5 (WP-02 part) forming a household copies nothing about a person; the self-block itself is WP-10's", async () => {
   const solo = await seedMember(h, { givenName: "Ines", birthDate: "1988-08-08", sex: "female", phone: "+15550102050" });
   const partner = await seedMember(h, { givenName: "Joao", birthDate: "1987-07-07", sex: "male", phone: "+15550102051" });
-  const tables = await ownerRows<{ n: number }>(h, "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name ILIKE '%block%'");
-  assert.equal(tables[0]?.n, 0, "no block table exists in the WP-02 schema yet: the silent self-block is WP-10's (BL-060)");
+  const fixtureUrl = new URL(h.ownerUrl);
+  fixtureUrl.searchParams.set("options", `-c seats.tenant_id=${solo.tenantId}`);
+  await ownerRows({ ...h, ownerUrl: fixtureUrl.href }, `WITH fixture AS (
+    INSERT INTO person_block (tenant_id,block_id,source_ref,revoked_at)
+    VALUES ($1,gen_random_uuid(),'historical consent fixture',$4) RETURNING tenant_id,block_id
+  ) INSERT INTO person_block_endpoint (tenant_id,block_id,side,person_id)
+    SELECT tenant_id,block_id,side,person_id FROM fixture CROSS JOIN
+    (VALUES ('left',$2::uuid),('right',$3::uuid)) AS endpoints(side,person_id)`,
+    [solo.tenantId, solo.actorId, partner.actorId, saturday.now().toISOString()]);
+  const blocks = async () => ({
+    records: await ownerRows(h, "SELECT * FROM person_block WHERE tenant_id=$1 ORDER BY block_id", [solo.tenantId]),
+    endpoints: await ownerRows(h, "SELECT * FROM person_block_endpoint WHERE tenant_id=$1 ORDER BY block_id,person_id", [solo.tenantId]),
+  });
+  const originalBlocks = await blocks();
   const before = [await rowsAbout(solo.actorId), await rowsAbout(partner.actorId)];
   const offer = must(await asActor(h, solo, (tx) => offerHouseholdLink(tx, solo, saturday, { startsOn: SATURDAY })));
   must(await asActor(h, partner, (tx) => acceptHouseholdLink(tx, partner, saturday, { token: offer.token })));
   assert.deepEqual([await rowsAbout(solo.actorId), await rowsAbout(partner.actorId)], before);
+  assert.deepEqual(await blocks(), originalBlocks);
 });
 
 test("BL-002.G1 leaving keeps both accounts and memberships, hands shared requests back for reconfirmation, removes access and tells a leader without a reason", async () => {

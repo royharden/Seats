@@ -13,7 +13,7 @@ import path from "node:path";
 import test, { after, before } from "node:test";
 import pg from "pg";
 import { GLOBAL_IDENTITY_TABLES, assertWritableTablesForceRls, migrate } from "../src/index.ts";
-import { type Fixture, type ScratchDatabase, ALL_MIGRATION_VERSIONS, createScratchDatabase, migrationsDir, ownerQuery, passwords, readFixture, seatsBts, seedWards } from "./support.ts";
+import { type Fixture, type ScratchDatabase, ALL_MIGRATION_VERSIONS, createScratchDatabase, migrationsDir, ownerQuery, passwords, readFixture, seatsBts, seedWards, type RetainedSnapshot, snapshotRetained } from "./support.ts";
 
 // Everything after 0004_people, whatever the chain has grown to.
 const LATER_THAN_PEOPLE = ALL_MIGRATION_VERSIONS.filter((version) => version > "0004_people");
@@ -27,19 +27,11 @@ let upgradedDb: ScratchDatabase;
 let fresh: ScratchDatabase;
 let fixture: Fixture;
 let reviewedSql = "";
-let beforeRows: Record<string, unknown[]> = {};
+let retained: RetainedSnapshot = { columns: {}, rows: {} };
 let upgraded: string[] = [];
 
 function lines(text: string): string[] {
   return text.split(/\r?\n/);
-}
-
-async function snapshotRows(url: string): Promise<Record<string, unknown[]>> {
-  const rows: Record<string, unknown[]> = {};
-  for (const table of RETAINED) {
-    rows[table] = await ownerQuery(url, `SELECT row_to_json(t)::text AS row FROM ${table} t ORDER BY row_to_json(t)::text`);
-  }
-  return rows;
 }
 
 // The public schema as seats_app and the definer functions see it, including function bodies,
@@ -111,7 +103,7 @@ before(async () => {
      VALUES ($1, '80000000-0000-4000-8000-0000000000c1', '60000000-0000-4000-8000-0000000000c1', 'foundation.marker', '{"marker":"c1"}', '2026-10-04T15:00:00Z')`,
     [fixture.tenant_id],
   );
-  beforeRows = await snapshotRows(upgradedDb.ownerUrl);
+  retained = await snapshotRetained(upgradedDb.ownerUrl, RETAINED);
   upgraded = await migrate(upgradedDb.ownerUrl, migrationsDir, await passwords());
 
   fresh = await createScratchDatabase("people_fresh");
@@ -143,7 +135,8 @@ test("migrations alone build the same schema as the reviewed SQL applied after 0
 test("an upgrade from 0003 applies 0004 through 0008 and retains every foundation row", async () => {
   // what_bug_this_catches: a migration that rewrites or drops foundation data on a kept volume.
   assert.deepEqual(upgraded, ["0004_people", ...LATER_THAN_PEOPLE]);
-  assert.deepEqual(await snapshotRows(upgradedDb.ownerUrl), beforeRows);
+  // Retained columns only: later migrations may add columns (membership.revision, for one).
+  assert.deepEqual((await snapshotRetained(upgradedDb.ownerUrl, RETAINED, retained.columns)).rows, retained.rows);
   assert.deepEqual(await catalog(upgradedDb.ownerUrl), await catalog(fresh.ownerUrl));
   assert.deepEqual(await migrate(upgradedDb.ownerUrl, migrationsDir, await passwords()), []);
 });
