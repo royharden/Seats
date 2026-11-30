@@ -276,7 +276,7 @@ test("leader, driver and rider sign up, the leader approves, the rider requests 
     // their own requests on an occurrence id that ward does not have: that index is an empty list,
     // the same answer any unknown occurrence id gets, and it names nothing.
     if (answer.path.startsWith("/v1/demand/own-requests") && answer.ward === other.wardId && answer.status === 200) {
-      expect(JSON.parse(answer.body), `${answer.path} as ward ${answer.ward}`).toEqual({ value: { requestIds: [] } });
+      expect(JSON.parse(answer.body), `${answer.path} as ward ${answer.ward}`).toEqual({ value: { requestIds: [], openRequestIds: [] } });
     } else {
       expect([403, 404], `${answer.path} as ward ${answer.ward}`).toContain(answer.status);
     }

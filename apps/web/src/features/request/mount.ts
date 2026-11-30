@@ -1,4 +1,4 @@
-import { createElement as h } from "react";
+import { createElement as h, Fragment } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import type { StoredRequestView } from "../../../../../packages/domain/demand/src/stored-request-status.ts";
@@ -15,6 +15,10 @@ export function mountRequesterRide(element: HTMLElement, options: {
   occurrence: RequestEntryProps["occurrence"]; riderId: string; requestId?: string;
   csrf(signal: AbortSignal): Promise<string | null>; onLeaderHelp(): void; onReauthorize(): void;
   onAuthorityLost?(): void;
+  /** False when the date takes no new requests (cancelled or no meeting). Default true. */
+  allowNewRequest?: boolean;
+  /** One line shown above the empty request form only; gone once a request is on screen. */
+  entryNote?: string;
 }) {
   const root = createRoot(element), abort = new AbortController();
   let disposed = false;
@@ -44,7 +48,7 @@ export function mountRequesterRide(element: HTMLElement, options: {
     }
     const intent = cancelIntent;
     cancelBusy = true; cancelMessage = "Cancelling your request…"; render(last);
-    let outcome: "cancelled" | "refused" | "assigned" | "changed" | "uncertain" = "uncertain";
+    let outcome: "cancelled" | "already" | "refused" | "assigned" | "changed" | "uncertain" = "uncertain";
     try {
       const csrf = await options.csrf(abort.signal);
       if (!current()) return;
@@ -60,7 +64,7 @@ export function mountRequesterRide(element: HTMLElement, options: {
         const reason = body && typeof body === "object" ? (body as { reason?: unknown }).reason : null;
         if (response.ok && (family === "committed" || family === "already_applied")) outcome = "cancelled";
         else if (response.status >= 500 || response.ok) outcome = "uncertain";
-        else outcome = reason === "leg_already_assigned" ? "assigned" : family === "version_conflict" ? "changed" : "refused";
+        else outcome = reason === "leg_already_assigned" ? "assigned" : reason === "request_already_cancelled" ? "already" : family === "version_conflict" ? "changed" : "refused";
         if (outcome !== "uncertain") cancelIntent = null;
       }
     } catch { outcome = "uncertain"; }
@@ -68,6 +72,7 @@ export function mountRequesterRide(element: HTMLElement, options: {
       cancelBusy = false;
       if (current()) {
         cancelMessage = outcome === "cancelled" ? "Your ride request is cancelled."
+          : outcome === "already" ? "This ride request was already cancelled."
           : outcome === "assigned" ? "A ride is already assigned. Ask your leaders to change it."
           : outcome === "changed" ? "This request changed. Check it again before cancelling."
           : outcome === "refused" ? "Your request could not be cancelled. Check it again."
@@ -79,10 +84,14 @@ export function mountRequesterRide(element: HTMLElement, options: {
   function render(state: RequesterRideState) {
     if (disposed) return;
     last = state;
-    const content = state.kind === "entry" ? h(RequestEntry, { occurrence: options.occurrence, riderId: options.riderId, source,
-      onCommitted: id => { void controller.open(id); } })
+    const content = state.kind === "entry" ? h(Fragment, null, options.entryNote ? h("p", null, options.entryNote) : null,
+      h(RequestEntry, { occurrence: options.occurrence, riderId: options.riderId, source, onCommitted: id => { void controller.open(id); } }))
       : h(RequestStatus, { state, onRefresh: state.kind === "denied" ? options.onReauthorize : () => { void controller.refresh(); }, onLeaderHelp: options.onLeaderHelp,
-        cancel: { busy: cancelBusy, message: cancelMessage, cancel: view => { void cancelRequest(view); } } });
+        cancel: { busy: cancelBusy, message: cancelMessage, cancel: view => { void cancelRequest(view); } },
+        ...(options.allowNewRequest === false ? {} : { onRequestAgain: () => {
+          if (cancelBusy || cancelIntent !== null) return;
+          cancelMessage = ""; controller.startOver();
+        } }) });
     // Clear old private markup synchronously on refresh/denial/logout, including
     // a BFCache page transition; no later read can restore the old generation.
     if (state.kind !== "ready" && state.kind !== "entry") flushSync(() => root.render(content));

@@ -18,6 +18,8 @@ export function createRequesterRideController(source: { load(id: string): Promis
       } catch { if (live && sequence === version) publish({ kind: "unavailable" }); }
     },
     refresh() { return requestId ? this.open(requestId) : Promise.resolve(); },
+    /** Back to the empty form, for a rider whose request is withdrawn. Forgets the old request. */
+    startOver() { if (!live) return; ++sequence; requestId = null; publish({ kind: "entry" }); },
     clear() { ++sequence; requestId = null; publish({ kind: "denied" }); },
     dispose() { ++sequence; live = false; requestId = null; state = { kind: "denied" }; },
   };

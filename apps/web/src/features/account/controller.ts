@@ -12,8 +12,11 @@ export function createEntryController(client: AccountClient, changed: (state: Re
   let live = true;
   let challengeId: string | undefined;
   let statusToken: string | undefined;
+  // True when the server found this signed-in person's own open join request (they came back
+  // without the page that held the status token). The server looks it up again on every use.
+  let ownJoin = false;
   const publish = () => { if (live) changed({ ...state }); };
-  const erase = () => { challengeId = undefined; statusToken = undefined; };
+  const erase = () => { challengeId = undefined; statusToken = undefined; ownJoin = false; };
   async function run(work: () => Promise<void>) {
     if (!live || state.busy) return;
     const sequence = ++generation;
@@ -33,12 +36,15 @@ export function createEntryController(client: AccountClient, changed: (state: Re
   const setStatus = (result: { state: JoinState; message: string }) => {
     state = { ...state, phase: result.state, message: result.message, profile: undefined };
   };
+  /** The server's answer about the signed-in person's own request; null when none is open. */
+  const openOwn = (mine: Awaited<ReturnType<AccountClient["ownJoin"]>>) =>
+    mine.state === "none" ? null : { state: mine.state, message: mine.message };
   publish();
   return {
     get state(): Readonly<EntryState> { return { ...state }; },
     select(flow: EntryFlow) {
       ++generation; challengeId = undefined;
-      state = { phase: statusToken ? "waiting" : "entry", flow, authenticated: false, busy: false, message: "Choose sign up or sign in." };
+      state = { phase: statusToken ? "waiting" : "entry", flow, authenticated: false, busy: false, message: "Choose sign up or sign in." }; ownJoin = false;
       publish();
     },
     start(input: { flow: EntryFlow; phone: string }) {
@@ -64,8 +70,23 @@ export function createEntryController(client: AccountClient, changed: (state: Re
           const result = await client.joinStatus(statusToken);
           if (current(sequence)) setStatus(result);
         } else if (state.flow === "signin") {
-          const profile = await client.me();
+          let profile: OwnProfile;
+          try { profile = await client.me(); }
+          catch (error) {
+            // Not a member. An applicant who lost the page is shown their own request instead of a dead end.
+            const mine = await client.ownJoin();
+            if (!current(sequence)) return;
+            const found = openOwn(mine);
+            if (!found) throw error;
+            ownJoin = true; setStatus(found); return;
+          }
           if (current(sequence)) state = { ...state, phase: "member", profile, message: "Community access confirmed. Complete the setup for your chosen roles." };
+        } else {
+          // Signing up again with a number that already has an open request returns to that request.
+          // If the question cannot be answered the join form stays, exactly as before.
+          const mine = await client.ownJoin().catch(() => null);
+          const found = mine && openOwn(mine);
+          if (current(sequence) && found) { ownJoin = true; setStatus(found); }
         }
       });
     },
@@ -80,17 +101,22 @@ export function createEntryController(client: AccountClient, changed: (state: Re
       });
     },
     checkApproval() {
-      if (!statusToken) return Promise.resolve();
+      if (!statusToken && !ownJoin) return Promise.resolve();
       const token = statusToken;
       return run(async () => {
         const sequence = generation;
-        const result = await client.joinStatus(token);
-        if (current(sequence)) setStatus(result);
+        if (token) { const result = await client.joinStatus(token); if (current(sequence)) setStatus(result); return; }
+        const mine = await client.ownJoin();
+        if (!current(sequence)) return;
+        const found = openOwn(mine);
+        if (found) setStatus(found);
+        // The request is no longer open (declined, or already accepted elsewhere): back to the join form.
+        else { ownJoin = false; state = { ...state, phase: "join", message: mine.message, profile: undefined }; }
       });
     },
     accept(roles: { rider: boolean; driver: boolean }) {
-      if (!statusToken || !state.authenticated || state.phase !== "approved") return Promise.resolve();
-      const token = statusToken;
+      if ((!statusToken && !ownJoin) || !state.authenticated || state.phase !== "approved") return Promise.resolve();
+      const token = statusToken ?? null;
       return run(async () => {
         const sequence = generation;
         await client.acceptJoin(token, roles);

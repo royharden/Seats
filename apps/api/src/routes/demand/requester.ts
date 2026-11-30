@@ -50,7 +50,7 @@ export function registerRequesterRoutes(app: FastifyInstance, deps: RouteDeps): 
       const after = await authorize(tx, request);
       return after && after.tenantId === actor.tenantId && after.actorId === actor.actorId ? indexed : { kind: "neutral" } as const;
     });
-    return result.kind === "ready" ? reply.send({ value: { requestIds: result.requestIds } })
+    return result.kind === "ready" ? reply.send({ value: { requestIds: result.requestIds, openRequestIds: result.openRequestIds } })
       : reply.code(result.kind === "neutral" ? 404 : 503).send({ family: result.kind === "neutral" ? "forbidden" : "temporarily_unavailable" });
   });
   app.post("/v1/demand/requests", privateRoute, async (request, reply) => {

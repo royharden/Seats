@@ -273,10 +273,11 @@ export function mountSeats(element: HTMLElement, url = new URL(element.ownerDocu
       }
       let mounted: MountedFeature | null = null;
       const host = node("div"); feature.append(host); host.append(node("p", "Checking your current request…"));
-      const mountRequest = (requestId?: string) => {
+      const mountRequest = (requestId?: string, entryNote?: string) => {
         if (!scope.current() || mounted?.hasUncertainIntent?.()) return;
         mounted?.dispose(); host.replaceChildren();
-        mounted = mountRequesterRide(host, { occurrence: event, riderId: person.personId, requestId, csrf: csrfToken,
+        mounted = mountRequesterRide(host, { occurrence: event, riderId: person.personId, requestId, csrf: csrfToken, allowNewRequest: picked.status === "scheduled",
+          ...(entryNote === undefined ? {} : { entryNote }),
           onLeaderHelp: () => say("Ask your community coordinator for help with this ride."), onReauthorize: accessLost, onAuthorityLost: lost });
       };
       const client = createAppClient({ wardId, fetcher: scope.fetcher, generation: sessionGeneration, current: scope.current });
@@ -284,13 +285,17 @@ export function mountSeats(element: HTMLElement, url = new URL(element.ownerDocu
         if (!scope.current()) return;
         if (result.kind === "denied") { lost(); return; }
         if (result.kind !== "ready") { host.replaceChildren(node("p", "Your existing requests could not be checked. Try opening this activity again.")); return; }
-        if (result.value.length === 0) {
-          if (picked.status !== "scheduled") host.replaceChildren(node("p", "This date is cancelled or has no meeting. New ride requests are unavailable."));
-          else mountRequest(); return;
+        const { open, withdrawn } = result.value;
+        if (open.length === 0) {
+          if (picked.status !== "scheduled") { host.replaceChildren(node("p", "This date is cancelled or has no meeting. New ride requests are unavailable.")); return; }
+          // A request the rider cancelled does not hold the date: they may ask again. The line is
+          // part of the empty form, so it goes away as soon as a new request is saved.
+          mountRequest(undefined, withdrawn > 0 ? "You cancelled your earlier request for this date. You can ask for a ride again." : undefined);
+          return;
         }
-        if (result.value.length === 1) { mountRequest(result.value[0]); return; }
+        if (open.length === 1) { mountRequest(open[0]); return; }
         host.replaceChildren(node("p", "Choose one of your saved requests to check."));
-        result.value.forEach((id, index) => host.append(button(`Check saved request ${index + 1}`, () => mountRequest(id))));
+        open.forEach((id, index) => host.append(button(`Check saved request ${index + 1}`, () => mountRequest(id))));
       });
       return scope.wrap({ hasUncertainIntent: () => mounted?.hasUncertainIntent?.() ?? false, clear: () => mounted?.clear?.(), dispose: () => mounted?.dispose() });
     });
