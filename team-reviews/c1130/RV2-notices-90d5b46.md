@@ -1,0 +1,22 @@
+# Seats-RV2 · RD-4c and terminal notice handling · PASS
+
+Candidate `90d5b46dc2a1389ae31c21a050cfd06b6a4e1e7c`. Tested integration ancestry includes `06326eca3f1534ca9cfa941720fad17e4976e5f0` and RD-1b source `deea2c57083d30a619558ae4bb255a446b2a2c73`. Verified clean candidate bytes before and after. Review is limited to the seven independent notice paths and a seeded committed publication. It does not qualify the joined browser flow, event timer or the later integration commit.
+
+The recovered RD-4c changes keep the earlier signal-aware teardown and wait for durable effects. Reviewed the exact post-historical-verdict host worker startup timeout change from 30 to 90 seconds. The terminal caller and helper 0065 are paired. The weekly ladder and 0064 are absent. A thrown resolver failure keeps the due row retryable, unlike a resolved definite refusal, which closes it. The worker records the never-sendable terminal state before preparing a witness.
+
+## Independent execution
+
+Frozen reviewer checkout, Node 24.18.0, pnpm 11.9.0, PostgreSQL 17.11, SEATS_STACK=seats-c1130-rv2, SEATS_ENV=local, LOCAL_PUBLICATION_PROFILE=local-compose. Agent-ports preflight confirmed only the reviewer lane's own DB listener, and host worker and sink used the reserved loopback ports. Before each journey, ran `corepack pnpm stack reset seats-c1130-rv2 --confirm seats-c1130-rv2`, then `node --env-file=infra/local/environments/seats-c1130-rv2.env --import tsx packages/db/src/migrate.ts`. Both exited zero separately for all four fixtures. Each had 38 migrations including 0065, pg-boss schema 45, two queues and local mock admission. No external delivery.
+
+| Command | Observed end state |
+| --- | --- |
+| `node --import tsx --test infra/local/journeys/rd4-notices.journey.ts` | 1/1, exit 0. Two provider-accepted intents and attempts with matching sink observations, one each for the eligible driver and rider. Stopped person had one pending intent and no attempt, ended person no intent, outsiders no sends. Replayed four exact items before restart and again after restart, total sink count remained two. |
+| `node --import tsx --test infra/local/journeys/rd4b-quiet-hours.journey.ts` | 1/1, exit 0. Four initially held with no attempt, new worker after kill, transient resolver refusal observed at release with the due rider still held and unwitnessed. After grant restore, two mock sends only at or after stored release, one attempt per allowed recipient. STOP produced suppressed_opt_out with zero attempts, ended membership expired_undelivered with zero attempts. |
+| `node --import tsx --test infra/local/journeys/rd4c-languages.journey.ts` | 1/1, exit 0. Four accepted intents and attempts, corresponding mock notices in pt-BR (one), es (one) and en (two), with exact expected bodies. |
+| `node --import tsx --test infra/local/journeys/wp06-final-states.journey.ts` | 1/1, exit 0. Invalid rider notice zero sends, expired_undelivered, one not_submitted attempt with no witness, queue completed with retry_count zero. Other three eligible recipients each had one provider-accepted intent/attempt and one mock send. |
+
+All four journeys reported zero failures, skips, cancellations or todos. Queried persisted intent and attempt counts after each journey before resetting. SQL catalog check verified the SECURITY DEFINER helper owner, pinned search path, no PUBLIC/app execution and worker execution. Removing the marker only within a rolled-back transaction caused the worker call to refuse with SQLSTATE 55000, and admission was present after rollback.
+
+`corepack pnpm typecheck` exited 0. `corepack pnpm test:unit rv2-notices-90d5b46` exited 0, 365 files, 5,481 collected, 5,479 passed, zero failed/cancelled/todo and the same two explained skips (POSIX qualification and the separate SQL28 installed-role grant exercise). JUnit SHA-256 `d2450de5181b8ecfd390e915f6ac15593b4428570390d7094c746fe7a71e1118`. On another fresh local fixture `corepack pnpm test:db rv2-notices-90d5b46` exited 0, 40 files, 225/225, zero failed/skipped/cancelled/todo. JUnit SHA-256 `746c3b0297169a0e7e6496d14f6236a5a15fd95ee9e0162501d95058912938c8`.
+
+Native recovery, SF2 household, isolation and ownership are separate, unrun suites. Pair 1's prior browser-created diagnostic was a different SHA and is not counted. Final correlation against same-commit screen-published Sunday and tomorrow plans, and the separately staffed timer proof, remain outstanding. PostgreSQL left up on the reviewer lane, no worker or sink owned by this run still active.
