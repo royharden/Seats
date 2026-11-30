@@ -14,6 +14,7 @@ test("global allowlist exempts only tenant keys, never enabled and forced RLS", 
     { name: "identity_user", rls: false, forced: false, writable: true },
     { name: "identity_session", rls: true, forced: false, writable: true },
     { name: "identity_account", rls: true, forced: true, writable: true },
+    { name: "constructor", rls: true, forced: true, writable: true },
     { name: "custom_global", rls: false, forced: false, writable: true },
   ];
   const fakeClient = function () {
@@ -28,10 +29,11 @@ test("global allowlist exempts only tenant keys, never enabled and forced RLS", 
   assert.deepEqual(result.findings, [
     { table: "identity_user", problem: "rls_disabled" },
     { table: "identity_session", problem: "rls_not_forced" },
+    { table: "constructor", problem: "no_tenant_policy_for_role" },
     { table: "custom_global", problem: "rls_disabled" },
   ]);
-  assert.deepEqual(result.allowedGlobal, rows.map(row => row.name));
-  assert.equal(result.audited.length, 4, "positive fully forced global row remains audited without a tenant policy");
+  assert.deepEqual(result.allowedGlobal, ["identity_user", "identity_session", "identity_account", "custom_global"]);
+  assert.equal(result.audited.length, 5, "positive fully forced global row remains audited without a tenant policy");
 });
 
 test("the foundation's tenant equality restricts rows to the ward", () => {

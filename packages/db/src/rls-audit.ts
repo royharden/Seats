@@ -197,7 +197,7 @@ export async function auditWritableTablesRls(connectionString: string, options: 
     for (const table of tables.rows) {
       if (!table.rls) findings.push({ table: table.name, problem: "rls_disabled" });
       else if (!table.forced) findings.push({ table: table.name, problem: "rls_not_forced" });
-      if (allow[table.name] !== undefined) {
+      if (Object.hasOwn(allow, table.name)) {
         allowedGlobal.push(table.name);
         continue;
       }
