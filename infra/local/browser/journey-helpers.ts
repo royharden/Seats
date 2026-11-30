@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { expect as baseExpect, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { expect as baseExpect, type Browser, type BrowserContext, type Page, type Response } from "@playwright/test";
 
 // The NUC is shared and often short of memory: the API process can stall for several seconds.
 // Waits are generous; what is asserted is unchanged.
@@ -15,20 +15,35 @@ export const expect = baseExpect.configure({ timeout: 30_000 });
 export const SLOW = { actionTimeout: 30_000, navigationTimeout: 30_000 } as const;
 
 export const PLAN_WAIT = 240_000;
-export async function planCommand(page: Page, button: ReturnType<Page["getByRole"]>, command: "prepare" | "publish"): Promise<number> {
+type PlanCommand = "prepare" | "publish";
+
+async function planResponse(page: Page, button: ReturnType<Page["getByRole"]>, command: PlanCommand): Promise<Response> {
   const answered = page.waitForResponse((response) => response.request().method() === "POST"
     && new URL(response.url()).pathname.endsWith(`/${command}`), { timeout: PLAN_WAIT });
   await button.click({ timeout: PLAN_WAIT });
-  return (await answered).status();
+  return answered;
+}
+
+export async function planCommand(page: Page, button: ReturnType<Page["getByRole"]>, command: PlanCommand): Promise<number> {
+  return (await planResponse(page, button, command)).status();
+}
+
+const planFailures = new Set(["forbidden", "invalid_request", "version_conflict", "idempotency_conflict",
+  "cutoff_closed", "time_unverified", "pairing_unavailable", "temporarily_unavailable", "transaction_uncertain"]);
+
+export async function expectPlanCommand(page: Page, button: ReturnType<Page["getByRole"]>, command: PlanCommand): Promise<Response> {
+  const response = await planResponse(page, button, command);
+  if (response.status() !== 200) {
+    const result = await response.json().catch(() => null);
+    const family = planFailures.has(result?.family) ? result.family : "unrecognized";
+    throw new Error(`${command} returned HTTP ${response.status()} (${family})`);
+  }
+  return response;
 }
 
 /** Replay exactly the browser's publication command under the same leader's current session. */
 export async function publishAndReplay(page: Page, button: ReturnType<Page["getByRole"]>, wardId: string): Promise<void> {
-  const publishing = page.waitForResponse(reply => reply.request().method() === "POST"
-    && new URL(reply.url()).pathname.endsWith("/publish"), {timeout: PLAN_WAIT});
-  await button.click({timeout: PLAN_WAIT});
-  const response = await publishing;
-  expect(response.status()).toBe(200);
+  const response = await expectPlanCommand(page, button, "publish");
   const first = await response.json();
   expect(first.family).toBe("committed");
   const request = response.request();

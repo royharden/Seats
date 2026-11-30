@@ -289,6 +289,30 @@ export function createSqlPublicationRepository(deps: PublicationSqlDependencies)
       return r ? { ...key, proposalId: r.proposal_id, seed: r.seed, result: r.result, mode: r.publication_mode,
         revisions: { tenant: String(r.tenant_version), input: String(r.input_version), progress: String(r.progress_version), occurrence: String(r.occurrence_revision), plan: String(r.previous_plan_revision), policy: r.policy_revision, config: r.config_revision } } : null;
     },
+    async eventCutoffClosed(tx, proposal) {
+      const r = bound(tx, proposal);
+      const grant = r.grant;
+      if (r.isolation !== "publication" || !r.occurrenceLocked || !r.inputsLocked ||
+          grant?.purpose !== "publish" || grant.mode !== "leader_event") throw new PublicationUnavailable();
+      const generation = r.generation;
+      // Normal matching sources expire at publish_at. Classify the refusal on the
+      // locked, current prepared edition before reading those sources.
+      const rows = await tx.query(`SELECT 1 FROM dispatch_proposal p
+        JOIN occurrence o USING (tenant_id, occurrence_id)
+        JOIN tenant_stream s USING (tenant_id)
+        JOIN one_off_event e USING (tenant_id, occurrence_id)
+        JOIN one_off_event_revision h ON h.tenant_id=e.tenant_id AND h.occurrence_id=e.occurrence_id
+          AND h.revision=o.revision AND h.preview_digest=e.preview_digest AND h.draft=e.draft AND h.status=o.status
+        JOIN dispatch_planning_context c ON c.tenant_id=o.tenant_id AND c.occurrence_id=o.occurrence_id
+        WHERE p.tenant_id=$1::uuid AND p.occurrence_id=$2::uuid AND p.proposal_id=$3::uuid
+          AND p.publication_mode='leader_event' AND o.kind='one_off' AND o.status='scheduled'
+          AND o.revision=p.occurrence_revision AND o.publication_revision=p.previous_plan_revision
+          AND o.input_version=p.input_version AND o.progress_version=p.progress_version AND s.version=p.tenant_version
+          AND NOT c.held AND c.event_publish_before=e.publish_at AND clock_timestamp()>=e.publish_at`,
+        [...keyParams(proposal), proposal.proposalId]);
+      assertGeneration(tx, r, generation, grant);
+      return rows.length === 1;
+    },
     async lockOccurrence(tx, key) {
       const captured = Object.freeze({ tenantId: key.tenantId, occurrenceId: key.occurrenceId });
       const r = bound(tx, captured);

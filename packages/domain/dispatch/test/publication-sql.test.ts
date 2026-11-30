@@ -47,6 +47,7 @@ function harness(event=false) {
       else if(sql.includes("SELECT payload_digest,result FROM command_receipt")){const r=state.receipts.get(`${params[0]}/${params[1]}/${params[2]}`);rows=r?[r]:[];}
       else if(sql.startsWith("INSERT INTO dispatch_proposal"))state.proposals.set(String(params[2]),{proposal_id:params[2],tenant_version:params[3],input_version:params[4],progress_version:params[5],occurrence_revision:params[6],previous_plan_revision:params[7],policy_revision:params[8],config_revision:params[9],seed:params[10],result:JSON.parse(String(params[12])),publication_mode:params[13]});
       else if(sql.includes("FROM dispatch_proposal WHERE")){const r=state.proposals.get(String(params[2]));rows=r?[r]:[];}
+      else if(sql.startsWith("SELECT 1 FROM dispatch_proposal p")) rows=clocks[0]! >= `${day}T12:30:00Z` ? [{}] : [];
       else if(sql.includes("AS matcher_offer_id"))rows=input.offers.map(o=>({matcher_offer_id:o.offerId,offer_id:OFFER,leg:o.direction,driver_id:DRIVER,vehicle_id:CAR,
         driver_commitment_id:id(o.direction==="outbound"?10:12),vehicle_commitment_id:id(o.direction==="outbound"?11:13),
         from_time:`${day}T${o.direction==="outbound"?"14":"16"}:00:00Z`,to_time:`${day}T${o.direction==="outbound"?"15":"17"}:00:00Z`}));
@@ -224,6 +225,30 @@ test("next-day explicit leader event publishes without Saturday jobs; mode is no
   const h=harness(true);assert.ok(await h.prepare());assert.equal((await publishSundayPlan(h.repo,h.command)).family,"committed");
   assert.equal(h.input.occurrenceDate,"2026-10-15");assert.equal(h.queries.some(q=>/scheduled_action|Friday|Saturday/.test(q.sql)),false);
   assert.deepEqual(await publishSundayPlan(h.repo,{...h.command,mode:"weekly_automatic"}),{family:"idempotency_conflict"});
+});
+
+test("an admitted current event proposal reports cutoff before expired matching inputs; durable replay wins", async () => {
+  const closed = harness(true);
+  assert.ok(await closed.prepare());
+  closed.clocks = ["2026-10-15T12:30:00Z"];
+  closed.queries.length = 0;
+  assert.deepEqual(await publishSundayPlan(closed.repo, closed.command), {family:"cutoff_closed"});
+  assert.equal(closed.state.plans.length, 0);
+  assert.equal(closed.state.outbox.length, 0);
+  assert.equal(closed.state.receipts.size, 0);
+  assert.equal(closed.queries.some(q => q.sql.includes("SELECT o.input_version")), false);
+  closed.permitted = false;
+  assert.deepEqual(await publishSundayPlan(closed.repo, closed.command), {family:"forbidden"});
+
+  const open = harness(true);
+  assert.ok(await open.prepare());
+  const first = await publishSundayPlan(open.repo, open.command);
+  assert.equal(first.family, "committed");
+  open.clocks = ["2026-10-15T12:30:01Z"];
+  open.queries.length = 0;
+  assert.deepEqual(await publishSundayPlan(open.repo, open.command), {...first, family:"already_applied"});
+  assert.equal(open.queries.some(q => q.sql.startsWith("SELECT 1 FROM dispatch_proposal p")), false);
+  assert.equal(open.state.plans.length, 1);
 });
 
 test("unmet return is persisted honestly with outbound-only commitments",async()=>{

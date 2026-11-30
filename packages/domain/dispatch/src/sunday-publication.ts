@@ -122,6 +122,8 @@ export interface SundayRepository<Tx> {
   saveProposal(tx: Tx, proposal: StoredProposal): Promise<void>; // Unique immutable ID; never upsert altered bytes.
   // Stored server-owned JSON, never a browser-provided matcher result.
   readProposal(tx: Tx, key: SundayKey, proposalId: string): Promise<StoredProposal | null>;
+  /** A positive result only refuses a current, prepared event whose stored deadline has passed. */
+  eventCutoffClosed?(tx: Tx, proposal: StoredProposal): Promise<boolean>;
   lockOccurrence(tx: Tx, key: SundayKey): Promise<void>;
   // Include absent-row/advisory guards and inputs affecting eligibility/consent.
   lockInputs(tx: Tx, key: SundayKey): Promise<void>;
@@ -269,6 +271,7 @@ export async function publishSundayPlan<Tx>(repo: SundayRepository<Tx>, submitte
       await repo.lockInputs(tx, command);
       const proposal = await repo.readProposal(tx, command, command.proposalId);
       if (!proposal || !sameKey(command, proposal) || !sameRevision(command.expected, proposal.revisions) || (proposal.mode ?? "weekly_automatic") !== command.mode) return { family: "version_conflict" };
+      if (command.mode === "leader_event" && await repo.eventCutoffClosed?.(tx, proposal)) return { family: "cutoff_closed" };
       const state = await repo.readState(tx, command);
       if (!sameKey(command, state.scope) || !sameRevision(proposal.revisions, state.revisions) || (state.mode ?? "weekly_automatic") !== command.mode) return { family: "version_conflict" };
       if (!state.planningAllowed) return { family: "temporarily_unavailable" };
