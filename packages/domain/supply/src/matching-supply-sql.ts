@@ -1,3 +1,5 @@
+import { SUPPLY_ACCEPTED_RECEIPT_SQL } from "./accepted-offer-receipt.ts";
+export { SUPPLY_ACCEPTED_RECEIPT_SQL } from "./accepted-offer-receipt.ts";
 import type { Tx } from "@seats/db";
 import { canonicalDigest } from "@seats/shared";
 import type { SundayMatchScope } from "./matching-supply-contract.ts";
@@ -69,22 +71,6 @@ export const SUPPLY_PEOPLE_SQL = `SELECT p.tenant_id::text AS tenant_id,q.person
  * another actor's receipt, replaced car/legs and foreign occurrences cannot qualify.
  * This proves command acceptance only; the SMS-origin port supplies historical intake.
  */
-export const SUPPLY_ACCEPTED_RECEIPT_SQL = `SELECT r.command_id::text, b.outbox_id::text,
- r.committed_version, r.created_at::text AS committed_at
- FROM command_receipt r JOIN domain_outbox b
- ON b.tenant_id = r.tenant_id AND b.command_id = r.command_id
- WHERE r.tenant_id = $1::uuid AND r.actor_id = $2::uuid
- AND r.result->>'family' = 'committed'
- AND r.result->>'commandId' = r.command_id::text
- AND r.result->>'committedVersion' = r.committed_version::text
- AND r.result->'value'->>'offerId' = $3
- AND r.result->'value'->>'vehicleId' = $4
- AND r.result->'value'->'legs' = $6::jsonb
- AND r.result->>'outboxId' = b.outbox_id::text
- AND b.intent = 'supply.offer_confirmed'
- AND b.payload->>'offer_id' = $3 AND b.payload->>'occurrence_id' = $5
- AND b.payload->'legs' = $6::jsonb`;
-
 interface PersonRow extends Record<string, unknown> {
   person_id: string; position: number; birth_date: string | null; sex: string | null;
   household_id: string | null; household_revision: number | null;
@@ -124,7 +110,7 @@ export function createSqlYesSupplyReader(deps: SupplySqlDependencies) {
         || (row.fresh_answers_from !== null && !instant(row.fresh_answers_from))) return null;
       const localDate = deps.localDate();
       if (!isDate(localDate)) return null;
-      // Integration boundary routing001: integer -> canonical decimal, never normalize
+      // INT4 boundary routing001: integer -> canonical decimal, never normalize
       // the requested stamp. "07" therefore mismatches stored 7 rather than passing.
       const version = String(row.input_version);
       const grant: SqlSupplyGrant = { scope: { tenantId: scope.tenantId, occurrenceId: scope.occurrenceId, inputVersion: version },

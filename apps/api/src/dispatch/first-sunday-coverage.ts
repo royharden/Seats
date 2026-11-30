@@ -5,6 +5,7 @@ import type { SundayMatchScope } from "../../../../packages/matching/src/sunday-
 import type { SyntheticSourceScope } from "../../../../packages/db/src/local-synthetic-runtime.ts";
 
 export interface FirstSundayCoverage {
+  event?: { revision: number; digest: string };
   coverageId: string;
   inputVersion: string;
   requestId: string;
@@ -30,11 +31,15 @@ const COVERAGE_SQL = `SELECT o.local_date::text AS service_date,p.birth_date::te
     AND c.coverage_id=$4 AND c.fixture_ref=$5 AND c.authority_ref=$6 AND c.source_revision=$7
     AND c.request_id=$8 AND c.offer_id=$9 AND c.rider_id=$10 AND c.driver_id=$11 AND c.rider_id<>c.driver_id
     AND g.relationship_receipts_current IS TRUE
-    AND o.kind='sunday' AND o.status='scheduled' AND o.publication_revision=$12
+    AND (($14::text IS NULL AND o.kind='sunday') OR (o.kind='one_off' AND EXISTS
+      (SELECT FROM one_off_event e WHERE e.tenant_id=o.tenant_id AND e.occurrence_id=o.occurrence_id AND e.preview_digest=$14
+        AND o.revision=$15 AND clock_timestamp()<e.publish_at))) AND o.status='scheduled' AND o.publication_revision=$12
     AND c.effective_from<=clock_timestamp() AND clock_timestamp()<c.effective_until AND c.revoked_at IS NULL
     AND session_user='seats_app' AND current_user='seats_app' AND current_setting('transaction_isolation')='read committed'
     AND current_setting('seats.tenant_id',true)=c.tenant_id::text AND current_setting('seats.actor_id',true)=$13
-    AND NOT EXISTS (SELECT 1 FROM ride_request x WHERE x.tenant_id=c.tenant_id AND x.occurrence_id=c.occurrence_id AND x.request_id<>q.request_id)
+    AND NOT EXISTS (SELECT 1 FROM ride_request x WHERE x.tenant_id=c.tenant_id AND x.occurrence_id=c.occurrence_id
+      AND x.request_id<>q.request_id AND EXISTS (SELECT FROM request_leg l WHERE l.tenant_id=x.tenant_id
+        AND l.request_id=x.request_id AND l.intent='required' AND l.state<>'cancelled'))
     AND ARRAY(SELECT x.person_id FROM request_person x WHERE x.tenant_id=c.tenant_id AND x.request_id=q.request_id)=ARRAY[c.rider_id]
     AND NOT EXISTS (SELECT 1 FROM request_rider_leg x WHERE x.tenant_id=c.tenant_id AND x.occurrence_id=c.occurrence_id AND x.active AND x.person_id<>c.rider_id)
     AND NOT EXISTS (SELECT 1 FROM supply_offer x WHERE x.tenant_id=c.tenant_id AND x.occurrence_id=c.occurrence_id AND x.status='confirmed' AND x.offer_id<>f.offer_id)
@@ -47,7 +52,7 @@ export async function readFirstSundayCoverage(tx: PublicationTx, key: SundayMatc
   selected: Readonly<FirstSundayCoverage>, source: Readonly<SyntheticSourceScope>, revision: 0 | 1) {
   if (source.tenantId !== key.tenantId || selected.inputVersion !== key.inputVersion || selected.driverId === selected.riderId) return null;
   const params = [key.tenantId,key.occurrenceId,key.inputVersion,selected.coverageId,source.fixtureRef,
-    source.authorityRef,source.sourceRevision,selected.requestId,selected.offerId,selected.riderId,selected.driverId,revision,actorId];
+    source.authorityRef,source.sourceRevision,selected.requestId,selected.offerId,selected.riderId,selected.driverId,revision,actorId,selected.event?.digest ?? null,selected.event?.revision ?? null];
   // A separate statement matters under READ COMMITTED: the observation gets
   // a new snapshot after any waiting graph writer commits. Hold through commit.
   const lock = await tx.query<{locked:boolean}>(`SELECT true AS locked

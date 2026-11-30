@@ -16,7 +16,7 @@ export interface StoredRequestDependencies {
    * preserve former guardian/household access. Age alone grants nothing. */
   currentRiderFacts(tx: Tx, tenantId: string, ids: readonly string[], on: string): Promise<ReadonlyMap<string, { isChild: boolean; authorized: boolean }>>;
   /** null means leader handoff is unknown: display unavailable rather than false. */
-  withLeaders(tx: Tx, tenantId: string, requestId: string): Promise<boolean | null>;
+  withLeaders(tx: Tx, tenantId: string, requestId: string, leg: LegName): Promise<boolean | null>;
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -80,7 +80,10 @@ export async function readOwnStoredRequestStatus(tx: Tx, requestId: string, deps
       !["outbound", "return"].includes(l.leg) || !["required", "declined"].includes(l.intent)
       || (l.intent === "declined") !== (l.state === null)
       || (l.state !== null && !["awaiting_confirmation", "confirmed", "excluded_no_reply", "late_pending", "assigned", "unmet", "cancelled"].includes(l.state)))) return { kind: "unavailable" };
-    const leaders = legs.some(l => l.state === "unmet") ? await deps.withLeaders(tx, principal.tenantId, requestId) : false;
+    const handoffs = new Map<LegName, boolean | null>();
+    for (const leg of legs) {
+      if (leg.state === "unmet") handoffs.set(leg.leg, await deps.withLeaders(tx, principal.tenantId, requestId, leg.leg));
+    }
     const current = await deps.currentPrincipal(tx);
     if (!current || current.tenantId !== principal.tenantId || current.actorId !== principal.actorId || current.revision !== principal.revision) return { kind: "neutral" };
     // Guard the multi-query read: source commands must bump request/occurrence versions.
@@ -95,8 +98,8 @@ export async function readOwnStoredRequestStatus(tx: Tx, requestId: string, deps
         status: row.status, revision: row.revision, changedSinceRequest: row.revision > row.occurrence_revision },
       pickup: { addressLine: row.address_line }, riders: riders.map(r => ({ personId: r.person_id, displayName: r.display_name,
         answer: effectiveAnswer(r.person_id, facts.get(r.person_id)!.isChild, principal.actorId, currentAnswers)?.value ?? null })),
-      legs: legs.map(l => ({ ...l, words: (l.state === "unmet" && leaders === null)
+      legs: legs.map(l => ({ ...l, words: (l.state === "unmet" && handoffs.get(l.leg) === null)
         || (l.state === "assigned" && row.revision !== row.occurrence_revision)
-        ? null : riderWords(l.state, leaders === true) })) } };
+        ? null : riderWords(l.state, handoffs.get(l.leg) === true) })) } };
   } catch { return { kind: "unavailable" }; }
 }

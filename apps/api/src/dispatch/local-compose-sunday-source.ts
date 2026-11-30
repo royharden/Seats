@@ -12,10 +12,8 @@ import { validProducerConfigurationSelection } from "./stored-source-config.ts";
  * transaction, by the unchanged validators (readFirstSundayCoverage,
  * createSqlPublicationTimingPolicy, createSqlStoredProducerConfiguration, the
  * planning demand source and rider facts). A missing or ambiguous row yields
- * null and the publication is unavailable. It provisions nothing.
- *
- * NOT run against PostgreSQL. matching_person_travel_fact has no migration in
- * this repository yet, so on a real database this read fails closed today. */
+ * null and the publication is unavailable. It provisions nothing: the rows are
+ * stored beforehand by local-compose-publication-facts.ts. */
 export type LocalComposeSundayFacts = Omit<SundayPublicationSource, "seal" | "scope" | "acceptedSmsIntake">;
 
 export const LOCAL_COMPOSE_CANDIDATE_FINGERPRINT = "local-compose-stack-v1";
@@ -34,14 +32,16 @@ export const LOCAL_COMPOSE_POLICY_CONFIGURATION_SQL = `/* dispatch:local-compose
     AND k.fixture_ref=$3 AND k.source_authority_ref=$4 AND k.source_revision=$5
     AND k.effective_from<=clock_timestamp() AND clock_timestamp()<k.effective_to
   JOIN public.dispatch_policy_acceptance a ON a.tenant_id=k.tenant_id AND a.policy_digest=k.contact_policy_digest
-  WHERE c.tenant_id=$1::uuid AND c.occurrence_id=$2::uuid
+  JOIN public.dispatch_policy_acceptance planning ON planning.tenant_id=c.tenant_id AND planning.policy_digest=c.policy_digest
+  WHERE a.acceptance_authority_ref='leader-web-policy-v1' AND planning.acceptance_authority_ref='leader-web-policy-v1'
+    AND c.tenant_id=$1::uuid AND c.occurrence_id=$2::uuid
   ORDER BY k.configuration_revision LIMIT 2`;
 
 export const LOCAL_COMPOSE_REQUEST_SOURCE_SQL = `/* dispatch:local-compose-request-source */
   SELECT f.source_ref AS operation_source_ref,f.revision::text AS operation_revision,f.qualification AS operation_qualification,
     p.source_ref AS place_source_ref,p.revision::text AS place_revision,p.qualification AS place_qualification,
-    p.provider_result->>'product_version' AS product_version,p.provider_result->>'storage_policy_id' AS storage_policy_id,
-    p.provider_result->'coordinate_revision' AS coordinate_revision
+    p.provider_result->'geocode'->>'product_version' AS product_version,p.provider_result->'geocode'->>'storage_policy_id' AS storage_policy_id,
+    p.provider_result->'geocode'->'coordinate_revision' AS coordinate_revision
   FROM public.ride_request q
   JOIN public.matching_request_operation_fact f ON f.tenant_id=q.tenant_id AND f.request_id=q.request_id AND f.request_version=q.version
     AND f.revoked_at IS NULL AND f.effective_from<=clock_timestamp() AND clock_timestamp()<f.effective_to

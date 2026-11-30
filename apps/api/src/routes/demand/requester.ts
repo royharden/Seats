@@ -7,7 +7,8 @@ import { commandEnvelopeSchema, type AuthorizedContext } from "@seats/shared";
 import { readCurrentMemberFacts, shareHousehold, wardToday } from "@seats/people";
 import type { RouteDeps } from "../../platform/session.ts";
 import { submitRideRequest, parsePayload } from "../../../../../packages/domain/demand/src/submit.ts";
-import { cancelRideRequest } from "../../../../../packages/domain/demand/src/answers.ts";
+import { peopleRiderAgeFacts } from "../../../../../packages/domain/demand/src/people-adapter.ts";
+import { answerSeats, cancelRideRequest } from "../../../../../packages/domain/demand/src/answers.ts";
 import { DemandPayloadError } from "../../../../../packages/domain/demand/src/results.ts";
 import { homeAddressStore } from "../../../../../packages/domain/demand/src/home-address.ts";
 import { createRequesterEntryDependencies } from "../../../../../packages/domain/demand/src/requester-entry-dependencies.ts";
@@ -36,8 +37,17 @@ export function registerRequesterRoutes(app: FastifyInstance, deps: RouteDeps): 
         return new Map(facts.ok ? facts.value.people.filter(p => p.age !== null)
           .map(p => [p.personId, { isChild: p.age! < 18, authorized: true }]) : []);
       },
-      // Publication details are a separately owned, still unknown projection.
-      withLeaders: async () => null,
+      async withLeaders(db, tenantId, requestId, leg) {
+        const rows = await db.query<{owner: string}>(`SELECT item->>'owner' AS owner
+          FROM ride_request r JOIN occurrence o USING (tenant_id,occurrence_id)
+          JOIN dispatch_plan p ON p.tenant_id=o.tenant_id AND p.occurrence_id=o.occurrence_id AND p.plan_revision=o.publication_revision
+          JOIN dispatch_proposal q ON q.tenant_id=p.tenant_id AND q.occurrence_id=p.occurrence_id AND q.proposal_id=p.proposal_id
+          CROSS JOIN LATERAL jsonb_array_elements(q.result->'unmet') item
+          WHERE r.tenant_id=$1 AND r.request_id=$2 AND r.requested_by=$3 AND item->>'legId'=r.request_id::text || ':' || $4::text`,
+          [tenantId, requestId, actor.actorId, leg]);
+        if (rows.length !== 1) return null;
+        return rows[0]?.owner === "with_leaders" ? true : rows[0]?.owner === "automatic" ? false : null;
+      },
     };
   }
   app.get<{ Querystring: { occurrenceId?: string } }>("/v1/demand/own-requests", privateRoute, async (request, reply) => {
@@ -83,8 +93,9 @@ export function registerRequesterRoutes(app: FastifyInstance, deps: RouteDeps): 
   });
   // The requester cancels their own request before a plan assigns it. The id in the path and the
   // envelope must agree; the ward comes from the envelope like every command.
-  app.post<{ Params: { requestId: string } }>("/v1/demand/requests/:requestId/cancel", privateRoute, async (request, reply) => {
+  for (const action of ["cancel", "confirm"] as const) app.post<{ Params: { requestId: string } }>(`/v1/demand/requests/:requestId/${action}`, privateRoute, async (request, reply) => {
     reply.header("cache-control", "no-store");
+    const receivedAt = deps.clock.now();
     const envelope = commandEnvelopeSchema.safeParse(request.body);
     const payload = envelope.success ? envelope.data.payload as { request_id?: unknown } | null : null;
     if (!envelope.success || !UUID.test(request.params.requestId) || !payload || typeof payload !== "object"
@@ -92,6 +103,10 @@ export function registerRequesterRoutes(app: FastifyInstance, deps: RouteDeps): 
     const result = await withTransaction(deps.pool, async tx => {
       const actor = await authorize(tx, request, envelope.data.tenant_context);
       if (!actor) return denied;
+      if (action === "confirm") {
+        return answerSeats(tx, actor, { ...envelope.data, payload: { request_id: request.params.requestId,
+          answers: [{ person_id: actor.actorId, value: "yes" }], source: "web" } }, deps.clock, receivedAt, { facts: peopleRiderAgeFacts, confirmOwnRequest: true });
+      }
       return cancelRideRequest(tx, actor, envelope.data, deps.clock);
     });
     return reply.code(familyStatus(result.family)).send(result);

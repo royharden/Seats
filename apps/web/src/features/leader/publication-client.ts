@@ -1,7 +1,7 @@
 import type { CurrentPublicationView } from "../../../../../packages/domain/dispatch/src/current-publication.ts";
 import type { Revisions } from "../../../../../packages/domain/dispatch/src/sunday-publication.ts";
 import { currentSession, sessionGeneration, signOut } from "../../shell/session.ts";
-export interface PreparedPublication { proposalId: string; expected: Revisions; mode: "weekly_automatic"; coveredLegs: number; unmetLegs: number }
+export interface PreparedPublication { proposalId: string; expected: Revisions; mode: "weekly_automatic" | "leader_event"; coveredLegs: number; unmetLegs: number }
 export interface LeaderCurrent { publication: CurrentPublicationView; tenantVersion: string }
 export interface LeaderResponse { status: number; body: unknown }
 export interface LeaderPublicationClient {
@@ -11,7 +11,7 @@ export interface LeaderPublicationClient {
 }
 /** Same-origin HTTP only. No persistent private state, automatic retry or guessed authority. */
 export function createLeaderPublicationClient(tenantId: string, occurrenceId: string,
-  fetcher: typeof fetch = fetch): LeaderPublicationClient {
+  fetcher: typeof fetch = fetch, mode: PreparedPublication["mode"] = "weekly_automatic"): LeaderPublicationClient {
   const path = `/v1/dispatch/occurrences/${encodeURIComponent(occurrenceId)}`;
   const headers = { accept: "application/json", "x-seats-ward": tenantId };
   const stale = ():LeaderResponse=>({status:0,body:{family:"stale_session"}});
@@ -36,7 +36,7 @@ export function createLeaderPublicationClient(tenantId: string, occurrenceId: st
   }
   return {
     current: async signal => {const generation=sessionGeneration();return allowed(generation)?read(await fetcher(path, { credentials: "same-origin", cache: "no-store", headers, signal }),generation):stale();},
-    prepare: (version, signal) => post("prepare", version, { mode: "weekly_automatic" }, crypto.randomUUID(), signal),
+    prepare: (version, signal) => post("prepare", version, { mode }, crypto.randomUUID(), signal),
     publish: (prepared, commandId, signal) => post("publish", prepared.expected.tenant,
       { mode: prepared.mode, proposalId: prepared.proposalId, expected: { ...prepared.expected } }, commandId, signal),
   };

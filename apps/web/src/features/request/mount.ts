@@ -37,24 +37,25 @@ export function mountRequesterRide(element: HTMLElement, options: {
   const status = createRequestStatusSource({ currentWard: ward, currentSessionGeneration: generation, lifecycleSignal: abort.signal, fetcher });
   // One cancel command per intent: the same command id is resent until a server answer resolves it,
   // so an unanswered attempt can never become a second, different cancellation.
-  let cancelIntent: { requestId: string; version: number; commandId: string } | null = null;
+  let cancelIntent: { action: "confirm" | "cancel"; requestId: string; version: number; commandId: string } | null = null;
   let cancelBusy = false, cancelMessage = "", last: RequesterRideState = { kind: "entry" };
-  async function cancelRequest(view: StoredRequestView) {
+  async function changeRequest(view: StoredRequestView, action: "confirm" | "cancel") {
     const asked = ward(), askedGeneration = generation();
     if (cancelBusy || !asked || !askedGeneration || abort.signal.aborted) return;
     const current = () => !disposed && !abort.signal.aborted && ward() === asked && generation() === askedGeneration;
+    if (cancelIntent && cancelIntent.action !== action) return;
     if (!cancelIntent || cancelIntent.requestId !== view.requestId || cancelIntent.version !== view.version) {
-      cancelIntent = { requestId: view.requestId, version: view.version, commandId: crypto.randomUUID() };
+      cancelIntent = { action, requestId: view.requestId, version: view.version, commandId: crypto.randomUUID() };
     }
     const intent = cancelIntent;
-    cancelBusy = true; cancelMessage = "Cancelling your request…"; render(last);
+    cancelBusy = true; cancelMessage = action === "cancel" ? "Cancelling your request…" : "Confirming your ride…"; render(last);
     let outcome: "cancelled" | "already" | "refused" | "assigned" | "changed" | "uncertain" = "uncertain";
     try {
       const csrf = await options.csrf(abort.signal);
       if (!current()) return;
       if (!csrf) { cancelIntent = null; outcome = "refused"; }
       else {
-        const response = await fetcher(`/v1/demand/requests/${encodeURIComponent(intent.requestId)}/cancel`, { method: "POST",
+        const response = await fetcher(`/v1/demand/requests/${encodeURIComponent(intent.requestId)}/${action}`, { method: "POST",
           credentials: "same-origin", cache: "no-store", redirect: "error", signal: abort.signal,
           headers: { "content-type": "application/json", "x-seats-ward": asked, "x-seats-csrf": csrf },
           body: JSON.stringify({ command_id: intent.commandId, tenant_context: asked, expected_version: intent.version, payload: { request_id: intent.requestId } }) });
@@ -71,12 +72,14 @@ export function mountRequesterRide(element: HTMLElement, options: {
     finally {
       cancelBusy = false;
       if (current()) {
-        cancelMessage = outcome === "cancelled" ? "Your ride request is cancelled."
+        cancelMessage = outcome === "cancelled" ? (action === "cancel" ? "Your ride request is cancelled." : "You confirmed your ride.")
           : outcome === "already" ? "This ride request was already cancelled."
           : outcome === "assigned" ? "A ride is already assigned. Ask your leaders to change it."
           : outcome === "changed" ? "This request changed. Check it again before cancelling."
           : outcome === "refused" ? "Your request could not be cancelled. Check it again."
           : "We could not confirm the cancellation. Try again; the same cancellation is resent.";
+        if (action === "confirm" && outcome !== "cancelled") cancelMessage = outcome === "uncertain"
+          ? "Confirmation is uncertain. Retry the same confirmation." : "The ride could not be confirmed. Refresh your request.";
         if (outcome === "uncertain") render(last); else void controller.refresh();
       }
     }
@@ -87,7 +90,8 @@ export function mountRequesterRide(element: HTMLElement, options: {
     const content = state.kind === "entry" ? h(Fragment, null, options.entryNote ? h("p", null, options.entryNote) : null,
       h(RequestEntry, { occurrence: options.occurrence, riderId: options.riderId, source, onCommitted: id => { void controller.open(id); } }))
       : h(RequestStatus, { state, onRefresh: state.kind === "denied" ? options.onReauthorize : () => { void controller.refresh(); }, onLeaderHelp: options.onLeaderHelp,
-        cancel: { busy: cancelBusy, message: cancelMessage, cancel: view => { void cancelRequest(view); } },
+        cancel: { busy: cancelBusy, message: cancelMessage, cancel: view => { void changeRequest(view, "cancel"); } },
+        onConfirm: view => { void changeRequest(view, "confirm"); },
         ...(options.allowNewRequest === false ? {} : { onRequestAgain: () => {
           if (cancelBusy || cancelIntent !== null) return;
           cancelMessage = ""; controller.startOver();

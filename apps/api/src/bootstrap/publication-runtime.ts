@@ -39,7 +39,7 @@ interface Mounted {
   readonly supplyForRequest: SupplyRouteDeps["supplyForRequest"];
   readonly sunday?: SundayPublicationSource;
   /** Local compose profile only: facts are selected per request, never pre-bound. */
-  readonly sundayForRequest?: (context: Readonly<{ key: Readonly<{ tenantId: string; occurrenceId: string }>; actorId: string }>,
+  readonly sundayForRequest?: (context: Readonly<{ key: Readonly<{ tenantId: string; occurrenceId: string }>; actorId: string; authenticatedUserId?: string; action: "prepare" | "publish" }>,
     read: ComposeSundayFactsReader) => Promise<SundayPublicationSource | null>;
 }
 type ComposeSundayFactsReader = (tx: Tx, key: Readonly<{ tenantId: string; occurrenceId: string }>,
@@ -200,7 +200,9 @@ export const LOCAL_COMPOSE_SOURCE = Object.freeze({ fixtureRef: "local-compose-s
  * request derives its exact ward scope from the canonical actor and its
  * occurrence from the canonical own-offer purpose, then runs the same bound
  * supply checks as the pre-selected path. Publication writes are not mounted by
- * this function. */
+ * this function. When a publicBaseUrl is given, the owner pool must stay open
+ * for the life of the process: each prepare or publish request uses one owner
+ * transaction to store that occurrence's local source rows. */
 export async function createLocalComposePublicationRuntime(input: {
   pool: Pool;
   ownerPool: Pick<Pool, "connect">;
@@ -246,8 +248,10 @@ export async function createLocalComposePublicationRuntime(input: {
     // Local compose only: a UI-made offer has no provisioned timing source, so store the synthetic
     // rows for this driver's own vehicle (migration 0055) just before the unchanged timing read.
     const { provisionLocalComposeOfferFacts } = await import("../dispatch/local-compose-offer-facts.ts");
+    const { provisionLocalComposeEventOfferFacts } = await import("../dispatch/local-compose-event-offer-facts.ts");
     return { ...ports, async timing(tx, input) {
-      await provisionLocalComposeOfferFacts(tx, input, LOCAL_COMPOSE_SOURCE);
+      const provision = input.eventPreviewDigest === undefined ? provisionLocalComposeOfferFacts : provisionLocalComposeEventOfferFacts;
+      await provision(tx, input, LOCAL_COMPOSE_SOURCE);
       return ports.timing(tx, input);
     } };
   };
@@ -259,6 +263,24 @@ export async function createLocalComposePublicationRuntime(input: {
     const tenantId = context.key.tenantId, occurrenceId = context.key.occurrenceId, actorId = context.actorId;
     if (!uuid(tenantId) || !uuid(occurrenceId) || !uuid(actorId)) return null;
     const { scope, seal } = wardSource(tenantId);
+    // Local compose only: store the rows the read below selects, in one owner transaction of its
+    // own. A refusal rolls back and leaves the read empty, so the publication stays unavailable.
+    if (context.action === "prepare") await (async () => {
+      const authenticatedUserId = context.authenticatedUserId;
+      if (!authenticatedUserId || !uuid(authenticatedUserId)) return;
+      const { provisionLocalComposePublicationFacts } = await import("../dispatch/local-compose-publication-facts.ts");
+      const owner = await ownerConnect();
+      const ownerQuery = owner.query.bind(owner);
+      try {
+        await ownerQuery("BEGIN ISOLATION LEVEL READ COMMITTED");
+        await provisionLocalComposePublicationFacts({ query: async (sql, params) => (await ownerQuery(sql, params === undefined ? [] : [...params])).rows },
+          { tenantId, occurrenceId, actorId, authenticatedUserId }, LOCAL_COMPOSE_SOURCE);
+        await ownerQuery("COMMIT");
+      } catch {
+        await ownerQuery("ROLLBACK").catch(() => undefined);
+        process.stdout.write('{"service":"api","local_publication_facts":"refused"}\n');
+      } finally { owner.release(); }
+    })().catch(() => undefined);
     const facts = await withTransaction(pool, async tx => {
       await tx.query("SELECT seats_set_context($1::uuid, $2::uuid, $3::text)", [tenantId, actorId, ""]);
       if (!await allowsLocalSyntheticSource(seal, { query: async sql => ({ rows: await tx.query(sql) }) }, scope)) return null;

@@ -47,14 +47,17 @@ const publication = await (async () => {
     if (config.environment === "production" || profile !== "local-compose") throw new Error("Local publication source unavailable.");
     const composeOwnerURL = process.env.LOCAL_PUBLICATION_OWNER_DATABASE_URL;
     if (!composeOwnerURL) throw new Error("Explicit local publication owner probe required.");
+    // This profile keeps its owner pool: the leader's prepare and publish requests store the
+    // occurrence's local source rows through it (dispatch/local-compose-publication-facts.ts).
     const composeOwnerPool = new pg.Pool({ connectionString: composeOwnerURL, max: 1 });
     try {
       return await createLocalComposePublicationRuntime({ pool, ownerPool: composeOwnerPool, environment: config.environment,
         databaseURL: config.databaseUrl, ownerDatabaseURL: composeOwnerURL, publicBaseUrl: config.publicBaseUrl });
     } catch {
       process.stdout.write(`${JSON.stringify({ service: "api", local_publication_profile: "local-compose", mounted: false })}\n`);
+      await composeOwnerPool.end().catch(() => undefined);
       return undefined;
-    } finally { await composeOwnerPool.end().catch(() => undefined); }
+    }
   }
   if (config.environment === "production") throw new Error("Local publication source unavailable.");
   const ownerDatabaseURL = process.env.LOCAL_PUBLICATION_OWNER_DATABASE_URL;

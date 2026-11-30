@@ -16,6 +16,7 @@ export interface PublicationRequestContext {
   readonly request: FastifyRequest;
   readonly key: Readonly<SundayKey>;
   readonly actorId: string;
+  readonly authenticatedUserId?: string;
   readonly mode: PublicationMode;
   readonly action: "prepare" | "publish";
 }
@@ -41,7 +42,7 @@ async function purpose(deps: RouteDeps, tx: PublicationTx, request: FastifyReque
   const identity = await deps.auth.currentSession(tx, request);
   if (!identity) return null;
   const result = await authorizeCurrentPurpose(tx, identity, { tenantId: key.tenantId, occurrenceId: key.occurrenceId, purpose: operation });
-  return result.ok && result.actor.actorId === ward.actor.actorId ? result : null;
+  return result.ok && result.actor.actorId === ward.actor.actorId ? { ...result, authenticatedUserId: identity.userId } : null;
 }
 
 /** A genuine current read needs no planning/timing/disclosure substitutions.
@@ -109,7 +110,7 @@ export function registerDispatchRoutes(app: FastifyInstance, deps: DispatchRoute
         return { ...actualKey, actorId, purpose: operation, mode: actualMode, authorityRevision: current.grant.authorityRevision };
       };
       const publication = publicationForRequest
-        ? await publicationForRequest(Object.freeze({ request, key, actorId: admittedActorId, mode, action }))
+        ? await publicationForRequest(Object.freeze({ request, key, actorId: admittedActorId, authenticatedUserId: admission.authenticatedUserId, mode, action }))
         : staticPublication;
       // Runtime JS callers cannot omit timing even if they bypass the TS type.
       if (!publication || typeof publication.assignmentTiming !== "function") throw new Error("Publication composition unavailable.");

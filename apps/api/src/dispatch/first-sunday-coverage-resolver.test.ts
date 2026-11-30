@@ -35,7 +35,7 @@ test("the one current stored coverage is selected and passed through the shared 
   const check = f.calls.at(-1)!;
   assert.match(check.sql, /NOT EXISTS \(SELECT 1 FROM ride_request x/);
   assert.match(check.sql, /ARRAY\['outbound'\]/);
-  assert.deepEqual(check.params, [ward, occurrence, "4", id(10), source.fixtureRef, source.authorityRef, 1, id(11), id(12), id(13), id(14), 0, leader]);
+  assert.deepEqual(check.params, [ward, occurrence, "4", id(10), source.fixtureRef, source.authorityRef, 1, id(11), id(12), id(13), id(14), 0, leader, null, null]);
 });
 
 test("no current coverage, several current coverages or a validator refusal resolve nothing", async () => {

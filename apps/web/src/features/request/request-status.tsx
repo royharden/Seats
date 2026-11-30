@@ -8,10 +8,11 @@ export interface RequestCancelControl { busy: boolean; message: string; cancel(v
 /** Render only a fresh server-authorized projection. Foundation clears/remounts
  * this consumer on session generation change, logout and failed reauthorization.
  * Publication contacts/notice/ack details await D48's scoped as-built projection. */
-export function RequestStatus({ state, onRefresh, onLeaderHelp, cancel, onRequestAgain }: {
+export function RequestStatus({ state, onRefresh, onLeaderHelp, cancel, onRequestAgain, onConfirm }: {
   state: RequestStatusState; onRefresh(): void; onLeaderHelp(): void; cancel?: RequestCancelControl;
   /** Offered only when every requested leg is cancelled: the withdrawn request no longer holds the date. */
   onRequestAgain?(): void;
+  onConfirm?(view: StoredRequestView): void;
 }): ReactElement {
   const [confirming, setConfirming] = useState(false);
   if (state.kind !== "ready") return h("section", { "aria-label": "Your ride status" }, h("h2", null, "Your ride status"),
@@ -38,6 +39,8 @@ export function RequestStatus({ state, onRefresh, onLeaderHelp, cancel, onReques
           ? h("button", { type: "button", onClick: onLeaderHelp }, "Ask leaders for help") : null);
     }),
     h("p", null, "Outbound and return are arranged separately. Assigned does not mean the driver has acknowledged."),
+    onConfirm && open.some(leg => leg.state === "awaiting_confirmation")
+      ? h("button", {type: "button", disabled: cancel?.busy, onClick: () => onConfirm(view)}, "Confirm I need my requested ride") : null,
     cancel?.message ? h("p", { role: "status", "aria-live": "polite" }, cancel.message) : null,
     cancel && cancellable && !confirming ? h("button", { type: "button", disabled: cancel.busy, onClick: () => setConfirming(true) }, "Cancel this ride request") : null,
     cancel && cancellable && confirming ? h("section", { "aria-label": "Confirm cancelling" },

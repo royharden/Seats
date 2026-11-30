@@ -14,6 +14,35 @@ import { expect as baseExpect, type Browser, type BrowserContext, type Page } fr
 export const expect = baseExpect.configure({ timeout: 30_000 });
 export const SLOW = { actionTimeout: 30_000, navigationTimeout: 30_000 } as const;
 
+export const PLAN_WAIT = 240_000;
+export async function planCommand(page: Page, button: ReturnType<Page["getByRole"]>, command: "prepare" | "publish"): Promise<number> {
+  const answered = page.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname.endsWith(`/${command}`), { timeout: PLAN_WAIT });
+  await button.click({ timeout: PLAN_WAIT });
+  return (await answered).status();
+}
+
+/** Replay exactly the browser's publication command under the same leader's current session. */
+export async function publishAndReplay(page: Page, button: ReturnType<Page["getByRole"]>, wardId: string): Promise<void> {
+  const publishing = page.waitForResponse(reply => reply.request().method() === "POST"
+    && new URL(reply.url()).pathname.endsWith("/publish"), {timeout: PLAN_WAIT});
+  await button.click({timeout: PLAN_WAIT});
+  const response = await publishing;
+  expect(response.status()).toBe(200);
+  const first = await response.json();
+  expect(first.family).toBe("committed");
+  const request = response.request();
+  const replay = await page.evaluate(async ({ward, path, body}) => {
+    const headers = { "x-seats-ward": ward };
+    const csrf = await (await fetch("/v1/auth/csrf", {headers, cache:"no-store"})).json();
+    const response = await fetch(path, {method:"POST", headers:{...headers, "content-type":"application/json",
+      "x-seats-csrf":csrf.csrfToken}, body:JSON.stringify(body)});
+    const result = await response.json();
+    return {status:response.status, family:result.family, planId:result.planId};
+  }, {ward:wardId, path:new URL(request.url()).pathname, body:request.postDataJSON()});
+  expect(replay).toEqual({status:200, family:"already_applied", planId:first.planId});
+}
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..", "..");
 const stack = process.env.SEATS_STACK ?? "seats-d01";
@@ -162,6 +191,14 @@ export async function chooseRideDate(page: Page, from: string, to: string): Prom
 
 /** The rider (date already chosen) saves a request for both legs and returns its id.
  * `formOpen`: the request form is already on screen, so the activity button is not pressed. */
+export async function saveRideFacts(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Your traveler facts" }).click();
+  await page.getByLabel("Sex for ride rules").selectOption("female");
+  await page.getByLabel("Car seat need").selectOption("none");
+  await page.getByRole("button", { name: "Save traveler facts" }).click();
+  await expect(page.getByText("Traveler facts saved.", { exact: false })).toBeVisible();
+}
+
 export async function requestBothLegs(page: Page, pickup: string, formOpen = false): Promise<string> {
   if (!formOpen) await page.getByRole("button", { name: "Request or check a ride" }).click();
   await page.getByLabel("Pickup address").fill(pickup);
@@ -177,4 +214,53 @@ export async function expectLegWords(page: Page, outbound: string, back: string)
   const status = page.getByRole("region", { name: "Your ride status" });
   await expect(status.getByRole("region", { name: "Outbound status" }).getByText(outbound, { exact: true })).toBeVisible();
   await expect(status.getByRole("region", { name: "Return status" }).getByText(back, { exact: true })).toBeVisible();
+}
+
+/** A real zone where the local hour is now between 09:00 and 18:59, so no notice is held for quiet hours. */
+export function daytimeZone(): string {
+  const zones = ["America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "Pacific/Honolulu",
+    "Pacific/Auckland", "Asia/Tokyo", "Asia/Kolkata", "Europe/Berlin", "Europe/London", "America/Sao_Paulo"];
+  const hour = (timeZone: string) => Number(new Intl.DateTimeFormat("en-US", { timeZone, hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+  const zone = zones.find((candidate) => hour(candidate) >= 9 && hour(candidate) < 19);
+  if (!zone) throw new Error("no daytime zone in the list");
+  return zone;
+}
+
+/** The notices (not one-time codes) the sink holds for one number. */
+export async function notices(phone: string) {
+  return (await sinkMessages(phone)).filter((record) => !/^MOCK OTP/.test(record.message.body ?? ""));
+}
+
+/** The member agrees to texts on the Text messages screen. */
+export async function agreeToTexts(seat: Seat, wardId: string): Promise<void> {
+  // This local edition exposes the member's existing language endpoint without a rider language picker.
+  const preference = await seat.page.evaluate(async ward => {
+    const headers = { "x-seats-ward": ward };
+    const me = await fetch("/v1/me", {headers});
+    if (!me.ok) throw new Error("Could not load the current member");
+    const {value: {personId}} = await me.json();
+    const csrf = await fetch("/v1/auth/csrf", {headers});
+    if (!csrf.ok) throw new Error("Could not authorize the preference");
+    const path = `/v1/people/${encodeURIComponent(personId)}/languages`;
+    const saved = await fetch(path, {method: "PUT", headers: {...headers, "content-type": "application/json",
+      "x-seats-csrf": (await csrf.json()).csrfToken}, body: JSON.stringify({messageLanguage: "en", spoken: []})});
+    if (!saved.ok) throw new Error("Could not save the member's message language");
+    const read = await fetch(path, {headers, cache: "no-store"});
+    return (await read.json()).value.messageLanguage;
+  }, wardId);
+  expect(preference).toBe("en");
+  await seat.page.getByRole("button", { name: "Text messages", exact: true }).click();
+  await seat.page.getByRole("button", { name: "Agree to texts from Seats" }).click();
+  await expect(seat.page.getByText("Texts from Seats are on for your number.")).toBeVisible();
+}
+
+export async function confirmRequestedRide(page: Page, ward: string, request: string): Promise<void> {
+  const states = () => rows<{state:string}>("SELECT state FROM request_leg WHERE tenant_id=$1 AND request_id=$2 AND intent='required'", [ward,request]);
+  const before = await states();
+  expect(before.length).toBeGreaterThan(0);
+  // A request placed inside the confirmation window already counts as the rider's YES.
+  if (before.every(leg => leg.state === "confirmed")) return;
+  await page.getByRole("button", { name: "Confirm I need my requested ride" }).click();
+  await expect(page.getByText("You confirmed your ride.", {exact:true})).toBeVisible();
+  expect((await states()).every(leg => leg.state === "confirmed")).toBe(true);
 }

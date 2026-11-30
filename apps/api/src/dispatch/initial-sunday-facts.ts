@@ -9,7 +9,7 @@ import { databaseTimestampMicros } from "../../../../packages/shared/src/databas
 export const initialSundayNotified: CurrentPlanningFacts["notified"] = async (tx, scope) => {
   const rows = await tx.query(`SELECT o.occurrence_id::text FROM occurrence o
     WHERE o.tenant_id=$1::uuid AND o.occurrence_id=$2::uuid AND o.input_version=$3
-      AND o.kind='sunday' AND o.status='scheduled' AND o.publication_revision=0
+      AND o.kind IN ('sunday','one_off') AND o.status='scheduled' AND o.publication_revision=0
       AND NOT EXISTS (SELECT 1 FROM dispatch_plan p
         WHERE p.tenant_id=o.tenant_id AND p.occurrence_id=o.occurrence_id)`,
     [scope.tenantId, scope.occurrenceId, scope.inputVersion]);
@@ -24,7 +24,7 @@ export function createInitialSundayDisposition(
     const now = databaseTimestampMicros(grant.databaseNow);
     const received = databaseTimestampMicros(offer.answered_at);
     const cutoff = databaseTimestampMicros(control?.publishBefore);
-    if (!control?.planningAllowed || control.mode !== "weekly_automatic" || now === null
+    if (!control?.planningAllowed || control.mode !== (grant.eventPreviewDigest ? "leader_event" : "weekly_automatic") || now === null
       || received === null || cutoff === null || received > now || offer.occurrence_id !== grant.scope.occurrenceId
       || offer.sunday !== grant.sunday || offer.status !== "confirmed") return "phase_unresolved";
     if ((received < cutoff) !== (offer.phase === "before_cutoff")) return "phase_unresolved";
