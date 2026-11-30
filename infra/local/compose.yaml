@@ -82,10 +82,10 @@ services:
       # Every browser of a journey reaches the API from the web container, one origin. Local and test
       # only; production ignores it and keeps five join requests an hour per origin.
       LOCAL_JOIN_LIMIT_PER_ORIGIN: "60"
-      # RD-3: local compose publication profile (apps/api/src/bootstrap/main.ts). The owner URL is
-      # used once at start for a read-only identity probe and then closed. Set
-      # LOCAL_PUBLICATION_PROFILE= (empty) in the stack env file to leave it off.
-      LOCAL_PUBLICATION_PROFILE: ${LOCAL_PUBLICATION_PROFILE-local-compose}
+      # RD-3: local compose publication profile (apps/api/src/bootstrap/main.ts). Opt-in: off unless
+      # the stack env file says LOCAL_PUBLICATION_PROFILE=local-compose. When on, the owner URL is
+      # probed at start and used to store an occurrence's synthetic source rows when a leader publishes.
+      LOCAL_PUBLICATION_PROFILE: ${LOCAL_PUBLICATION_PROFILE-}
       LOCAL_PUBLICATION_OWNER_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       # Local account entry: one-time codes go to this stack's sink as mock messages, only for the
       # fictional numbers +1 202 555 0100 to 0199. main.ts refuses to start without this policy and
