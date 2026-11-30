@@ -18,7 +18,7 @@
 // Each viewport uses a distinct range of fictional 202-555-01xx numbers on the fresh stack.
 import { test } from "@playwright/test";
 import {
-  SLOW, daytimeZone, notices, agreeToTexts, confirmRequestedRide, saveRideFacts, acceptMembership, approve, chooseRideDate, count, expect, expectLegWords, open, phoneCode, reloadAndRecheck,
+  SLOW, planCommand, daytimeZone, notices, agreeToTexts, confirmRequestedRide, saveRideFacts, acceptMembership, approve, chooseRideDate, count, expect, expectLegWords, open, phoneCode, reloadAndRecheck,
   requestBothLegs, rows, seedWard, setJoinCode, signIn, signUp, sinkMessages, wardDates, type Seat,
 } from "./journey-helpers.ts";
 
@@ -144,9 +144,9 @@ test("joined Sunday: sign-up, approval, request, cancel, outbound-only offer, pu
     JOIN membership m ON m.person_id=l.person_id AND m.tenant_id=a.tenant_id
     WHERE a.tenant_id=$1 AND a.acceptance_authority_ref='leader-web-policy-v1' AND 'super-leader'=ANY(m.capabilities)`, [ward.wardId])).toBe(2);
   await l.getByRole("button", { name: "Leader coordination" }).click();
-  await board.getByRole("button", { name: "Prepare validated plan" }).click();
+  expect(await planCommand(l, board.getByRole("button", { name: "Prepare validated plan" }), "prepare")).toBe(200);
   await expect(board.getByText("1 legs covered; 1 legs with leaders.")).toBeVisible();
-  await board.getByRole("button", { name: "Publish this validated plan" }).click();
+  expect(await planCommand(l, board.getByRole("button", { name: "Publish this validated plan" }), "publish")).toBe(200);
   await board.getByRole("button", { name: "Reload current plan" }).click();
   await expect(board.getByText("Assignment 1: Outbound — Assigned; driver not acknowledged.")).toBeVisible();
   await expect(board.getByText(/Request leg 1: Return — With leaders\./)).toBeVisible();

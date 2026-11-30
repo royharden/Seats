@@ -1,4 +1,4 @@
-import { confirmRequestedRide, saveRideFacts } from "./journey-helpers.ts";
+import { confirmRequestedRide, planCommand, saveRideFacts } from "./journey-helpers.ts";
 // RD-3 journey on a running stack with a fresh database: a driver declares a vehicle and offers the
 // outbound leg only, the leader publishes from the publication board, the rider gets an outbound
 // ride and an honest "no return yet", and the driver acknowledges.
@@ -20,13 +20,7 @@ import { expect as baseExpect, test, type Browser, type BrowserContext, type Pag
 // Prepare and publish re-check every stored fact in one transaction; on a loaded NUC that took up
 // to 100 s (28 Nov 2026), so those two clicks wait for their own response instead.
 const expect = baseExpect.configure({ timeout: 30_000 });
-const PLAN_WAIT = 240_000;
-async function planCommand(page: Page, button: ReturnType<Page["getByRole"]>, command: "prepare" | "publish"): Promise<number> {
-  const answered = page.waitForResponse((response) => response.request().method() === "POST"
-    && new URL(response.url()).pathname.endsWith(`/${command}`), { timeout: PLAN_WAIT });
-  await button.click({ timeout: PLAN_WAIT });
-  return (await answered).status();
-}
+
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..", "..");

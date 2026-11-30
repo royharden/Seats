@@ -14,6 +14,14 @@ import { expect as baseExpect, type Browser, type BrowserContext, type Page } fr
 export const expect = baseExpect.configure({ timeout: 30_000 });
 export const SLOW = { actionTimeout: 30_000, navigationTimeout: 30_000 } as const;
 
+export const PLAN_WAIT = 240_000;
+export async function planCommand(page: Page, button: ReturnType<Page["getByRole"]>, command: "prepare" | "publish"): Promise<number> {
+  const answered = page.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname.endsWith(`/${command}`), { timeout: PLAN_WAIT });
+  await button.click({ timeout: PLAN_WAIT });
+  return (await answered).status();
+}
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..", "..");
 const stack = process.env.SEATS_STACK ?? "seats-d01";
