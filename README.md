@@ -60,7 +60,9 @@ pnpm build
 pnpm exec playwright install chromium
 ```
 
-Each local stack is described by an env file in `infra/local/environments/`. The repository includes only `lead.template.env`: copy it to `<name>.env`, where `<name>` equals its `COMPOSE_PROJECT_NAME`, and give the copy its own ports, volume and database. Its values are placeholders for a disposable local database. The examples below use `seats-demo`; substitute your own stack name throughout. Set `SEATS_ENV=local` and `LOCAL_PUBLICATION_PROFILE=local-compose` in the copy to enable synthetic map and travel inputs for the local publication flow. Never use real accounts or a live messaging provider in this stack. Then:
+Copy `infra/local/environments/lead.template.env` to `infra/local/environments/<name>.env`. Pick a unique name beginning with `seats-`. Set both `COMPOSE_PROJECT_NAME` and `COMPOSE_NETWORK_NAME` to that name and set `COMPOSE_VOLUME_NAME` to `<name>-pg`. Give the fixture its own `POSTGRES_DB` and four distinct reserved host ports for web, API, sink and PostgreSQL.
+
+In `DATABASE_URL`, `APP_DATABASE_URL` and `WORKER_DATABASE_URL`, replace the template host endpoint with `127.0.0.1:<POSTGRES_PORT>/<POSTGRES_DB>`, substituting the actual port and database in all three URLs and keeping each role's own credentials. Set `SEATS_ENV=local` and `LOCAL_PUBLICATION_PROFILE=local-compose` for synthetic maps, travel and publication. Use fictional identities and the mock sink only. The commands below use `seats-demo` as the stack name.
 
 ```sh
 pnpm stack check seats-demo     # verify the local reservation
@@ -95,12 +97,14 @@ Seats is in development and has not been deployed. The reproduction above uses P
 The browser suite runs the ordinary Sunday and next-day event workflows at both 360-pixel and desktop widths. The local journey checks also correlate database records with mock sink delivery. For focused worker checks, make a separate fresh fixture named `seats-worker-demo` with its own ports, database and volume. Start only PostgreSQL and run the migrations there. The journeys bring up their own local worker and sink, including an offline-sink test, so do not start those services in Compose for this fixture.
 
 ```sh
-pnpm stack up seats-worker-demo --services postgres,migrate
+pnpm stack up seats-worker-demo --services 'postgres,migrate'
 export SEATS_STACK=seats-worker-demo
 node --import tsx --test infra/local/journeys/event-reminders.journey.ts
 ```
 
-The reminder journey creates events through the calendar API and uses synthetic consent and request fixtures to cover timed delivery and suppression cases. An uncertain provider outcome is held for reconciliation, not automatically sent again. The app does not yet offer a language picker, and deployment, live messaging and real community operations are outside this reproduction. Use a newly migrated fixture for a separate run of infra/local/journeys/rd4-notices.journey.ts. Driver screening, insurance, vehicle safety and supervision policies need community and legal review before real use.
+In PowerShell, use `$env:SEATS_STACK = "seats-worker-demo"` instead of `export`. Keep the quotes around `'postgres,migrate'` so the two service names reach the launcher as one argument.
+
+The reminder journey creates events through the calendar API and uses synthetic consent and request fixtures to cover timed delivery and suppression cases. An uncertain provider outcome is held for reconciliation, not automatically sent again. The app does not yet offer a language picker, and deployment, live messaging and real community operations are outside this reproduction. Use a newly migrated fixture for a separate run of `infra/local/journeys/rd4-notices.journey.ts`. Driver screening, insurance, vehicle safety and supervision policies need community and legal review before real use.
 
 ## License
 
