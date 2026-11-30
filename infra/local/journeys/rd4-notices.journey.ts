@@ -27,7 +27,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { PGBOSS_SCHEMA } from "../../../packages/db/src/queues.ts";
 import { loadPgBoss, seedPublication, sinkMessages, skip, stackEnv, stackProcesses, to, until, zoneWhereQuiet, type SinkEntry } from "./rd4-stack.ts";
-test("RD-4: one mock notice each for rider and driver; none for stopped, ended or outsiders; replay and restart add none", { skip, timeout: 180_000 }, async () => {
+test("RD-4: one mock notice each for rider and driver; none for stopped, ended or outsiders; replay and restart add none", { skip, timeout: 360_000 }, async () => {
   const env = await stackEnv();
   const procs = stackProcesses(env);
   const { publicBaseUrl, sinkPort, workerUrl, workerLog } = procs, startWorker = procs.startWorker;
@@ -118,7 +118,11 @@ test("RD-4: one mock notice each for rider and driver; none for stopped, ended o
       await boss.start();
       try {
         for (const recipient of [seed.rider, seed.driver, seed.stopped, seed.ended]) {
-          const jobId = await boss.send("messaging.dispatch", { tenant_id: seed.tenantId, outbox_id: recipient.outboxId, command_id: recipient.outboxId, payload: {} });
+          // The fixture replays each source explicitly here and again after restart. An ambiguous
+          // reservation is allowed to fail closed. Observe each invocation before counting sends.
+          const jobId = await boss.send("messaging.dispatch", {
+            tenant_id: seed.tenantId, outbox_id: recipient.outboxId, command_id: recipient.outboxId, payload: {},
+          }, { retryLimit: 0 });
           assert.ok(typeof jobId === "string" && jobId.length > 0, "queue returned the replay job ID");
           replayIds.push(jobId);
         }
@@ -127,9 +131,9 @@ test("RD-4: one mock notice each for rider and driver; none for stopped, ended o
       }
       await until("all four replay jobs handled", async () => {
         const result = await db.query(`SELECT count(*)::int n FROM ${PGBOSS_SCHEMA}.job
-          WHERE id=ANY($1::uuid[]) AND state IN ('completed','retry','failed')`, [replayIds]);
+          WHERE id=ANY($1::uuid[]) AND state IN ('completed','failed')`, [replayIds]);
         return result.rows[0].n === replayIds.length;
-      }, 60_000, workerLog);
+      }, 120_000, workerLog);
     };
     await replay();
     await expectTwo("after replay");

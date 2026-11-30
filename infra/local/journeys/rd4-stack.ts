@@ -24,7 +24,11 @@ export function zoneWhereQuiet(quiet: boolean): string {
   return zone;
 }
 // pg-boss is a dependency of @seats/db, not of the workspace root; resolve it from there.
-export interface Boss { start(): Promise<unknown>; send(name: string, data: object): Promise<unknown>; stop(options: object): Promise<unknown> }
+export interface Boss {
+  start(): Promise<unknown>;
+  send(name: string, data: object, options?: { retryLimit: number }): Promise<string | null>;
+  stop(options: object): Promise<unknown>;
+}
 export async function loadPgBoss(): Promise<new (options: object) => Boss> {
   const resolved = createRequire(new URL("../../../packages/db/package.json", import.meta.url)).resolve("pg-boss");
   return (await import(pathToFileURL(resolved).href) as { PgBoss: new (options: object) => Boss }).PgBoss;
