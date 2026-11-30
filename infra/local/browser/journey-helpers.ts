@@ -22,6 +22,27 @@ export async function planCommand(page: Page, button: ReturnType<Page["getByRole
   return (await answered).status();
 }
 
+/** Replay exactly the browser's publication command under the same leader's current session. */
+export async function publishAndReplay(page: Page, button: ReturnType<Page["getByRole"]>, wardId: string): Promise<void> {
+  const publishing = page.waitForResponse(reply => reply.request().method() === "POST"
+    && new URL(reply.url()).pathname.endsWith("/publish"), {timeout: PLAN_WAIT});
+  await button.click({timeout: PLAN_WAIT});
+  const response = await publishing;
+  expect(response.status()).toBe(200);
+  const first = await response.json();
+  expect(first.family).toBe("committed");
+  const request = response.request();
+  const replay = await page.evaluate(async ({ward, path, body}) => {
+    const headers = { "x-seats-ward": ward };
+    const csrf = await (await fetch("/v1/auth/csrf", {headers, cache:"no-store"})).json();
+    const response = await fetch(path, {method:"POST", headers:{...headers, "content-type":"application/json",
+      "x-seats-csrf":csrf.csrfToken}, body:JSON.stringify(body)});
+    const result = await response.json();
+    return {status:response.status, family:result.family, planId:result.planId};
+  }, {ward:wardId, path:new URL(request.url()).pathname, body:request.postDataJSON()});
+  expect(replay).toEqual({status:200, family:"already_applied", planId:first.planId});
+}
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..", "..");
 const stack = process.env.SEATS_STACK ?? "seats-d01";

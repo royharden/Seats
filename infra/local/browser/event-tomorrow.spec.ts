@@ -10,7 +10,7 @@
 // goes through the web UI; the database is only read back. One-time codes come from the mock sink.
 import { test, type Page } from "@playwright/test";
 import {
-  SLOW, daytimeZone, notices, agreeToTexts, confirmRequestedRide, saveRideFacts, acceptMembership, approve, count, expect, reloadAndRecheck, rows, seedWard, setJoinCode, signIn, signUp, wardDates,
+  SLOW, planCommand, publishAndReplay, daytimeZone, notices, agreeToTexts, confirmRequestedRide, saveRideFacts, acceptMembership, approve, count, expect, reloadAndRecheck, rows, seedWard, setJoinCode, signIn, signUp, wardDates,
 } from "./journey-helpers.ts";
 
 test.use(SLOW);
@@ -133,7 +133,8 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   const createRequest = await createSent;
   const created = (await (await createRequest.response())!.json()) as { family: string; occurrenceId: string; committedVersion: number };
   expect(created).toMatchObject({ family: "committed", committedVersion: 1 });
-  await expect(form.getByText("Event saved.")).toBeVisible();
+  const savedDate = l.getByRole("combobox", {name:"Ride date", exact:true}).locator("option", {hasText:label});
+  await expect(savedDate).toHaveAttribute("value", created.occurrenceId);
   const eventId = created.occurrenceId;
 
   const stored = await rows<{ local_date: string; start_local: string; status: string; timezone: string; starts_at: string; destination_place_id: string;
@@ -247,12 +248,9 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   await chooseEvent(l, today, tomorrow, label);
   await l.getByRole("button", { name: "Leader coordination" }).click();
   const board = l.getByRole("region", { name: "Leader ride plan" });
-  await board.getByRole("button", { name: "Prepare validated plan" }).click();
+  expect(await planCommand(l, board.getByRole("button", { name: "Prepare validated plan" }), "prepare")).toBe(200);
   await expect(board.getByText("1 legs covered; 0 legs with leaders.")).toBeVisible({ timeout: 120_000 });
-  const publishing = l.waitForResponse(response => response.url().endsWith("/publish") && response.request().method() === "POST",
-    { timeout: 120_000 });
-  await board.getByRole("button", { name: "Publish this validated plan" }).click();
-  expect((await publishing).status()).toBe(200);
+  await publishAndReplay(l, board.getByRole("button", {name:"Publish this validated plan"}), ward.wardId);
   await board.getByRole("button", { name: "Reload current plan" }).click();
   await expect(board.getByText("Assignment 1: Outbound — Assigned; driver not acknowledged.")).toBeVisible();
 
@@ -316,6 +314,13 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   }
   expect(await sundays(), "the ordinary Sunday schedule is unchanged").toEqual(sundaysBefore);
   expect(await count("SELECT count(*) AS n FROM occurrence WHERE tenant_id = $1 AND kind = 'one_off'", [ward.wardId])).toBe(1);
+
+  expect(await rows(`SELECT count(DISTINCT p.plan_id)::int AS plans,count(DISTINCT n.outbox_id)::int AS notices,
+    count(DISTINCT n.recipient_person_id)::int AS recipients FROM dispatch_plan p JOIN dispatch_publication_notice n
+    USING(tenant_id,occurrence_id,plan_id) WHERE p.tenant_id=$1 AND p.occurrence_id=$2`,[ward.wardId,eventId]))
+    .toEqual([{plans:1,notices:2,recipients:2}]);
+  for (const phone of [rider.phone,driver.phone]) expect(await notices(phone)).toHaveLength(1);
+  for (const phone of [ward.leaderPhone,other.leaderPhone]) expect(await notices(phone)).toHaveLength(0);
 
   for (const seat of [leader, r, d]) await seat.context.close();
 });

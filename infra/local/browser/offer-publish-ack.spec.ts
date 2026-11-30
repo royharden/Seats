@@ -306,7 +306,7 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   await riderSeat.page.getByRole("button", { name: "Request or check a ride" }).click();
   const rideStatus = riderSeat.page.getByRole("region", { name: "Your ride status" });
   await expect(rideStatus.getByRole("region", { name: "Outbound status" }).getByText(/assigned|confirmed ride|driver/i).first()).toBeVisible();
-  await expect(rideStatus.getByRole("region", { name: "Return status" }).getByText(/no return|not yet|with leaders|unmet/i).first()).toBeVisible();
+  await expect(rideStatus.getByRole("region", { name: "Return status" }).getByText("not arranged yet", {exact:true})).toBeVisible();
 
   // --- A member of another ward is refused.
   const other = seedWard({ "ward-name": `Lakeside Ward ${tag}`, timezone, "leader-name": "Omar", "leader-phone": phone(4) });

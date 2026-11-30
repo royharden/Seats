@@ -18,7 +18,7 @@
 // Each viewport uses a distinct range of fictional 202-555-01xx numbers on the fresh stack.
 import { test } from "@playwright/test";
 import {
-  SLOW, planCommand, daytimeZone, notices, agreeToTexts, confirmRequestedRide, saveRideFacts, acceptMembership, approve, chooseRideDate, count, expect, expectLegWords, open, phoneCode, reloadAndRecheck,
+  SLOW, planCommand, publishAndReplay, daytimeZone, notices, agreeToTexts, confirmRequestedRide, saveRideFacts, acceptMembership, approve, chooseRideDate, count, expect, expectLegWords, open, phoneCode, reloadAndRecheck,
   requestBothLegs, rows, seedWard, setJoinCode, signIn, signUp, sinkMessages, wardDates, type Seat,
 } from "./journey-helpers.ts";
 
@@ -146,17 +146,7 @@ test("joined Sunday: sign-up, approval, request, cancel, outbound-only offer, pu
   await l.getByRole("button", { name: "Leader coordination" }).click();
   expect(await planCommand(l, board.getByRole("button", { name: "Prepare validated plan" }), "prepare")).toBe(200);
   await expect(board.getByText("1 legs covered; 1 legs with leaders.")).toBeVisible();
-  const publishing = l.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname.endsWith("/publish"));
-  expect(await planCommand(l, board.getByRole("button", { name: "Publish this validated plan" }), "publish")).toBe(200);
-  const sent = await publishing;
-  const replay = await l.evaluate(async ({ward, path, body}) => {
-    const headers = { "x-seats-ward": ward };
-    const csrf = await (await fetch("/v1/auth/csrf", {headers, cache:"no-store"})).json();
-    const response = await fetch(path, {method:"POST", headers:{...headers, "content-type":"application/json",
-      "x-seats-csrf":csrf.csrfToken}, body:JSON.stringify(body)});
-    return {status:response.status, family:(await response.json()).family};
-  }, {ward:ward.wardId,path:new URL(sent.url()).pathname,body:sent.postDataJSON()});
-  expect(replay).toEqual({status:200,family:"already_applied"});
+  await publishAndReplay(l, board.getByRole("button", { name: "Publish this validated plan" }), ward.wardId);
   await board.getByRole("button", { name: "Reload current plan" }).click();
   await expect(board.getByText("Assignment 1: Outbound — Assigned; driver not acknowledged.")).toBeVisible();
   await expect(board.getByText(/Request leg 1: Return — With leaders\./)).toBeVisible();
