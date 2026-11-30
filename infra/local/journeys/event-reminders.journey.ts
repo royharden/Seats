@@ -146,7 +146,7 @@ test("a tomorrow-event deadline fires once; cancellation, expiry and elapsed dea
     assert.equal(messages[0]?.message.to,"+12025550148");
     assert.equal(messages[0]?.message.delivery,"mock");
     const witness = (await db.query("SELECT witness_key_id,witness_mac FROM local_event_reminder_recipient WHERE notice_id=$1",[sent.notice_id])).rows[0];
-    assert.deepEqual(messages[0]?.message.witness,{keyId:witness.witness_key_id,mac:witness.witness_mac});
+    assert.deepEqual(messages[0]?.message.witness,{version:"v1",keyId:witness.witness_key_id,mac:witness.witness_mac});
     assert.deepEqual(await receipts(),rows);
     t.diagnostic(JSON.stringify({live,revision:sent.revision,due:quietDue.toISOString(),cancelled,cancelRevision:2,expired,elapsed,failure,
       notice:sent.notice_id,sinkCount:messages.length,suppressed:3,terminal:"uncertain"}));
