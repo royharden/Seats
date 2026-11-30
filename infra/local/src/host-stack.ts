@@ -55,8 +55,8 @@ const services: Record<string, { script: string; env: Record<string, string> }> 
       PUBLIC_BASE_URL: `http://127.0.0.1:${web}`, SINK_URL: `http://127.0.0.1:${sink}`, LOCAL_ENTRY_POLICY_JSON: JSON.stringify(policy),
       // Every browser of a journey comes from 127.0.0.1; the production default (5 an hour per origin) stays the default.
       LOCAL_JOIN_LIMIT_PER_ORIGIN: "60",
-      // RD-3: same local compose publication profile compose.yaml passes; LOCAL_PUBLICATION_PROFILE= (empty) in the env file leaves it off.
-      LOCAL_PUBLICATION_PROFILE: values.get("LOCAL_PUBLICATION_PROFILE") ?? "local-compose", LOCAL_PUBLICATION_OWNER_DATABASE_URL: need("DATABASE_URL"),
+      // RD-3: the local compose publication profile is opt-in, as in compose.yaml: off unless the env file says LOCAL_PUBLICATION_PROFILE=local-compose.
+      LOCAL_PUBLICATION_PROFILE: values.get("LOCAL_PUBLICATION_PROFILE") ?? "", LOCAL_PUBLICATION_OWNER_DATABASE_URL: need("DATABASE_URL"),
     },
   },
   web: { script: "infra/local/src/web-serve.ts", env: { WEB_LISTEN_HOST: "127.0.0.1", WEB_LISTEN_PORT: web, API_UPSTREAM: `http://127.0.0.1:${api}` } },

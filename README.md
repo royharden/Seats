@@ -38,36 +38,42 @@ Every ward is a tenant. Tenant tables use forced row-level security keyed on the
 
 ## Run it locally
 
-You need Node.js 24.18.0 and pnpm 11.9.0 (pinned in `package.json`), and Docker with Compose for the database. Commands run from the repository root.
+You need Node.js 24.18.0 and pnpm 11.9.0 (pinned in `package.json`), and Docker with Compose. Commands run from the repository root. On Windows, confirm that Node and the pnpm executable are both on PATH. If Corepack is installed but pnpm is missing, run `corepack enable pnpm` or use `corepack enable --install-directory <writable-directory-on-PATH> pnpm`.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm build
+pnpm exec playwright install chromium
 ```
 
-Each local stack is described by an env file in `infra/local/environments/`. The repository includes only `lead.template.env`: copy it to `<name>.env`, where `<name>` equals its `COMPOSE_PROJECT_NAME`, and give the copy its own ports, volume and database. Its values are placeholders for a disposable local database. Then:
+Each local stack is described by an env file in `infra/local/environments/`. The repository includes only `lead.template.env`: copy it to `<name>.env`, where `<name>` equals its `COMPOSE_PROJECT_NAME`, and give the copy its own ports, volume and database. Its values are placeholders for a disposable local database. The examples below use `seats-demo`; substitute your own stack name throughout. Set `SEATS_ENV=local` and `LOCAL_PUBLICATION_PROFILE=local-compose` in the copy to enable synthetic map and travel inputs for the local publication flow. Never use real accounts or a live messaging provider in this stack. Then:
 
 ```sh
-pnpm stack up <name>        # postgres, migrate, sink, api, worker and web on 127.0.0.1
-pnpm stack down <name>      # stop; the database volume is kept
+pnpm stack check seats-demo     # verify the local reservation
+pnpm stack up seats-demo        # postgres, migrate, sink, api, worker and web on 127.0.0.1
 ```
 
-Seed the invented ward and its first leader once the database is migrated:
+For a manual walkthrough, seed the invented ward and its first leader once the database is migrated:
 
 ```sh
-node --import tsx infra/local/src/seed-ward.ts <name> --ward-name "Riverside Ward" --leader-name Lena --leader-phone +12025550101
+node --import tsx infra/local/src/seed-ward.ts seats-demo --ward-name "Riverside Ward" --leader-name Lena --leader-phone +12025550101
 ```
 
-Browser checks run against a named stack in two viewports, a 360-pixel phone and a wide desktop:
+The browser checks create their own fictional wards. Do not seed the test stack manually. Use a fresh database for a suite run, with the database, API, worker and mock sink all running. Browser checks run in two viewports, a 360-pixel phone and a wide desktop:
 
 ```sh
-SEATS_STACK=<name> pnpm test:browser
+export SEATS_STACK=seats-demo
+pnpm test:unit
+pnpm test:db
+pnpm test:browser
 ```
+
+In PowerShell, set `$env:SEATS_STACK = "seats-demo"` before the same three test commands. After testing, run `pnpm stack down seats-demo` to stop the services and keep the database volume.
 
 `infra/local/src/host-stack.ts` runs the sink, API and web as host processes against the stack's database container when an image build is not wanted.
 
-Checks that need a database or running stacks read your own env files: set `SEATS_STACK` for `pnpm test:db`, name two running stacks in `SEATS_ISOLATION_STACKS` for `pnpm test:isolation`, and point the people and consent database tests at a separate disposable database with `SEATS_TEST_ENV_FILE` and `SEATS_TEST_TARGET`. The stack tooling's integrator mode expects an `integrator.env` naming the checkout and branch allowed to run it; that file and its test are not included.
+For `pnpm test:isolation`, name two running stacks in `SEATS_ISOLATION_STACKS`. The people, consent and auth checks normally use a scratch database on the named local PostgreSQL server. To use a separate disposable database instead, set both `SEATS_TEST_ENV_FILE` and `SEATS_TEST_TARGET`. The stack tooling's integrator mode expects an `integrator.env` naming the checkout and branch allowed to run it; that file and its test are not included.
 
 ## Status and limitations
 
@@ -78,7 +84,9 @@ Seats is in development and has not been deployed. The version accepted on 21 No
 - The sign-up and two-leg ride-request journey passes in both viewports, and a code review of the change found no weakened test.
 - Notices for a committed publication reach the local message sink through the real worker. The publication was seeded, and delivery is mocked: no live SMS provider is configured.
 
-The main branch also carries the work that followed that version, merged on 28 November 2026:
+Later local checks cover an approved applicant signing back in to join, plus cancellation replay, refusal of a second cancellation, and asking again. Those checks passed on the full named Compose stack in both viewports at `fa27948`. The worker ran during that check, but no plan was published.
+
+The 28 November update also added:
 
 - Cancelling a request before publication and stopping texts. Their browser check passed in both viewports in a review run on a local stack.
 - A local publication profile and the first-Sunday coverage and offer-fact migrations (0050 to 0055). With them, a driver's offer saved from the screens in a local browser run; the rest of that journey did not run.
