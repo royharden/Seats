@@ -333,13 +333,7 @@ export async function publishSundayPlan<Tx>(repo: SundayRepository<Tx>, submitte
     if (error instanceof PublicationAbort) return error.result;
     if (error instanceof PublicationResourceConflict) return { family: "pairing_unavailable" };
     if (error instanceof PublicationVersionConflict) return { family: "version_conflict" };
-    if (error instanceof PublicationUnavailable) {
-      if (process.env.SEATS_ENV === "local") {
-        const locations = (error.stack ?? "").split("\n").slice(1, 6).map(frame => frame.match(/([a-z-]+\.ts):(\d+):\d+/)?.slice(1).join("-")).filter(Boolean);
-        console.warn("local-ride-check unavailable", locations.join("/"));
-      }
-      return { family: "temporarily_unavailable" };
-    }
+    if (error instanceof PublicationUnavailable) return { family: "temporarily_unavailable" };
     throw error;
   }
 }

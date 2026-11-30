@@ -75,12 +75,12 @@ export function createSqlStoredAssignmentTiming(options: StoredAssignmentTimingO
   // without executing getters or traps, and denial poisons the shared original
   // Tx clock history. The raw method is invoked with the original receiver;
   // .bind/.call/.apply on it are never read.
-  if(!query){try{query=currentDatabaseQuery(tx);}catch{{ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-78"); return null; }}queries.set(tx,query);}
+  if(!query){try{query=currentDatabaseQuery(tx);}catch{return null;}queries.set(tx,query);}
   const plan = structuredClone(submitted), assignments = structuredClone(submittedAssignments);
-  if (!fixtureRef?.trim() || !authorityRef?.trim() || !natural(sourceRevision) || sourceRevision<1 || typeof readPolicy!=="function") { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-80"); return null; }
-  const policy = structuredClone(await readPolicy(tx, plan)); if (!policy) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-81"); return null; }
+  if (!fixtureRef?.trim() || !authorityRef?.trim() || !natural(sourceRevision) || sourceRevision<1 || typeof readPolicy!=="function") return null;
+  const policy = structuredClone(await readPolicy(tx, plan)); if (!policy) return null;
   if (!policy.revision?.trim() || !policy.sourceRef?.trim() || policy.qualification!=="synthetic-fixture"
-    || ![policy.readyWindowBeforeMs,policy.readyWindowAfterMs,policy.graceAfterFinalPromisedLegMs].every(natural)) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-83"); return null; }
+    || ![policy.readyWindowBeforeMs,policy.readyWindowAfterMs,policy.graceAfterFinalPromisedLegMs].every(natural)) return null;
   const normalized: NormalizedAssignmentTiming[] = [];
   const observations: string[] = [], expiries: string[] = [policy.effectiveTo];
   for (const assignment of assignments) {
@@ -90,11 +90,11 @@ export function createSqlStoredAssignmentTiming(options: StoredAssignmentTimingO
    const position = detail?.legs.findIndex(l => l.requestId===assignment.requestId && l.direction===assignment.direction) ?? -1;
    const stop = detail?.stops[position];
    if (!detail || !route || !stop || position<0 || route.timingQuality!=="exact" || route.totalMinutes===null
-     || !Number.isFinite(route.totalMinutes) || !sameIds(detail.legs[position]!.personIds,assignment.personIds)) { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-93"); return null; }
+     || !Number.isFinite(route.totalMinutes) || !sameIds(detail.legs[position]!.personIds,assignment.personIds)) return null;
    const rows = await Reflect.apply(query,tx,[ASSIGNMENT_TIMING_SOURCE_SQL,[plan.tenantId,plan.occurrenceId,planId,assignment.assignmentId,position]]) as Source[];
-   if(rows.length!==1){observeDatabaseClockBatch(tx,[]);{ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-95"); return null; }}
+   if(rows.length!==1){observeDatabaseClockBatch(tx,[]);return null;}
    const row=structuredClone(rows[0]!);
-   if(!observeDatabaseClockBatch(tx,[row.database_now])){ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-97"); return null; }
+   if(!observeDatabaseClockBatch(tx,[row.database_now]))return null;
    if(row.context_tenant!==plan.tenantId || row.context_actor!==plan.actorId || row.isolation!=="read committed"
     || row.request_id!==assignment.requestId || row.route_id!==assignment.routeId || row.direction!==assignment.direction || row.driver_person_id!==assignment.driverId
     || `${row.offer_id}:${row.direction}`!==route.offerId || !Array.isArray(row.person_ids) || !sameIds(row.person_ids,assignment.personIds)
@@ -102,18 +102,18 @@ export function createSqlStoredAssignmentTiming(options: StoredAssignmentTimingO
     || !natural(row.input_version) || String(row.input_version)!==plan.revisions.input || !natural(row.publication_revision) || String(row.publication_revision)!==String(Number(plan.revisions.plan)+1)
     || !natural(row.source_input_version) || row.source_input_version>row.input_version || String(row.occurrence_revision)!==plan.revisions.occurrence
     || row.fixture_ref!==fixtureRef || row.authority_ref!==authorityRef || row.source_revision!==sourceRevision || !row.fact_id
-    || row.provenance_kind!=="synthetic_fixture" || !row.provenance_ref || row.persistence_allowed!==true || row.matrix_provenance!=="synthetic_external_estimate"){ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-105"); return null; }
+    || row.provenance_kind!=="synthetic_fixture" || !row.provenance_ref || row.persistence_allowed!==true || row.matrix_provenance!=="synthetic_external_estimate")return null;
    try {
     const source:RecordedMatrixSource={matrixRevision:row.matrix_revision,venuePlaceId:row.venue_place_id,venuePlaceRevision:row.venue_place_revision,
       matrixProfile:row.matrix_profile,matrixEntries:row.matrix_entries,matrixProvenance:row.matrix_provenance};
     const effective=planningConfigRevision(row.actual_config_revision,source);
-    if(recordedMatrixDigest(source)!==row.matrix_digest || row.matrix_digest!==row.stored_matrix_digest || effective!==row.effective_config_revision || effective!==plan.revisions.config){ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-110"); return null; }
+    if(recordedMatrixDigest(source)!==row.matrix_digest || row.matrix_digest!==row.stored_matrix_digest || effective!==row.effective_config_revision || effective!==plan.revisions.config)return null;
     const from=micros(row.reservation_from),to=micros(row.reservation_to),now=micros(row.database_now);
     const departureMicros=micros(row.departure_at),generated=micros(row.generated_at),expires=micros(row.freshness_expires_at);
     const policyFrom=micros(policy.effectiveFrom),policyTo=micros(policy.effectiveTo);
     if(from===null||to===null||now===null||departureMicros===null||generated===null||expires===null||policyFrom===null||policyTo===null
       ||departureMicros%1000n!==0n || route.totalMinutes<0
-      ||![row.return_minutes,row.buffer_minutes].every(n=>Number.isFinite(n)&&n>=0)){ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-116"); return null; }
+      ||![row.return_minutes,row.buffer_minutes].every(n=>Number.isFinite(n)&&n>=0))return null;
     // Persisted promise JSON has millisecond anchors; unsupported sub-ms
     // departure is unavailable rather than silently rounding an approved fact.
     const departure=Number(departureMicros/1000n);
@@ -122,7 +122,7 @@ export function createSqlStoredAssignmentTiming(options: StoredAssignmentTimingO
        const generated=micros(cell.result.generated_at),expires=micros(cell.result.freshness_expires_at);
        return generated===null||expires===null||generated>now||now>=expires||generated>=expires;
       }) || from>departureMicros || to<departureMicros+BigInt(durationMicros)
-      || generated>now || now>=expires || generated>=expires || policyFrom>now || now>=policyTo){ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-125"); return null; }
+      || generated>now || now>=expires || generated>=expires || policyFrom>now || now>=policyTo)return null;
     // Return riders board at venue departure; stop offset is their DROP-OFF.
     const pickup=assignment.direction==="outbound"?row.offset_minutes:0;
     const dropoff=assignment.direction==="outbound"?route.totalMinutes:row.offset_minutes;
@@ -134,23 +134,23 @@ export function createSqlStoredAssignmentTiming(options: StoredAssignmentTimingO
     new Intl.DateTimeFormat("en-US",{timeZone:value.timeZone});
     value.projectionRevision=assignmentTimingDigest({tenantId:plan.tenantId,occurrenceId:plan.occurrenceId,planId,
       personIds:assignment.personIds,driverId:assignment.driverId},value);
-    if(!validNormalizedTiming(value)){ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-137"); return null; }
+    if(!validNormalizedTiming(value))return null;
     normalized.push(value);
     observations.push(row.database_now,row.generated_at,...source.matrixEntries.map(cell=>cell.result.generated_at));
     expiries.push(row.freshness_expires_at,...source.matrixEntries.map(cell=>cell.result.freshness_expires_at));
-   } catch { { if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-141"); return null; } }
+   } catch { return null; }
   }
   const after=await readPolicy(tx,plan);
-  if(!after||canonicalDigest(after)!==canonicalDigest(policy)){ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-144"); return null; }
+  if(!after||canonicalDigest(after)!==canonicalDigest(policy))return null;
   // Policy is a promise authority: cover the complete last promised leg and its
   // explicit qualified grace. DATA/provider freshness remains a separate current
   // observation; never clamp promises or extend a source TTL to make it fit.
   const lastPromisedEnd=Math.max(...normalized.map(value=>Date.parse(value.promisedLegEndAt)));
   const policyEnd=micros(policy.effectiveTo),policyStart=micros(policy.effectiveFrom);
-  if(policyEnd===null||policyStart===null||normalized.length&&policyEnd<BigInt(lastPromisedEnd)*1000n+BigInt(policy.graceAfterFinalPromisedLegMs)*1000n){ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-150"); return null; }
+  if(policyEnd===null||policyStart===null||normalized.length&&policyEnd<BigInt(lastPromisedEnd)*1000n+BigInt(policy.graceAfterFinalPromisedLegMs)*1000n)return null;
   const now=await readCurrentDatabaseClockWithQuery(query,observations,tx),finalClock=micros(now);
   if(finalClock===null||finalClock<policyStart
-   ||expiries.some(expiry=>{const end=micros(expiry);return end===null||finalClock>=end;})){ if (process.env.SEATS_ENV === "local") console.warn("local-ride-check timing-153"); return null; }
+   ||expiries.some(expiry=>{const end=micros(expiry);return end===null||finalClock>=end;}))return null;
   return normalized;
  };
 }
