@@ -203,7 +203,23 @@ export async function notices(phone: string) {
 }
 
 /** The member agrees to texts on the Text messages screen. */
-export async function agreeToTexts(seat: Seat): Promise<void> {
+export async function agreeToTexts(seat: Seat, wardId: string): Promise<void> {
+  // This local edition exposes the member's existing language endpoint without a rider language picker.
+  const preference = await seat.page.evaluate(async ward => {
+    const headers = { "x-seats-ward": ward };
+    const me = await fetch("/v1/me", {headers});
+    if (!me.ok) throw new Error("Could not load the current member");
+    const {value: {personId}} = await me.json();
+    const csrf = await fetch("/v1/auth/csrf", {headers});
+    if (!csrf.ok) throw new Error("Could not authorize the preference");
+    const path = `/v1/people/${encodeURIComponent(personId)}/languages`;
+    const saved = await fetch(path, {method: "PUT", headers: {...headers, "content-type": "application/json",
+      "x-seats-csrf": (await csrf.json()).csrfToken}, body: JSON.stringify({messageLanguage: "en", spoken: []})});
+    if (!saved.ok) throw new Error("Could not save the member's message language");
+    const read = await fetch(path, {headers, cache: "no-store"});
+    return (await read.json()).value.messageLanguage;
+  }, wardId);
+  expect(preference).toBe("en");
   await seat.page.getByRole("button", { name: "Text messages", exact: true }).click();
   await seat.page.getByRole("button", { name: "Agree to texts from Seats" }).click();
   await expect(seat.page.getByText("Texts from Seats are on for your number.")).toBeVisible();

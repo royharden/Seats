@@ -68,8 +68,8 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   await acceptMembership(d.page, "Driver");
   await saveRideFacts(r.page);
   await saveRideFacts(d.page);
-  await agreeToTexts(r);
-  await agreeToTexts(d);
+  await agreeToTexts(r, ward.wardId);
+  await agreeToTexts(d, ward.wardId);
 
   const { today } = wardDates(timezone);
   const tomorrow = iso(Date.parse(`${today}T00:00:00Z`) + DAY).slice(0, 10);

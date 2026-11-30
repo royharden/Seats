@@ -61,7 +61,7 @@ test("joined Sunday: sign-up, approval, request, cancel, outbound-only offer, pu
   await saveRideFacts(riderSeat.page);
   await saveRideFacts(driverSeat.page);
   // All three agree to texts, so a missing text below is the product withholding it, not missing consent.
-  for (const seat of [riderSeat, quitterSeat, driverSeat]) await agreeToTexts(seat);
+  for (const seat of [riderSeat, quitterSeat, driverSeat]) await agreeToTexts(seat, ward.wardId);
 
   // --- Both riders ask for both legs of next Sunday; the second cancels before anything is published.
   const { today, nextSunday } = wardDates(timezone);
