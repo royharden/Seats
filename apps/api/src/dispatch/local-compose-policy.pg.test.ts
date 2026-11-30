@@ -38,3 +38,21 @@ test("local leader action replaces a legacy driver fixture receipt and preserves
     assert.equal(matchesEventCutoff(cutoff!.stored, "2026-12-01T20:00:00.000002Z"), false);
   } finally { await h.close(); }
 });
+
+test("PostgreSQL rejects overlapping driver and vehicle reservations across legs and admits touching boundaries", async () => {
+  const h = await openHarness();
+  try {
+    const member = await seedMember(h, { givenName: "Ari", birthDate: "1980-04-01", phone: "+12025550109" });
+    for (const kind of ["driver", "vehicle"]) {
+      const resource = crypto.randomUUID();
+      const reserve = (from: string, to: string) => ownerRows(h,
+        `INSERT INTO resource_commitment(tenant_id,commitment_id,resource_kind,resource_id,during)
+         VALUES ($1,gen_random_uuid(),$2,$3,tstzrange($4::timestamptz,$5::timestamptz,'[)'))`,
+        [member.tenantId, kind, resource, from, to]);
+      await reserve("2026-12-01T18:00:00Z", "2026-12-01T19:00:00.000001Z");
+      await assert.rejects(reserve("2026-12-01T19:00:00Z", "2026-12-01T20:00:00Z"),
+        { code: "23P01", constraint: "resource_commitment_no_overlap" });
+      await reserve("2026-12-01T19:00:00.000001Z", "2026-12-01T20:00:00Z");
+    }
+  } finally { await h.close(); }
+});
