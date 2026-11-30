@@ -160,9 +160,10 @@ export async function chooseRideDate(page: Page, from: string, to: string): Prom
   return occurrenceId;
 }
 
-/** The rider (date already chosen) saves a request for both legs and returns its id. */
-export async function requestBothLegs(page: Page, pickup: string): Promise<string> {
-  await page.getByRole("button", { name: "Request or check a ride" }).click();
+/** The rider (date already chosen) saves a request for both legs and returns its id.
+ * `formOpen`: the request form is already on screen, so the activity button is not pressed. */
+export async function requestBothLegs(page: Page, pickup: string, formOpen = false): Promise<string> {
+  if (!formOpen) await page.getByRole("button", { name: "Request or check a ride" }).click();
   await page.getByLabel("Pickup address").fill(pickup);
   const sent = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/v1/demand/requests");
   await page.getByRole("button", { name: "Save request" }).click();

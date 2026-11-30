@@ -157,17 +157,39 @@ async function approvedRequest(tx: Tx, statusToken: string): Promise<JoinRow | n
   return row && row.state === "approved" ? row : null;
 }
 
+/** The signed-in identity's own newest open request, found by its verified number (migration 0041). */
+async function ownOpenRequest(tx: Tx, identity: SessionIdentity): Promise<JoinRow | null> {
+  const rows = await tx.query<JoinRow>(`SELECT tenant_id::text, request_id::text, state FROM seats_people_own_join($1::uuid)`, [identity.authUserId]);
+  const row = rows[0];
+  return row && (row.state === "waiting" || row.state === "approved") ? row : null;
+}
+
+/**
+ * An applicant who lost the page (and with it the status token) signs in again with the number on
+ * their request and asks where it stands. Answers "none" when this identity has no waiting or
+ * approved request under its verified number; says nothing else about any request.
+ */
+export async function ownJoinRequest(tx: Tx, identity: SessionIdentity): Promise<{ state: "waiting" | "approved" | "none"; message: string }> {
+  const row = await ownOpenRequest(tx, identity);
+  if (!row) return { state: "none", message: "No join request is waiting for this number." };
+  return row.state === "approved"
+    ? { state: "approved", message: "Approved. Sign in with the number you gave to finish joining." }
+    : { state: "waiting", message: "Waiting for approval" };
+}
+
 /**
  * After a super-leader approved, the applicant signs in with the number they gave and accepts
- * membership with their chosen roles. No consent is created.
+ * membership with their chosen roles. No consent is created. Without a status token the request is
+ * the signed-in identity's own approved one; either way the verified number must be the request's.
  */
 export async function joinFromApprovedRequest(
   tx: Tx,
   identity: SessionIdentity,
   clock: Clock,
-  input: { statusToken: string; roles: Roles },
+  input: { statusToken?: string; roles: Roles },
 ): Promise<Result<Claimed>> {
-  const request = await approvedRequest(tx, input.statusToken);
+  const found = input.statusToken === undefined ? await ownOpenRequest(tx, identity) : await approvedRequest(tx, input.statusToken);
+  const request = found && found.state === "approved" ? found : null;
   if (!request) return refuse("not_found", "request", "Waiting for approval");
   if (!input.roles.rider && !input.roles.driver) return refuse("invalid", "roles", "Choose rider, driver or both.");
   await tx.query("SELECT set_config('seats.tenant_id', $1, true)", [request.tenant_id]);

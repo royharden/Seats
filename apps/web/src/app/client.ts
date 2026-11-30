@@ -68,12 +68,16 @@ export function createAppClient(options: { wardId: string; fetcher: typeof fetch
         return { personIds: value.personIds, nextAfter: value.nextAfter };
       });
     },
-    ownRequests(occurrenceId: string, signal: AbortSignal): Promise<ReadResult<string[]>> {
+    /** `open` still ask for a ride; `withdrawn` counts the rider's cancelled requests for this date. */
+    ownRequests(occurrenceId: string, signal: AbortSignal): Promise<ReadResult<{ open: string[]; withdrawn: number }>> {
       if (!uuid(occurrenceId)) return Promise.resolve({ kind: "invalid" });
       return read(`/v1/demand/own-requests?occurrenceId=${encodeURIComponent(occurrenceId)}`, signal, value => {
         if (!object(value) || !Array.isArray(value.requestIds) || !value.requestIds.every(uuid)
           || new Set(value.requestIds).size !== value.requestIds.length) return null;
-        return value.requestIds as string[];
+        const all = value.requestIds as string[], open: unknown = value.openRequestIds;
+        // The open list is a subset of the full list in the same order; anything else is not an answer.
+        if (!Array.isArray(open) || new Set(open).size !== open.length || !open.every(id => all.includes(id as string))) return null;
+        return { open: all.filter(id => open.includes(id)), withdrawn: all.length - open.length };
       });
     },
   };

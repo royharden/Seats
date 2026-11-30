@@ -20,7 +20,7 @@ function wire(value: unknown) {
 function injected(value: unknown): AccountClient {
   const forbidden = async (): Promise<never> => { throw Error('unexpected non-facts operation'); };
   return {facts: async () => value as PersonFacts, start: forbidden, verify: forbidden, submitJoin: forbidden,
-    joinStatus: forbidden, acceptJoin: forbidden, me: forbidden, updateFacts: forbidden};
+    joinStatus: forbidden, ownJoin: forbidden, acceptJoin: forbidden, me: forbidden, updateFacts: forbidden};
 }
 const invalid: [string, unknown][] = [
  ['null',null],['array',[]],['string','private'],

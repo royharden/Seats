@@ -107,7 +107,7 @@ test("uncertain COMMIT cannot return a saved request or leak internal error", as
 test("own-request lookup uses canonical current membership; only an actual empty query is ready", async () => {
   const h = await harness(); try {
     const get = (question = ward) => h.app.inject({ method: "GET", url: `/v1/demand/own-requests?occurrenceId=${id(4)}`, headers: { "x-seats-ward": question } });
-    const empty = await get(); assert.equal(empty.statusCode, 200); assert.deepEqual(empty.json(), { value: { requestIds: [] } });
+    const empty = await get(); assert.equal(empty.statusCode, 200); assert.deepEqual(empty.json(), { value: { requestIds: [], openRequestIds: [] } });
     assert.equal(empty.headers["cache-control"], "no-store"); assert.equal(h.state.wards, 2, "current membership rechecked after read");
     const before = h.state.reads.filter(q => q.includes("FROM ride_request")).length;
     assert.equal((await get(id(9))).statusCode, 404);

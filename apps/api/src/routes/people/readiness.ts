@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { withTransaction, type Tx } from "@seats/db";
 import type { Clock, AuthorizedContext } from "@seats/shared";
-import { authorizeCurrentPurpose, joinFromApprovedRequest } from "@seats/auth";
+import { authorizeCurrentPurpose, joinFromApprovedRequest, ownJoinRequest } from "@seats/auth";
 import type { LegacyPurposeScope } from "../../../../../packages/domain/auth/src/current-purpose.ts";
 import { decideJoinRequest, pendingJoinRequests, loadProfile, mayManage, wardToday, ok, refuse, readSelfDriverFacts, saveSelfMissionaryFact, type Result } from "@seats/people";
 import type { CurrentMemberAuth } from "./current-member-facts.ts";
@@ -127,7 +127,8 @@ export async function registerAccountReadinessRoutes(app: FastifyInstance, deps:
   });
   app.post("/v1/account-entry/accept-join", async (request, reply) => {
     const input = body(request), roles = input.roles;
-    if (typeof input.statusToken !== "string" || input.statusToken.length === 0 || input.statusToken.length > 256
+    // No status token: the applicant came back after losing the page and accepts their own approved request.
+    if ((input.statusToken !== undefined && (typeof input.statusToken !== "string" || input.statusToken.length === 0 || input.statusToken.length > 256))
       || !roles || typeof roles !== "object" || Array.isArray(roles)
       || typeof (roles as Record<string, unknown>).rider !== "boolean" || typeof (roles as Record<string, unknown>).driver !== "boolean") return reply.code(422).send(invalid);
     const statusToken = input.statusToken;
@@ -139,7 +140,18 @@ export async function registerAccountReadinessRoutes(app: FastifyInstance, deps:
       // lock. The canonical AuthContext checks the original private token binding.
       const current = await deps.auth.currentSession(tx, request);
       if (!current) return refuse("forbidden", "session", forbidden.message);
-      return joinFromApprovedRequest(tx, { authUserId: current.userId }, deps.clock, { statusToken, roles: selected });
+      return joinFromApprovedRequest(tx, { authUserId: current.userId }, deps.clock, { ...(statusToken === undefined ? {} : { statusToken }), roles: selected });
+    }));
+  });
+  // Where the signed-in applicant's own join request stands, found by their verified number.
+  // A POST with the session's CSRF token: it is asked on purpose, never by a link or a prefetch.
+  app.post("/v1/account-entry/own-join", async (request, reply) => {
+    const session = await deps.auth.session(request);
+    if (!session || !deps.auth.csrfAllows(request, session)) return reply.code(403).send(forbidden);
+    return send(reply, await withTransaction(deps.pool, async tx => {
+      const current = await deps.auth.currentSession(tx, request);
+      if (!current) return refuse("forbidden", "session", forbidden.message);
+      return ok(await ownJoinRequest(tx, { authUserId: current.userId }));
     }));
   });
   app.get("/v1/account-entry/join-requests", async (request, reply) => send(reply,

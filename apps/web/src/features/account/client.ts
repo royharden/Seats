@@ -34,7 +34,10 @@ export interface AccountClient {
   verify(input: { challengeId: string; code: string }): Promise<unknown>;
   submitJoin(input: { code: string; givenName: string; birthDate: string; phone: string }): Promise<{ statusToken: string; message: string }>;
   joinStatus(statusToken: string): Promise<{ state: JoinState; message: string }>;
-  acceptJoin(statusToken: string, roles: { rider: boolean; driver: boolean }): Promise<unknown>;
+  /** The signed-in person's own open join request, found by the server from their verified number. */
+  ownJoin(): Promise<{ state: "waiting" | "approved" | "none"; message: string }>;
+  /** `null` accepts the signed-in person's own approved request (they came back without the token). */
+  acceptJoin(statusToken: string | null, roles: { rider: boolean; driver: boolean }): Promise<unknown>;
   me(): Promise<OwnProfile>;
   facts(personId: string): Promise<PersonFacts>;
   updateFacts(personId: string, expectedRevision: number, patch: FactPatch): Promise<{ revision: number }>;
@@ -75,7 +78,8 @@ export function createAccountClient(options: { wardId: string; fetch?: typeof fe
     verify: (input) => request("/v1/account-entry/verify", "POST", input, "optional", false),
     submitJoin: (input) => request("/v1/join-requests", "POST", input, "optional"),
     joinStatus: (statusToken) => request("/v1/join-requests/status", "POST", { statusToken }, "optional"),
-    acceptJoin: (statusToken, roles) => request("/v1/account-entry/accept-join", "POST", { statusToken, roles }, "required"),
+    ownJoin: () => request("/v1/account-entry/own-join", "POST", {}, "required"),
+    acceptJoin: (statusToken, roles) => request("/v1/account-entry/accept-join", "POST", statusToken === null ? { roles } : { statusToken, roles }, "required"),
     me: () => request("/v1/me"),
     facts: async (personId) => parsePersonFacts(await request<unknown>(`/v1/people/${encodeURIComponent(personId)}/facts`), personId),
     updateFacts: (personId, expectedRevision, patch) => {

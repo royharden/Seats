@@ -19,6 +19,14 @@ test("logout/ward change clearing cannot be undone by late private status or ref
   assert.equal(controller.state.kind, "denied"); assert.deepEqual(seen.map(s => s.kind), ["loading", "denied"]);
   assert.doesNotMatch(JSON.stringify(controller.state), /private pickup/);
 });
+test("starting over shows the empty form, forgets the old request and beats a late status answer", async () => {
+  let resolve!: (value: RequestStatusState) => void; const seen: RequesterRideState[] = []; let calls = 0;
+  const controller = createRequesterRideController({ load: () => { calls++; return new Promise(r => { resolve = r; }); } }, state => seen.push(state));
+  const loading = controller.open("self"); controller.startOver(); resolve(ready); await loading;
+  assert.equal(controller.state.kind, "entry"); assert.deepEqual(seen.map(s => s.kind), ["loading", "entry"]);
+  await controller.refresh(); assert.equal(calls, 1, "refresh has no request to reopen");
+  controller.dispose(); controller.startOver(); assert.equal(controller.state.kind, "denied");
+});
 test("newer request wins over an earlier delayed status response", async () => {
   let resolve!: (value: RequestStatusState) => void;
   const controller = createRequesterRideController({ load: id => id === "old" ? new Promise(r => { resolve = r; }) : Promise.resolve({ kind: "denied" }) }, () => {});

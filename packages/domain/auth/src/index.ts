@@ -7,7 +7,7 @@ export type { AccountEntryFlow, AccountEntryIntent } from "./account-entry.ts";
 export { mergeCanonicalIdentityLink } from "./canonical-merge.ts";
 export { grantOccurrenceAudience, revokeOccurrenceAudience } from "./occurrence-audience.ts";
 export { TEEN_AGE_ONLY, activate } from "./activation.ts";
-export { ADULTS_ONLY, NUMBER_TAKEN, OTHER_NUMBER, joinFromApprovedRequest, joinFromInvitation } from "./join.ts";
+export { ADULTS_ONLY, NUMBER_TAKEN, OTHER_NUMBER, joinFromApprovedRequest, joinFromInvitation, ownJoinRequest } from "./join.ts";
 export {
   NOT_CLAIMABLE,
   SAME_NUMBER,

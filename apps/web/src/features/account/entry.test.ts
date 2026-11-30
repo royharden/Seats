@@ -11,6 +11,7 @@ function client(overrides: Partial<AccountClient> = {}): AccountClient {
     start: async () => ({ status: "code-requested", challengeId: "challenge-secret" }), verify: async () => ({ status: "authenticated" }),
     submitJoin: async () => ({ statusToken: "approval-secret", message: "Waiting for approval." }),
     joinStatus: async () => ({ state: "approved", message: "Approved. Sign in to finish." }), acceptJoin: async () => ({ personId: "p1" }),
+    ownJoin: async () => ({ state: "none", message: "No join request is waiting for this number." }),
     me: async () => ({ personId: "p1", givenName: "Mia" }), facts: async () => facts, updateFacts: async () => ({ revision: 8 }), ...overrides,
   };
 }
@@ -132,4 +133,41 @@ test("late household read cannot restore cleared facts", async () => {
   let resolve!: (value: PersonFacts) => void;
   const controller = createFactsController(client({ facts: () => new Promise((r) => { resolve = r; }) }), "p1", () => {});
   const pending = controller.refresh(); controller.clear(); resolve(facts); await pending; assert.equal(controller.state.facts, undefined);
+});
+
+test("an applicant who lost the page signs up again and returns to their own waiting request, then accepts without a token", async () => {
+  const accepted: Array<string | null> = []; let own: "waiting" | "approved" | "none" = "waiting";
+  const api = client({ ownJoin: async () => ({ state: own, message: own === "approved" ? "Approved." : own === "waiting" ? "Waiting for approval" : "No join request is waiting for this number." }),
+    submitJoin: async () => { throw Error("a second join request must not be sent"); }, joinStatus: async () => { throw Error("no token exists"); },
+    acceptJoin: async (token) => { accepted.push(token); return { personId: "p1" }; } });
+  const controller = createEntryController(api, () => {});
+  controller.select("signup"); await controller.start({ flow: "signup", phone: join.phone }); await controller.verify("123456");
+  assert.equal(controller.state.phase, "waiting"); assert.equal(controller.state.authenticated, true);
+  await controller.accept({ rider: true, driver: false }); assert.deepEqual(accepted, [], "waiting cannot accept");
+  own = "approved"; await controller.checkApproval(); assert.equal(controller.state.phase, "approved");
+  await controller.accept({ rider: true, driver: false }); assert.deepEqual(accepted, [null]); assert.equal(controller.state.phase, "member");
+  // Accepted: the own-request path is forgotten.
+  await controller.checkApproval(); assert.equal(controller.state.phase, "member");
+});
+test("signing in as a not-yet-member shows the own request; with none it stays unavailable; a closed request returns to the join form", async () => {
+  const waiting = createEntryController(client({ me: async () => { throw Error("not a member"); }, ownJoin: async () => ({ state: "approved", message: "Approved." }) }), () => {});
+  waiting.select("signin"); await waiting.start({ flow: "signin", phone: join.phone }); await waiting.verify("123456");
+  assert.equal(waiting.state.phase, "approved"); assert.equal(waiting.state.authenticated, true);
+  const nobody = createEntryController(client({ me: async () => { throw Error("not a member"); } }), () => {});
+  nobody.select("signin"); await nobody.start({ flow: "signin", phone: join.phone }); await nobody.verify("123456");
+  assert.equal(nobody.state.phase, "unavailable"); assert.equal(nobody.state.message, ENTRY_UNAVAILABLE);
+  let own: "waiting" | "none" = "waiting";
+  const closed = createEntryController(client({ ownJoin: async () => ({ state: own, message: "status" }) }), () => {});
+  closed.select("signup"); await closed.start({ flow: "signup", phone: join.phone }); await closed.verify("123456");
+  assert.equal(closed.state.phase, "waiting"); own = "none"; await closed.checkApproval(); assert.equal(closed.state.phase, "join");
+  await closed.accept({ rider: true, driver: false }); assert.equal(closed.state.phase, "join");
+});
+test("a sign-up whose own-request question fails still gets the join form; a member signing in is never asked", async () => {
+  let asked = 0;
+  const failing = createEntryController(client({ ownJoin: async () => { asked++; throw Error("offline"); } }), () => {});
+  failing.select("signup"); await failing.start({ flow: "signup", phone: join.phone }); await failing.verify("123456");
+  assert.equal(failing.state.phase, "join"); assert.equal(asked, 1);
+  const member = createEntryController(client({ ownJoin: async () => { asked++; return { state: "waiting", message: "x" }; } }), () => {});
+  member.select("signin"); await member.start({ flow: "signin", phone: join.phone }); await member.verify("123456");
+  assert.equal(member.state.phase, "member"); assert.equal(asked, 1);
 });

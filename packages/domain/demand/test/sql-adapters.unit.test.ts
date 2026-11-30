@@ -41,10 +41,16 @@ function fixture(){
 
 test("own index discovers actual current-owned request using the existing status authority reader", async () => {
   const f = fixture();
-  assert.deepEqual(await readOwnRequestIndex(f.tx, occurrence, f.statusDeps), { kind: "ready", requestIds: [request] });
+  assert.deepEqual(await readOwnRequestIndex(f.tx, occurrence, f.statusDeps), { kind: "ready", requestIds: [request], openRequestIds: [request] });
   assert.deepEqual(f.queries[0]!.params, [tenant, occurrence, actor]);
   assert.match(f.queries[0]!.sql, /r.requested_by=\$3::uuid/); assert.match(f.queries[0]!.sql, /current_setting\('seats.actor_id'/);
   assert.ok(f.queries.some(q => q.sql.includes("FROM request_person")), "list IDs do not bypass current subject authority");
+});
+test("own index keeps a withdrawn request listed but not open; one remaining required leg keeps it open", async () => {
+  const withdrawn = fixture(); withdrawn.setLegs([{ leg: "outbound", intent: "required", state: "cancelled" }, { leg: "return", intent: "required", state: "cancelled" }]);
+  assert.deepEqual(await readOwnRequestIndex(withdrawn.tx, occurrence, withdrawn.statusDeps), { kind: "ready", requestIds: [request], openRequestIds: [] });
+  const half = fixture(); half.setLegs([{ leg: "outbound", intent: "required", state: "cancelled" }, { leg: "return", intent: "required", state: "unmet" }]);
+  assert.deepEqual(await readOwnRequestIndex(half.tx, occurrence, half.statusDeps), { kind: "ready", requestIds: [request], openRequestIds: [request] });
 });
 test("own index cannot turn former guardian, changed request, missing schema or lost current principal into an empty success", async () => {
   const former = fixture(); former.statusDeps.currentRiderFacts = async () => new Map([[actor, { isChild: false, authorized: true }], [adult, { isChild: false, authorized: false }]]);
@@ -60,7 +66,7 @@ test("own index authorized empty still rechecks current principal; invalid quest
   deps.currentPrincipal = async () => ++principals === 1 ? { tenantId: tenant, actorId: actor, revision: "s1" } : null;
   assert.deepEqual(await readOwnRequestIndex(tx, occurrence, deps), { kind: "neutral" }); assert.equal(reads, 1);
   assert.deepEqual(await readOwnRequestIndex(tx, "invalid", deps), { kind: "neutral" }); assert.equal(reads, 1);
-  assert.deepEqual(await readOwnRequestIndex(tx, occurrence, fixture().statusDeps), { kind: "ready", requestIds: [] });
+  assert.deepEqual(await readOwnRequestIndex(tx, occurrence, fixture().statusDeps), { kind: "ready", requestIds: [], openRequestIds: [] });
 });
 test("canonical integer version rejects strings, negatives and unsafe/lossy numbers",()=>{
   assert.equal(storedInputVersion(0),"0");assert.equal(storedInputVersion(7),"7");

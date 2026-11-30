@@ -306,6 +306,8 @@ export type AnswerRefusal =
   | { family: "missing_fact"; fact: "member_facts" }
   | { family: "known_policy_denial"; reason: "rider_already_on_request"; personIds: string[] }
   | { family: "known_policy_denial"; reason: "leg_already_assigned" }
+  /** A new cancel command for a request with nothing left to cancel. A resend of the first cancel is `already_applied`. */
+  | { family: "known_policy_denial"; reason: "request_already_cancelled" }
   | { family: "cutoff_closed"; reason: "occurrence_cancelled" | "no_meeting" };
 
 /** The Sunday will not happen: a typed refusal the rider may see (BL-026 A2), not a neutral forbidden. */
@@ -737,7 +739,7 @@ const cancelRequestPayload = z.object({ request_id: z.string().uuid() }).strict(
  * Every still-required leg becomes cancelled with reason class "withdrawn" and its rider claims are
  * released, so the riders may be named on another request. A request with an assigned leg is not
  * cancelled here: after publication a change goes through the late path, which tells the driver.
- * Cancelling an already cancelled request commits nothing new and advances no version.
+ * A new cancel command for an already cancelled request is refused as `request_already_cancelled` and writes nothing to the request.
  */
 export async function cancelRideRequest(
   tx: Tx,
@@ -767,9 +769,12 @@ export async function cancelRideRequest(
     return frame.refuse({ family: "known_policy_denial", reason: "leg_already_assigned" });
   }
   const open = request.legs.filter((leg) => leg.intent === "required" && leg.state !== "cancelled");
+  if (open.length === 0) {
+    return frame.refuse({ family: "known_policy_denial", reason: "request_already_cancelled" });
+  }
   const createdAt = clock.now().toISOString();
   let committedVersion = request.version;
-  if (open.length > 0) {
+  {
     for (const leg of open) {
       await tx.query(
         `UPDATE request_leg SET state = 'cancelled', reason_class = 'withdrawn'

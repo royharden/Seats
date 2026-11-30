@@ -18,6 +18,16 @@ test("declined return is not requested, never unmet or requiring a leader action
   const html = render({ kind: "ready", view: { ...state.view, legs: [state.view.legs[0]!, { leg: "return", intent: "declined", state: null, words: null }] } });
   assert.match(html, /not requested/); assert.doesNotMatch(html, /not arranged yet|Ask leaders for help/);
 });
+test("a fully cancelled request offers asking again only when the host allows it; an open one never does", () => {
+  const cancelled = { leg: "outbound" as const, intent: "required" as const, state: "cancelled" as const, words: null };
+  const withdrawn: RequestStatusState = { kind: "ready", view: { ...state.view, legs: [cancelled, { ...cancelled, leg: "return" }] } };
+  const again = (value: RequestStatusState) => renderToStaticMarkup(createElement(RequestStatus, { state: value, onRefresh() {}, onLeaderHelp() {}, onRequestAgain() {} }));
+  assert.match(again(withdrawn), /Ask for a ride on this date again/); assert.doesNotMatch(again(withdrawn), /Cancel this ride request/);
+  assert.doesNotMatch(render(withdrawn), /Ask for a ride on this date again/);
+  assert.doesNotMatch(again(state), /Ask for a ride on this date again/);
+  // One leg cancelled and one still wanted is an open request.
+  assert.doesNotMatch(again({ kind: "ready", view: { ...state.view, legs: [cancelled, state.view.legs[1]!] } }), /Ask for a ride on this date again/);
+});
 test("denied/unavailable/loading branches do not render old private projection", () => {
   for (const kind of ["denied", "unavailable", "loading"] as const) {
     const html = render({ kind }); assert.doesNotMatch(html, /Fictional private pickup|Synthetic hall|Synthetic self/);
