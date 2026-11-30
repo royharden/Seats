@@ -153,7 +153,9 @@ test("BL-002.A3 Rafael cannot change Carla's phone, consent or preferences, and 
 test("BL-002.A5 (WP-02 part) forming a household copies nothing about a person; the self-block itself is WP-10's", async () => {
   const solo = await seedMember(h, { givenName: "Ines", birthDate: "1988-08-08", sex: "female", phone: "+15550102050" });
   const partner = await seedMember(h, { givenName: "Joao", birthDate: "1987-07-07", sex: "male", phone: "+15550102051" });
-  await ownerRows(h, `WITH fixture AS (
+  const fixtureUrl = new URL(h.ownerUrl);
+  fixtureUrl.searchParams.set("options", `-c seats.tenant_id=${solo.tenantId}`);
+  await ownerRows({ ...h, ownerUrl: fixtureUrl.href }, `WITH fixture AS (
     INSERT INTO person_block (tenant_id,block_id,source_ref,revoked_at)
     VALUES ($1,gen_random_uuid(),'historical consent fixture',$4) RETURNING tenant_id,block_id
   ) INSERT INTO person_block_endpoint (tenant_id,block_id,side,person_id)
