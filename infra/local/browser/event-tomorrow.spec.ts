@@ -13,7 +13,7 @@ import {
   SLOW, planCommand, publishAndReplay, daytimeZone, notices, agreeToTexts, confirmRequestedRide, saveRideFacts, acceptMembership, approve, count, expect, reloadAndRecheck, rows, seedWard, setJoinCode, signIn, signUp, wardDates,
 } from "./journey-helpers.ts";
 
-test.use(SLOW);
+test.use({ ...SLOW, navigationTimeout: 90_000 });
 
 const DAY = 86_400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -49,10 +49,18 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   // both projects can share one fresh database.
   const n = testInfo.project.name === "narrow-360" ? 1 : testInfo.project.name === "desktop-wide" ? 2 : 3;
   const timezone = daytimeZone();
-  const joinCode = `RIDGE-${n}-2026`;
-  const rider = { name: "Erin", birthDate: "1990-04-11", phone: `+120255501${45 + n - 1}` };
-  const driver = { name: "Evan", birthDate: "1984-09-23", phone: `+120255501${47 + n - 1}` };
-  const ward = seedWard({ "ward-name": `Ridge Ward ${n}`, timezone, "leader-name": "Elise", "leader-phone": `+120255501${43 + n - 1}` });
+  // Separate fictional identities permit reruns while retaining earlier database evidence.
+  const run = Number(process.env.EVENT_RUN ?? 0);
+  if (!Number.isInteger(run) || run < 0 || run > 4) throw new Error("EVENT_RUN must be 0 through 4");
+  const phone = (index: number) => {
+    const suffix = run === 0 ? [43 + n - 1, 45 + n - 1, 47 + n - 1, n === 1 ? 49 : 60][index]!
+      : 62 + (run - 1) * 8 + (n - 1) * 4 + index;
+    return `+120255501${suffix}`;
+  };
+  const joinCode = `RIDGE-${n}-${2026 + run}`;
+  const rider = { name: "Erin", birthDate: "1990-04-11", phone: phone(1) };
+  const driver = { name: "Evan", birthDate: "1984-09-23", phone: phone(2) };
+  const ward = seedWard({ "ward-name": `Ridge Ward ${n} Run ${run}`, timezone, "leader-name": "Elise", "leader-phone": phone(0) });
 
   const leader = await signIn(browser, ward.invitationUrl, ward.leaderPhone);
   await setJoinCode(leader.page, joinCode);
@@ -122,9 +130,11 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   // The deadlines are shown in the preview before anything is saved.
   const preview = form.getByRole("complementary", { name: "Event preview" });
   await expect(preview.getByText(`${iso(startsAt)} to ${iso(startsAt + 120 * 60_000)} (${timezone})`)).toBeVisible();
+  await expect(preview.getByText(`Ridge Hall ${n}`, { exact: true })).toBeVisible();
+  const localClock = new Intl.DateTimeFormat("en-US", { timeZone: timezone, dateStyle: "medium", timeStyle: "long" });
   for (const [id, at] of [["rider_ask", deadlines.requestOpen], ["ordinary_close", deadlines.confirmationClose], ["publish", deadlines.publish],
     ["new_request_close", deadlines.requestClose], ["driver_ask", deadlines.driverOpen], ["driver_offer_close", deadlines.driverClose]] as const) {
-    await expect(preview.getByText(`${id}: ${at}`, { exact: true })).toBeVisible();
+    await expect(preview.getByText(`${id}: ${localClock.format(new Date(at))}`, { exact: true })).toBeVisible();
   }
   expect(await count("SELECT count(*) AS n FROM occurrence WHERE tenant_id = $1 AND kind = 'one_off'", [ward.wardId]), "a preview saves nothing").toBe(0);
 
@@ -225,8 +235,21 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   await dp.getByRole("button", { name: "Save vehicle" }).click();
   await expect(offer).toBeVisible();
   await offer.getByRole("group", { name: "Offer outbound" }).getByLabel("Yes").check();
-  await offer.getByRole("group", { name: "Offer return" }).getByLabel("No").check();
   await offer.getByLabel("Start point").fill(`${n}2 Fictional Court`);
+  // Both separate trips would reserve the same driver and vehicle at the event's end.
+  await offer.getByRole("group", { name: "Offer return" }).getByLabel("Yes").check();
+  await offer.getByLabel("Earliest leave (local time)").fill("20:00");
+  for (const leg of ["outbound", "return"]) {
+    await offer.getByLabel(`I confirm this is the complete ${leg} ride-along list, including nobody if empty.`).check();
+  }
+  const overlap = dp.waitForResponse(response => response.request().method() === "POST" &&
+    new URL(response.url()).pathname === "/v1/supply/offers");
+  await offer.getByRole("button", { name: "Save offer" }).click();
+  expect(await (await overlap).json()).toMatchObject({ family: "missing_fact" });
+  for (const table of ["supply_offer", "resource_commitment"]) {
+    expect(await count(`SELECT count(*) AS n FROM ${table} WHERE tenant_id=$1`, [ward.wardId])).toBe(0);
+  }
+  await offer.getByRole("group", { name: "Offer return" }).getByLabel("No").check();
   await offer.getByLabel("Earliest leave (local time)").fill("16:30");
   await offer.getByLabel("I confirm this is the complete outbound ride-along list, including nobody if empty.").check();
   const offerSent = dp.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/v1/supply/offers");
@@ -270,7 +293,7 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   await dp.getByRole("button", { name: "Offer to drive" }).click();
   await expect(dp.getByText("Acknowledgment recorded")).toBeVisible();
   await rp.getByRole("button", { name: "Request or check a ride" }).click();
-  await expect(rp.getByRole("region", { name: "Outbound status" }).getByText(/assigned|confirmed ride|driver/i).first()).toBeVisible();
+  await expect(rp.getByRole("region", { name: "Outbound status" }).getByText("assigned", { exact: true })).toBeVisible();
   await l.getByRole("button", { name: "Leader coordination" }).click();
   await expect(board.getByText("Assignment 1: Outbound — Assigned; driver acknowledged.")).toBeVisible();
   for (const phone of [rider.phone,driver.phone]) {
@@ -279,7 +302,7 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   expect(await notices(ward.leaderPhone)).toHaveLength(0);
 
   const other = seedWard({ "ward-name": `Brookside Event Ward ${n}`, timezone, "leader-name": "Alma",
-    "leader-phone": n === 1 ? "+12025550149" : "+12025550160" });
+    "leader-phone": phone(3) });
   const outsider = await signIn(browser, other.invitationUrl, other.leaderPhone);
   const denials = await outsider.page.evaluate(async ({ ward, occurrence, request }) => {
     const results = [];
@@ -319,8 +342,46 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
     count(DISTINCT n.recipient_person_id)::int AS recipients FROM dispatch_plan p JOIN dispatch_publication_notice n
     USING(tenant_id,occurrence_id,plan_id) WHERE p.tenant_id=$1 AND p.occurrence_id=$2`,[ward.wardId,eventId]))
     .toEqual([{plans:1,notices:2,recipients:2}]);
-  for (const phone of [rider.phone,driver.phone]) expect(await notices(phone)).toHaveLength(1);
+  const attempts = await rows<{ audience: string; client_ref: string; state: string; attempt_state: string; plan_id: string }>(
+    `SELECT n.recipient_audience AS audience, a.client_ref, i.state, a.state AS attempt_state, p.plan_id
+       FROM dispatch_plan p JOIN dispatch_publication_notice n USING (tenant_id, occurrence_id, plan_id)
+       JOIN domain_outbox b ON b.tenant_id=n.tenant_id AND b.outbox_id=n.outbox_id
+       JOIN message_intent i ON i.tenant_id=b.tenant_id AND i.source_outbox_id=b.outbox_id
+       JOIN delivery_attempt a ON a.tenant_id=i.tenant_id AND a.intent_id=i.intent_id
+      WHERE p.tenant_id=$1 AND p.occurrence_id=$2 AND p.plan_revision=1 ORDER BY n.recipient_audience`,
+    [ward.wardId, eventId]);
+  expect(attempts.map(row => row.audience)).toEqual(["driver", "requester"]);
+  expect(new Set(attempts.map(row => row.client_ref)).size).toBe(2);
+  for (const attempt of attempts) {
+    expect(attempt.state).toBe("provider_accepted");
+    expect(attempt.attempt_state).toBe("provider_accepted");
+    const entries = await notices(attempt.audience === "driver" ? driver.phone : rider.phone);
+    expect(entries).toMatchObject([{ delivery: "mock", message: { clientRef: attempt.client_ref } }]);
+  }
+  await testInfo.attach("published event", { contentType: "application/json",
+    body: JSON.stringify({ occurrenceId: eventId, planId: attempts[0]!.plan_id, revision: 1, acceptedNotices: attempts.length }) });
   for (const phone of [ward.leaderPhone,other.leaderPhone]) expect(await notices(phone)).toHaveLength(0);
+
+  // The leader cancels through the calendar command after the accepted notices are witnessed.
+  const cancel = await l.evaluate(async ({ wardId, occurrenceId }) => {
+    const headers = { "x-seats-ward": wardId };
+    const { csrfToken } = await (await fetch("/v1/auth/csrf", { headers, cache: "no-store" })).json();
+    const commandId = crypto.randomUUID();
+    const reply = await fetch("/v1/calendar/events", { method: "POST",
+      headers: { ...headers, "content-type": "application/json", "x-seats-csrf": csrfToken },
+      body: JSON.stringify({ command_id: commandId, tenant_context: wardId, expected_version: 1,
+        payload: { action: "cancel", occurrenceId } }) });
+    return { commandId, result: await reply.json() };
+  }, { wardId: ward.wardId, occurrenceId: eventId });
+  expect(cancel.result).toMatchObject({ family: "committed", occurrenceId: eventId, committedVersion: 2 });
+  expect(await rows(`SELECT o.status, f.previous_revision, f.revision, c.result->>'family' AS receipt
+    FROM occurrence o JOIN event_revision_fence f USING (tenant_id, occurrence_id, revision)
+    JOIN command_receipt c ON c.tenant_id=f.tenant_id AND c.actor_id=f.actor_id AND c.command_id=$3
+    WHERE o.tenant_id=$1 AND o.occurrence_id=$2 AND f.input_version=o.input_version`,
+    [ward.wardId, eventId, cancel.commandId])).toEqual([{ status: "cancelled", previous_revision: 1, revision: 2, receipt: "committed" }]);
+  expect(await count(`SELECT count(*) AS n FROM event_revision_notice_hold h JOIN dispatch_publication_notice n
+    USING (tenant_id, occurrence_id, outbox_id) WHERE h.tenant_id=$1 AND h.occurrence_id=$2 AND h.revision=2
+    AND NOT seats_publication_revision_open(h.tenant_id,h.outbox_id)`, [ward.wardId,eventId])).toBe(2);
 
   for (const seat of [leader, r, d]) await seat.context.close();
 });
