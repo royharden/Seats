@@ -23,3 +23,6 @@ playwright-report/
 test-results/
 # Local test and browser run output.
 infra/local/receipts/
+# Named local fixtures can contain disposable credentials.
+infra/local/environments/*.env
+!infra/local/environments/lead.template.env
