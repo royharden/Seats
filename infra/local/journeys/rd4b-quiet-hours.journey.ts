@@ -5,8 +5,8 @@
 // SEATS_ENV=local), the real worker entry and the real sink as HOST PROCESSES started here, and
 // a SEEDED committed publication (rd4-stack.ts).
 // One thing is arranged by the check: the ward's timezone is a fixed UTC offset chosen so that
-// the ward's local time is 07:28 or 07:29 right now, inside quiet hours (21:00-07:30 ward time,
-// packages/sms/src/quiet.ts) with the end of quiet 30 to 90 seconds away. No clock is faked, no
+// the ward's local time is 07:27 right now, inside quiet hours (21:00-07:30 ward time,
+// packages/sms/src/quiet.ts) with the end of quiet two to three minutes away. No clock is faked, no
 // stored time is rewritten and the rule is not shortened; the check waits for the real release.
 //
 // Run from Seats-Bts with the pinned node, on a FRESH migrated database with nothing listening
@@ -20,9 +20,9 @@ import pg from "pg";
 import { isQuiet, nextQuietOpening } from "../../../packages/sms/src/quiet.ts";
 import { seedPublication, sinkMessages, skip, stackEnv, stackProcesses, to, until, type SinkEntry } from "./rd4-stack.ts";
 
-/** A UTC-offset zone whose local time is now 07:28 or 07:29, so quiet hours end in 30-90 s. */
+/** Leave two to three minutes for both worker startups before the real quiet-hours boundary. */
 function zoneAboutToOpen(now: Date): string {
-  let offset = 7 * 60 + (now.getUTCSeconds() < 30 ? 29 : 28) - (now.getUTCHours() * 60 + now.getUTCMinutes());
+  let offset = 7 * 60 + 27 - (now.getUTCHours() * 60 + now.getUTCMinutes());
   if (offset > 720) offset -= 1440;
   if (offset <= -720) offset += 1440;
   const size = Math.abs(offset);
@@ -80,7 +80,7 @@ test("RD-4b: notices due in quiet hours are held, released at the stored time ac
     await db.query(`REVOKE EXECUTE ON ${resolver} FROM seats_worker`);
     try {
       await startWorker();
-      await until("three seconds before the stored time", () => Date.now() >= releaseAt - 3000, 120_000);
+      await until("three seconds before the stored time", () => Date.now() >= releaseAt - 3000, 180_000);
       assert.deepEqual(await sinkMessages(sinkPort), [], "a notice was released before its stored time");
       await until("due resolver failure for this rider",
         () => procs.logged("publication-notice-release-error", seed.rider.outboxId), 60_000, workerLog);
