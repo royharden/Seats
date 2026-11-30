@@ -44,6 +44,13 @@ Every ward is a tenant. Tenant tables use forced row-level security keyed on the
 
 ## Run it locally
 
+On Windows, clone without converting line endings. Five migration checks compare exact file hashes and will fail if Git converts their line endings.
+
+```sh
+git clone -c core.autocrlf=false https://github.com/royharden/Seats.git
+cd Seats
+```
+
 You need Node.js 24.18.0 and pnpm 11.9.0 (pinned in `package.json`), and Docker with Compose. Commands run from the repository root. On Windows, confirm that Node and the pnpm executable are both on PATH. If Corepack is installed but pnpm is missing, run `corepack enable pnpm` or use `corepack enable --install-directory <writable-directory-on-PATH> pnpm`.
 
 ```sh
