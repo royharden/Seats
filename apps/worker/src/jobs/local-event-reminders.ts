@@ -29,3 +29,26 @@ export async function dispatchLocalEventReminders(pool: pg.Pool, provider: Local
     if (!saved.rows[0]?.ok) throw new Error("Local event reminder claim no longer current");
   }
 }
+
+/** A slow provider or database tick may outlive its interval. Keep one tick in flight per worker. */
+export function startLocalEventReminderRelease(
+  pool: pg.Pool,
+  provider: LocalHttpProvider,
+  options: {log?: (event: Record<string, unknown>) => void; intervalMs?: number},
+): {stop(): void} {
+  let running = false;
+  async function tick() {
+    if (running) return;
+    running = true;
+    try {
+      await dispatchLocalEventReminders(pool, provider);
+    } catch {
+      options.log?.({ event: "local-event-reminder-tick-error" });
+    } finally {
+      running = false;
+    }
+  }
+  const timer = setInterval(() => void tick(), options.intervalMs ?? 2000);
+  timer.unref();
+  return {stop: () => clearInterval(timer)};
+}
