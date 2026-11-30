@@ -9,6 +9,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
 import pg from "pg";
+import { startLocalEventReminderRelease } from "../jobs/local-event-reminders.ts";
 import { withTransaction } from "@seats/db";
 import { loadWorkerConfig } from "@seats/shared";
 import { renderPublicationMessage } from "../../../../packages/domain/messaging/src/publication-render.ts";
@@ -269,5 +270,9 @@ export async function localPublicationBindingFromEnv(env: NodeJS.ProcessEnv): Pr
     pool, witnessKey: Buffer.from(key, "hex"), witnessKeyId: "local-fixture-v1", publicBaseUrl: config.publicBaseUrl, sinkUrl: sink.url, log,
   });
   startLocalNoticeRelease(pool, binding, { environment: config.environment, sinkUrl: sink.url, log });
+  const reminderProvider = createLocalHttpProvider({
+    ...binding.transport, environment: config.environment, sinkUrl: sink.url,
+  });
+  startLocalEventReminderRelease(pool, reminderProvider, { log });
   return binding;
 }
