@@ -5,8 +5,8 @@
 // SEATS_ENV=local), the real worker entry and the real sink as HOST PROCESSES started here, and
 // a SEEDED committed publication (rd4-stack.ts).
 // One thing is arranged by the check: the ward's timezone is a fixed UTC offset chosen so that
-// the ward's local time is 07:28 or 07:29 right now, inside quiet hours (21:00-07:30 ward time,
-// packages/sms/src/quiet.ts) with the end of quiet 30 to 90 seconds away. No clock is faked, no
+// the ward's local time is 07:27 right now, inside quiet hours (21:00-07:30 ward time,
+// packages/sms/src/quiet.ts) with the end of quiet two to three minutes away. No clock is faked, no
 // stored time is rewritten and the rule is not shortened; the check waits for the real release.
 //
 // Run from Seats-Bts with the pinned node, on a FRESH migrated database with nothing listening
@@ -20,9 +20,9 @@ import pg from "pg";
 import { isQuiet, nextQuietOpening } from "../../../packages/sms/src/quiet.ts";
 import { seedPublication, sinkMessages, skip, stackEnv, stackProcesses, to, until, type SinkEntry } from "./rd4-stack.ts";
 
-/** A UTC-offset zone whose local time is now 07:28 or 07:29, so quiet hours end in 30-90 s. */
+/** Leave two to three minutes for both worker startups before the real quiet-hours boundary. */
 function zoneAboutToOpen(now: Date): string {
-  let offset = 7 * 60 + (now.getUTCSeconds() < 30 ? 29 : 28) - (now.getUTCHours() * 60 + now.getUTCMinutes());
+  let offset = 7 * 60 + 27 - (now.getUTCHours() * 60 + now.getUTCMinutes());
   if (offset > 720) offset -= 1440;
   if (offset <= -720) offset += 1440;
   const size = Math.abs(offset);
@@ -74,10 +74,23 @@ test("RD-4b: notices due in quiet hours are held, released at the stored time ac
     // 3. A new worker starts, still inside the hold. It knows the stored time only from the database.
     const releaseAt = opening;
     assert.ok(Date.now() < releaseAt - 8000, "the hold ended before the restart could be shown; run again");
-    await startWorker();
-    await until("three seconds before the stored time", () => Date.now() >= releaseAt - 3000, 120_000);
-    assert.deepEqual(await sinkMessages(sinkPort), [], "a notice was released before its stored time");
-    assert.equal((await intents()).filter(row => row.state === "held_quiet").length, 4, "still held just before the stored time");
+    // Simulate a temporary resolver outage in this fresh fixture. The original
+    // permission is restored even when the assertions fail.
+    const resolver = "FUNCTION public.seats_resolve_publication_worker_source(uuid)";
+    await db.query(`REVOKE EXECUTE ON ${resolver} FROM seats_worker`);
+    try {
+      await startWorker();
+      await until("three seconds before the stored time", () => Date.now() >= releaseAt - 3000, 180_000);
+      assert.deepEqual(await sinkMessages(sinkPort), [], "a notice was released before its stored time");
+      await until("due resolver failure for this rider",
+        () => procs.logged("publication-notice-release-error", seed.rider.outboxId), 60_000, workerLog);
+      const held = (await intents()).find(row => row.source === seed.rider.outboxId);
+      assert.equal(held?.state, "held_quiet", "transient resolution failure must leave the row retryable");
+      assert.equal(held?.attempts, 0);
+      assert.deepEqual(await sinkMessages(sinkPort), []);
+    } finally {
+      await db.query(`GRANT EXECUTE ON ${resolver} TO seats_worker`);
+    }
 
     // 4. Released: the driver and the consenting rider get one notice each, at or after the stored time.
     let messages: SinkEntry[] = [];

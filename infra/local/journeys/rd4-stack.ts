@@ -24,7 +24,11 @@ export function zoneWhereQuiet(quiet: boolean): string {
   return zone;
 }
 // pg-boss is a dependency of @seats/db, not of the workspace root; resolve it from there.
-export interface Boss { start(): Promise<unknown>; send(name: string, data: object): Promise<unknown>; stop(options: object): Promise<unknown> }
+export interface Boss {
+  start(): Promise<unknown>;
+  send(name: string, data: object, options?: { retryLimit: number }): Promise<string | null>;
+  stop(options: object): Promise<unknown>;
+}
 export async function loadPgBoss(): Promise<new (options: object) => Boss> {
   const resolved = createRequire(new URL("../../../packages/db/package.json", import.meta.url)).resolve("pg-boss");
   return (await import(pathToFileURL(resolved).href) as { PgBoss: new (options: object) => Boss }).PgBoss;
@@ -67,7 +71,8 @@ export async function until(what: string, check: () => boolean | Promise<boolean
   assert.fail(`${what} within ${ms} ms\n${lines.slice(-25).join("\n")}`);
 }
 export async function stop(child: ChildProcess | undefined): Promise<void> {
-  if (!child || child.exitCode !== null) return;
+  // A child ended by a signal has exitCode null and signalCode set; its exit event has already fired.
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const gone = new Promise(resolve => child.once("exit", resolve));
   child.kill();
   await gone;
@@ -89,6 +94,10 @@ export function stackProcesses(env: Record<string, string>) {
     "-f", path.join(here, "..", "compose.yaml"), ...args], { env: { ...process.env, SEATS_OWNER_ROOT: path.join(here, "..") }, windowsHide: true });
   let sink: ChildProcess | undefined, worker: ChildProcess | undefined;
   return { compose, sinkPort, publicBaseUrl, workerUrl, workerLog,
+    async logged(event: string, outboxId: string): Promise<boolean> {
+      const lines = compose ? (await docker("logs", "--tail", "200", "worker")).stdout.split(/\r?\n/) : workerLog;
+      return lines.some(line => line.includes(`"event":"${event}"`) && line.includes(outboxId));
+    },
     async startSink(): Promise<void> {
       if (compose) {
         await until("compose sink answering", async () => { try { await sinkMessages(sinkPort); return true; } catch { return false; } }, 20_000);
@@ -112,7 +121,8 @@ export function stackProcesses(env: Record<string, string>) {
       const from = workerLog.length;
       worker = host("apps/worker/src/main.ts", { SEATS_ENV: "local", WORKER_DATABASE_URL: workerUrl, PUBLIC_BASE_URL: publicBaseUrl,
         SINK_URL: `http://127.0.0.1:${sinkPort}`, LOCAL_PUBLICATION_WITNESS_KEY: WITNESS_KEY }, workerLog);
-      await until("worker started with messaging.dispatch subscribed", () => workerLog.slice(from).some(started), 30_000, workerLog);
+      // tsx compiles the worker on each start; on a loaded machine that alone has taken over 30 s.
+      await until("worker started with messaging.dispatch subscribed", () => workerLog.slice(from).some(started), 90_000, workerLog);
     },
     /** No graceful stop in either mode. */
     async killWorker(): Promise<void> {
