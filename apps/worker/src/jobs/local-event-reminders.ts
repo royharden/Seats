@@ -1,0 +1,31 @@
+import type pg from "pg";
+import { render, type Locale } from "../../../../packages/i18n/src/index.ts";
+import type { LocalHttpProvider } from "../../../../packages/sms/src/local-http-provider.ts";
+
+/** Each claim commits before provider I/O. An uncertain result remains terminal so a
+ * restarted worker cannot send a second reminder for the same event revision and rider. */
+export async function dispatchLocalEventReminders(pool: pg.Pool, provider: LocalHttpProvider): Promise<void> {
+  await pool.query("SELECT public.seats_tick_local_event_reminders()");
+  const claimed = await pool.query<{notice: string; destination: string; locale: Locale}>(
+    "SELECT notice,destination,locale FROM public.seats_claim_local_event_reminders()");
+  for (const row of claimed.rows) {
+    const message = render("event_reminder", row.locale, {});
+    let state = "failed";
+    if (message) {
+      const submission = { clientRef: row.notice, to: row.destination, body: message.text };
+      const witness = provider.prepareSubmission?.(submission);
+      if (!witness) throw new Error("Local event reminder witness unavailable");
+      const stored = await pool.query<{ok: boolean}>(
+        "SELECT public.seats_witness_local_event_reminder($1,$2,$3) AS ok", [row.notice, witness.keyId, witness.mac]);
+      if (!stored.rows[0]?.ok) throw new Error("Local event reminder witness was not stored");
+      try {
+        const result = await provider.submit({ ...submission, witness });
+        state = result.kind === "accepted" ? "sent" : result.kind === "lost_response" ? "uncertain" : "failed";
+      } catch {
+        state = "uncertain";
+      }
+    }
+    const saved = await pool.query<{ok: boolean}>("SELECT public.seats_finish_local_event_reminder($1,$2) AS ok", [row.notice,state]);
+    if (!saved.rows[0]?.ok) throw new Error("Local event reminder claim no longer current");
+  }
+}
