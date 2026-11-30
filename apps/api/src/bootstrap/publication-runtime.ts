@@ -39,7 +39,7 @@ interface Mounted {
   readonly supplyForRequest: SupplyRouteDeps["supplyForRequest"];
   readonly sunday?: SundayPublicationSource;
   /** Local compose profile only: facts are selected per request, never pre-bound. */
-  readonly sundayForRequest?: (context: Readonly<{ key: Readonly<{ tenantId: string; occurrenceId: string }>; actorId: string }>,
+  readonly sundayForRequest?: (context: Readonly<{ key: Readonly<{ tenantId: string; occurrenceId: string }>; actorId: string; authenticatedUserId?: string; action: "prepare" | "publish" }>,
     read: ComposeSundayFactsReader) => Promise<SundayPublicationSource | null>;
 }
 type ComposeSundayFactsReader = (tx: Tx, key: Readonly<{ tenantId: string; occurrenceId: string }>,
@@ -265,14 +265,16 @@ export async function createLocalComposePublicationRuntime(input: {
     const { scope, seal } = wardSource(tenantId);
     // Local compose only: store the rows the read below selects, in one owner transaction of its
     // own. A refusal rolls back and leaves the read empty, so the publication stays unavailable.
-    await (async () => {
+    if (context.action === "prepare") await (async () => {
+      const authenticatedUserId = context.authenticatedUserId;
+      if (!authenticatedUserId || !uuid(authenticatedUserId)) return;
       const { provisionLocalComposePublicationFacts } = await import("../dispatch/local-compose-publication-facts.ts");
       const owner = await ownerConnect();
       const ownerQuery = owner.query.bind(owner);
       try {
         await ownerQuery("BEGIN ISOLATION LEVEL READ COMMITTED");
         await provisionLocalComposePublicationFacts({ query: async (sql, params) => (await ownerQuery(sql, params === undefined ? [] : [...params])).rows },
-          { tenantId, occurrenceId, actorId }, LOCAL_COMPOSE_SOURCE);
+          { tenantId, occurrenceId, actorId, authenticatedUserId }, LOCAL_COMPOSE_SOURCE);
         await ownerQuery("COMMIT");
       } catch {
         await ownerQuery("ROLLBACK").catch(() => undefined);

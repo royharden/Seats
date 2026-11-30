@@ -42,8 +42,7 @@ const SELECT_SQL = `/* dispatch:local-compose-publication-selection */
     to_char(date_trunc('milliseconds',clock_timestamp()) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS database_now
   FROM public.occurrence o
   JOIN public.membership lm ON lm.tenant_id=o.tenant_id AND lm.person_id=$3::uuid AND lm.capabilities @> ARRAY['member','super-leader']::text[]
-  JOIN LATERAL (SELECT l.auth_user_id FROM public.person_auth_link l WHERE l.person_id=lm.person_id AND l.revoked_at IS NULL
-    ORDER BY l.linked_at LIMIT 1) u ON true
+  JOIN public.person_auth_link u ON u.person_id=lm.person_id AND u.auth_user_id=$4::uuid AND u.revoked_at IS NULL
   JOIN public.ride_request q ON q.tenant_id=o.tenant_id AND q.occurrence_id=o.occurrence_id
   JOIN public.pickup_snapshot ps ON ps.tenant_id=q.tenant_id AND ps.snapshot_id=q.pickup_snapshot_id AND ps.person_id=q.requested_by
   JOIN public.people_profile rp ON rp.tenant_id=q.tenant_id AND rp.person_id=q.requested_by
@@ -124,10 +123,10 @@ async function nextRevision(tx: OwnerTx, table: string, where: string, args: rea
 }
 
 export async function provisionLocalComposePublicationFacts(tx: OwnerTx,
-  key: Readonly<{ tenantId: string; occurrenceId: string; actorId: string }>, selected: Readonly<LocalComposeSource>): Promise<LocalComposePublicationFacts> {
+  key: Readonly<{ tenantId: string; occurrenceId: string; actorId: string; authenticatedUserId: string }>, selected: Readonly<LocalComposeSource>): Promise<LocalComposePublicationFacts> {
   const tenantId = key.tenantId, occurrenceId = key.occurrenceId, actorId = key.actorId;
   const source = Object.freeze({ fixtureRef: selected.fixtureRef, authorityRef: selected.authorityRef, sourceRevision: selected.sourceRevision });
-  if (![tenantId, occurrenceId, actorId].every(uuid) || !source.fixtureRef?.trim() || !source.authorityRef?.trim()
+  if (![tenantId, occurrenceId, actorId, key.authenticatedUserId].every(uuid) || !source.fixtureRef?.trim() || !source.authorityRef?.trim()
     || !Number.isSafeInteger(source.sourceRevision) || source.sourceRevision < 1) return refuse("selection");
 
   // The same refusal the offer-time function (0055) makes, and the same lock order every graph writer uses.
@@ -142,7 +141,7 @@ export async function provisionLocalComposePublicationFacts(tx: OwnerTx,
   await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('seats:occ-input:'||$1||':'||$2,0))", [tenantId, occurrenceId]);
   await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('seats:fixture-graph:'||$1,0))", [tenantId]);
 
-  const rows = await tx.query<Record<string, unknown>>(SELECT_SQL, [tenantId, occurrenceId, actorId]);
+  const rows = await tx.query<Record<string, unknown>>(SELECT_SQL, [tenantId, occurrenceId, actorId, key.authenticatedUserId]);
   const s = rows[0];
   // Zero rows: no request, no confirmed offer, no leader, already published. Several: more than this path covers.
   if (rows.length !== 1 || !s) return "not-applicable";
