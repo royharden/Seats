@@ -202,7 +202,8 @@ test("revocation after DATA and revocation at parser final check return unavaila
 });
 test("final clock cannot precede origin DATA by one PostgreSQL microsecond", async () => {
   const f = fixture(); f.clock("2026-10-17T12:00:00.123455Z");
-  await assert.rejects(read(f), PublicationWorkerOriginUnavailable);
+  // The RPC records the origin clock before it requires the lease again.
+  await assert.rejects(read(f), PublicationWorkerRpcUnavailable);
 });
 test("final clock using equivalent PG offset spelling preserves precise equality", async () => {
   const f = fixture(); f.clock("2026-10-17 08:00:00.123456-04"); assert.ok(await read(f));

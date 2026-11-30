@@ -10,6 +10,7 @@ import { fixedClock } from "@seats/shared";
 import { createSessionServices } from "../../../apps/api/src/bootstrap/session-services.ts";
 import { buildApp } from "../../../apps/api/src/bootstrap/routes.ts";
 import { buildServer } from "../../../apps/api/src/bootstrap/server.ts";
+import { createTestEntry } from "../../../apps/api/src/bootstrap/test-entry.ts";
 import { migrate } from "../src/index.ts";
 import { type ScratchDatabase, ALL_MIGRATION_VERSIONS, createScratchDatabase, migrationsDir, passwords } from "./support.ts";
 
@@ -102,17 +103,12 @@ test("an unexpected error on a mounted route is the app's neutral 500", async ()
   // what_bug_this_catches: database or stack text leaking from a plugin route once the pool fails.
   // Sessions live on the real pool; the routes' own database work goes to a pool that cannot connect.
   const deadPool = new pg.Pool({ connectionString: "postgres://seats_app:x@127.0.0.1:1/none", connectionTimeoutMillis: 300 });
-  const codes = new Map<string, string>();
-  const { auth, sessionResolver } = createSessionServices({ pool: appPool, secret: "api-wiring-test-secret-0123456789abcdef", publicOrigin: ORIGIN, otp: { sendOtp: async (to, code) => void codes.set(to, code) }, secureCookies: false });
-  const app = await buildApp({ pool: deadPool, clock: fixedClock("2026-10-11T15:00:00.000Z"), auth, sessionResolver, publicOrigin: ORIGIN, requiredMigrations: MIGRATIONS });
+  const entry = createTestEntry({ pool: appPool, secret: "api-wiring-test-secret-0123456789abcdef", publicOrigin: ORIGIN });
+  const { auth, sessionResolver } = entry;
+  const app = await buildApp({ pool: deadPool, clock: fixedClock("2026-10-11T15:00:00.000Z"), auth, sessionResolver, entry: entry.entry, publicOrigin: ORIGIN, requiredMigrations: MIGRATIONS });
   try {
-    const headers = { host: new URL(ORIGIN).host, origin: ORIGIN, "content-type": "application/json" };
-    const phone = "+15555550301";
-    assert.equal((await app.inject({ method: "POST", url: "/v1/auth/phone-number/send-otp", headers, payload: { phoneNumber: phone } })).statusCode, 200);
-    const verified = await app.inject({ method: "POST", url: "/v1/auth/phone-number/verify", headers, payload: { phoneNumber: phone, code: codes.get(phone) } });
-    const setCookie = verified.headers["set-cookie"];
-    const cookie = (Array.isArray(setCookie) ? setCookie : [setCookie ?? ""]).map((value) => value.split(";")[0]).join("; ");
-    assert.match(cookie, /seats\.session_token=/);
+    // Sign in through account entry (sessions and entry use the real pool).
+    const cookie = await entry.signIn(app, "+15555550301");
     const response = await app.inject({ method: "GET", url: "/v1/claims", headers: { origin: ORIGIN, cookie } });
     assert.deepEqual([response.statusCode, response.json()], [500, { error: "internal" }], response.body);
     assert.doesNotMatch(response.body, /ECONNREFUSED|127\.0\.0\.1:1|stack|at /);

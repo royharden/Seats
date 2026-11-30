@@ -10,6 +10,7 @@ import { createSqlPublicationRepository, type PublicationSqlDependencies, type P
 import { prepareSundayPlan } from "../src/sunday-publication.ts";
 import { baseInput, matrixFrom } from "../../../../evals/matching/fixture.ts";
 import type {HeldPublicationSupplyAccess} from "../src/producer-bindings.ts";
+import { memberSessionRows } from "../../auth/test/member-session-fake.ts";
 const id=(n:number)=>`10000000-0000-4000-8000-${String(n).padStart(12,"0")}`;
 async function fixture(){
   const key={tenantId:id(3),occurrenceId:id(4)};
@@ -21,6 +22,7 @@ async function fixture(){
     if(sql.includes("current_user AS actor"))return [{actor:"seats_app",login:"seats_app",isolation:state.isolation}];
     if(sql.includes("seats_lock_entry_challenges")||sql.includes("seats_lock_current_authority"))return [{locked:true}];
     if(sql.includes("session:current"))return state.verified&&params[2]===state.token?[{id:id(2),user_id:id(1),expires_at:"2099-01-01T00:00:00Z"}]:[];
+    { const member=memberSessionRows(sql,params,{principalId:id(5),now:"2026-10-15T22:00:00Z",sessionExpiresAt:"2099-01-01T00:00:00Z"}); if(member)return member; }
     if(sql.includes("FROM identity_session"))return [{id:id(2),user_id:id(1),expires_at:"2099-01-01T00:00:00Z"}];
     if(sql==="SELECT clock_timestamp()::text AS at")return [{at:"2026-10-15T22:00:00Z"}];
     if(sql.includes("seats_authorize"))return [{person_id:id(5),tenant_id:key.tenantId,capabilities:["member","super-leader"]}];

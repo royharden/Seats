@@ -81,7 +81,8 @@ test("PLACEHOLDER(ruling-008 csrf): a state change without Origin, or from anoth
   for (const headers of [{ origin: undefined }, { origin: "https://evil.example" }, { origin: "http://127.0.0.1:9999" }, { origin: "null" }]) {
     const refused = await put(headers);
     assert.equal(refused.status, 403, JSON.stringify(headers));
-    neutral(refused.body);
+    // The server's own check runs before the route for a signed-in write: one neutral body.
+    assert.deepEqual(refused.body, { family: "forbidden" }, JSON.stringify(headers));
   }
   assert.deepEqual(await ownerRows(h, "SELECT message_language FROM people_profile WHERE person_id = $1::uuid", [ana.ctx.actorId]), [{ message_language: null }]);
   assert.equal((await t.call("GET", "/v1/me", ana.session, undefined, { origin: undefined })).status, 200, "a read needs no Origin");
@@ -173,20 +174,22 @@ test("BL-004.A1 api: the member proves a new number on her own session with the 
   const helena = await member("Hela", "+15550114021");
   const change = await t.call("POST", "/v1/me/number", helena.session, {});
   assert.equal(change.status, 422, "nothing to change before the foundation verified a new number");
-  const sent = await t.app.inject({
+  // The raw library endpoint that used to prove a new number is refused, and no account-entry
+  // route proves one for a signed-in member yet. Fixture setup (owner connection) stands for
+  // "her identity now holds a newly verified number"; the confirmation route below is the real one.
+  const raw = await t.app.inject({
     method: "POST",
     url: "/v1/auth/phone-number/send-otp",
     headers: { host: "127.0.0.1:3211", origin: "http://127.0.0.1:3211", cookie: helena.session.cookie },
     payload: { phoneNumber: "+15550114022" },
   });
-  assert.equal(sent.statusCode, 200);
-  const updated = await t.app.inject({
-    method: "POST",
-    url: "/v1/auth/phone-number/verify",
-    headers: { host: "127.0.0.1:3211", origin: "http://127.0.0.1:3211", cookie: helena.session.cookie },
-    payload: { phoneNumber: "+15550114022", code: t.codes.get("+15550114022") ?? "", updatePhoneNumber: true },
-  });
-  assert.equal(updated.statusCode, 200, updated.body);
+  assert.equal(raw.statusCode, 403);
+  await ownerRows(
+    h,
+    `UPDATE identity_user SET phone_number = '+15550114022', phone_number_verified = true
+      WHERE id = (SELECT auth_user_id FROM person_auth_link WHERE person_id = $1::uuid)`,
+    [helena.ctx.actorId],
+  );
   const done = await t.call("POST", "/v1/me/number", helena.session, {});
   assert.deepEqual(done.body, { value: { phone: "+15550114022" } });
   assert.deepEqual(

@@ -1,11 +1,10 @@
-// One scratch migrate on the D106 claimed lane. Does not use port 5501.
+// One migrate of every numbered migration on a scratch database beside the stack's own (SEATS_STACK).
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import pg from "pg";
 import { migrate } from "../src/index.ts";
-import { migrationsDir } from "./support.ts";
+import { type ScratchDatabase, createScratchDatabase, migrationsDir, passwords } from "./support.ts";
 
-const SCRATCH = "seats_d106_chain_scratch";
 const REQUIRED = [
   "0019_messaging_storage19",
   "0021_publication_producer_configuration",
@@ -13,43 +12,24 @@ const REQUIRED = [
   "0027_driver_address_read_audit",
   "0028_entry_verify_provider_binding",
 ];
-const FORBIDDEN = new Set([5501, 20178, 20179, 55490]);
 
-function ownerUrl(): URL {
-  const raw = process.env.D106_OWNER_URL;
-  assert.equal(typeof raw, "string", "D106_OWNER_URL is required");
-  const url = new URL(raw ?? "");
-  const port = Number(url.port);
-  assert.equal(FORBIDDEN.has(port), false, `refusing port ${port}`);
-  assert.equal(url.hostname, "127.0.0.1");
-  return url;
-}
-
-let admin: pg.Client | undefined;
+let scratch: ScratchDatabase | undefined;
 
 after(async () => {
-  if (!admin) return;
-  await admin.query(`DROP DATABASE IF EXISTS ${SCRATCH} WITH (FORCE)`);
-  await admin.end();
+  await scratch?.drop();
 });
 
-test("empty migrate on the claimed lane records 0019 through 0028 and forces messaging RLS", async () => {
-  const url = ownerUrl();
-  admin = new pg.Client({ connectionString: url.toString() });
-  await admin.connect();
-  await admin.query(`DROP DATABASE IF EXISTS ${SCRATCH} WITH (FORCE)`);
-  await admin.query(`CREATE DATABASE ${SCRATCH}`);
-  const scratch = new URL(url.toString());
-  scratch.pathname = `/${SCRATCH}`;
+test("an empty database migrates through 0019 to 0028 and forces messaging RLS", async () => {
+  scratch = await createScratchDatabase("chain_0028");
   try {
-    await migrate(scratch.toString(), migrationsDir, { app: "d106-scratch-app", worker: "d106-scratch-worker" });
+    await migrate(scratch.ownerUrl, migrationsDir, await passwords());
   } catch (error) {
     const pgError = error as { code?: string; message?: string };
     const first = (pgError.message ?? String(error)).split(/\r?\n/)[0] ?? "";
     process.stderr.write(`SQLSTATE=${pgError.code ?? ""}\n${first}\n`);
     throw error;
   }
-  const scratchClient = new pg.Client({ connectionString: scratch.toString() });
+  const scratchClient = new pg.Client({ connectionString: scratch.ownerUrl });
   await scratchClient.connect();
   try {
     const recorded = await scratchClient.query<{ version: string }>("SELECT version FROM schema_migrations ORDER BY version");
