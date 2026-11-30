@@ -19,7 +19,7 @@ CREATE TABLE public.local_event_reminder_recipient (
   state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','claimed','sent','suppressed','uncertain','failed')),
   PRIMARY KEY (tenant_id, occurrence_id, revision, person_id),
   FOREIGN KEY (tenant_id, occurrence_id, revision) REFERENCES public.local_event_reminder,
-  FOREIGN KEY (tenant_id, person_id) REFERENCES public.membership
+  FOREIGN KEY (tenant_id, person_id) REFERENCES public.people_profile
 );
 ALTER TABLE public.local_event_reminder ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.local_event_reminder FORCE ROW LEVEL SECURITY;
@@ -62,7 +62,9 @@ BEGIN
     JOIN public.occurrence o USING (tenant_id,occurrence_id)
     WHERE e.tenant_id=NEW.tenant_id AND e.occurrence_id=event_id AND h.revision=edition AND o.revision=edition
       AND h.recorded_at=NEW.created_at AND h.recorded_by::text=NEW.payload->>'actorId'
-      AND o.status='scheduled' AND h.status='scheduled' AND h.preview_digest=e.preview_digest
+      AND o.status='scheduled' AND h.status='scheduled' AND h.preview_digest=e.preview_digest AND h.draft=e.draft
+      AND e.confirmation_closes_at=(NEW.payload#>>'{schedule,confirmationClosesAt}')::timestamptz
+      AND e.starts_at=(NEW.payload#>>'{schedule,startsAt}')::timestamptz
       AND e.confirmation_closes_at>greatest(created,h.recorded_at) AND e.starts_at>e.confirmation_closes_at
     ON CONFLICT DO NOTHING;
   END IF;
@@ -133,7 +135,10 @@ BEGIN
       JOIN public.text_consent s ON s.tenant_id=c.tenant_id AND s.person_id=c.person_id AND s.phone=c.value
       WHERE o.tenant_id=item.tenant_id AND o.occurrence_id=item.occurrence_id AND o.revision=item.revision
         AND o.status='scheduled' AND o.kind='one_off' AND observed<item.expires_at
-        AND 'member'=ANY(m.capabilities) AND s.state='given' AND p.message_language IN ('en','es','pt-BR')
+        AND p.account_state='claimed' AND 'member'=ANY(m.capabilities) AND s.state='given'
+        AND NOT EXISTS (SELECT FROM public.contact_point other
+          WHERE other.tenant_id=c.tenant_id AND other.person_id=c.person_id AND other.contact_id<>c.contact_id
+            AND other.kind='phone' AND other.sign_in AND other.state='verified') AND p.message_language IN ('en','es','pt-BR')
         AND EXISTS (SELECT FROM public.ride_request r JOIN public.request_leg l USING(tenant_id,request_id)
           WHERE r.tenant_id=item.tenant_id AND r.occurrence_id=item.occurrence_id AND r.occurrence_revision=item.revision
             AND r.requested_by=item.person_id AND l.intent='required'
