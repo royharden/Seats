@@ -6,11 +6,13 @@ import type {ReadinessDeps} from "./readiness.ts";
 import {registerAccountReadinessRoutes,currentAuthorizedOccurrences} from "./readiness.ts";
 import {withTransaction,type Tx} from "@seats/db";
 import {prepareAccountEntry,accountEntryResponse} from "@seats/auth";
+import {MEMBER_SESSION_FACTOR_SQL,MEMBER_SESSION_START_SQL} from "../../../../../packages/domain/auth/src/member-session-factor.ts";
+const NOW="2026-10-17T12:00:00Z";
 const USER="10000000-0000-4000-8000-000000000010",SESSION="10000000-0000-4000-8000-000000000011";
 const PERSON="10000000-0000-4000-8000-000000000012",WARD="10000000-0000-4000-8000-000000000001";
 const CHILD="10000000-0000-4000-8000-000000000013";
 async function harness(){
- const app=Fastify();const state={known:false,live:true,leader:false,signedIn:true,waiting:true,childAge18:false,queries:[] as string[],enqueued:[] as unknown[],decisions:0,committed:false,sessionReads:0,currentReads:0,currentUser:USER,approved:false,serviceBegins:[] as unknown[],gateCalls:0,gate:"allow" as "allow"|"deny",currentTxs:[] as Tx[],identityReads:[] as unknown[][]};
+ const app=Fastify();const state={own:null as "waiting"|"approved"|"declined"|null,ownJoinReads:[] as unknown[][],known:false,live:true,leader:false,signedIn:true,waiting:true,childAge18:false,queries:[] as string[],enqueued:[] as unknown[],decisions:0,committed:false,sessionReads:0,currentReads:0,currentUser:USER,approved:false,serviceBegins:[] as unknown[],gateCalls:0,gate:"allow" as "allow"|"deny",currentTxs:[] as Tx[],identityReads:[] as unknown[][]};
  const deps:ReadinessDeps={clock:{now:()=>new Date("2026-10-17T12:00:00Z")},
   auth:{session:async()=>{state.sessionReads++;return state.signedIn?{userId:USER,sessionId:SESSION}:null;},
     currentSession:async tx=>{state.currentReads++;state.currentTxs.push(tx);assert.equal(state.queries.at(-1),"BEGIN","scripted currentSession must be first after BEGIN");return state.signedIn&&state.live?{userId:state.currentUser,sessionId:SESSION}:null;},csrfAllows:r=>r.method==="GET"||r.headers.origin==="http://seats.test",
@@ -26,6 +28,13 @@ async function harness(){
    else if(sql.includes("seats_people_join_status"))rows=state.approved?[{tenant_id:WARD,request_id:CHILD,state:"approved"}]:[];
    else if(sql.includes("set_config('seats.tenant_id'"))rows=[];
    else if(sql.includes("FROM join_request")&&sql.includes("FOR UPDATE"))rows=[{given_name:"Synthetic",birth_date:"1980-01-01",phone:"+15555550101",person_id:PERSON,decided_by:PERSON,state:"approved"}];
+   else if(sql.includes("seats_people_own_join")){state.ownJoinReads.push(params);rows=state.own?[{tenant_id:WARD,request_id:CHILD,state:state.own}]:[];}
+   // The one member-session classification every purpose-guarded route reads (individual account).
+   else if(sql===MEMBER_SESSION_START_SQL)rows=[{observed_at:NOW}];
+   else if(sql===MEMBER_SESSION_FACTOR_SQL)rows=state.live?[{session_id:SESSION,user_id:USER,tenant_id:WARD,principal_id:PERSON,session_kind:"individual",
+     companionship_id:null,factor_generation:null,verification_id:null,acting_occupant_id:null,credential_version:null,authority_revision:"a".repeat(64),
+     source_ref:"assisted24:member-session:individual:"+PERSON,observed_at:NOW,checked_at:NOW,valid_until:"2026-10-19T00:00:00Z",
+     actor_role:"seats_app",login_role:"seats_app",isolation:"read committed"}]:[];
    else if(sql.includes("seats_lock_current_authority"))rows=[{locked:state.live}];
    else if(sql.includes("FROM identity_session"))rows=state.live?[{id:SESSION,user_id:USER,expires_at:"2026-10-19T00:00:00Z"}]:[];
    else if(sql.includes("seats_authorize"))rows=[{person_id:PERSON,tenant_id:WARD,capabilities:state.leader?["member","super-leader"]:["member"]}];
@@ -103,6 +112,35 @@ test("accept-join rejects stale stored session and CSRF before any enrollment ef
   h.state.live=false;const stale=await h.app.inject({...req,headers:{origin:"http://seats.test"}});assert.equal(stale.statusCode,403);
   assert.ok(h.state.queries.every(sql=>!sql.includes("join_request")&&!sql.includes("seats_people_join_status")));
   assert.equal(stale.headers["cache-control"],"no-store");
+ }finally{await h.app.close();}
+});
+test("own-join answers only the current session's own open request, by server lookup, with CSRF",async()=>{
+ const h=await harness();h.state.currentUser=CHILD;try{
+  const req={method:"POST" as const,url:"/v1/account-entry/own-join",payload:{}};
+  assert.equal((await h.app.inject(req)).statusCode,403,"no CSRF origin");assert.equal(h.state.queries.length,0);
+  const ask=async()=>{const r=await h.app.inject({...req,headers:{origin:"http://seats.test"}});return{status:r.statusCode,body:r.json(),cache:r.headers["cache-control"]};};
+  const none=await ask();assert.equal(none.status,200);assert.equal(none.body.value.state,"none");assert.equal(none.cache,"no-store");
+  h.state.own="waiting";assert.deepEqual((await ask()).body,{value:{state:"waiting",message:"Waiting for approval"}});
+  h.state.own="approved";assert.equal((await ask()).body.value.state,"approved");
+  // A state the reader should never return is not passed on as an open request.
+  h.state.own="declined";assert.equal((await ask()).body.value.state,"none");
+  assert.ok(h.state.ownJoinReads.length===4&&h.state.ownJoinReads.every(p=>p.length===1&&p[0]===CHILD),"asked for the current session user only, never a body field");
+  assert.ok(h.state.queries.every(sql=>!sql.startsWith("INSERT")&&!sql.startsWith("UPDATE")&&!sql.includes("FROM join_request")));
+  assert.doesNotMatch(JSON.stringify((await ask()).body),/Synthetic|1555555|1980|10000000/);
+  h.state.live=false;const stale=await h.app.inject({...req,headers:{origin:"http://seats.test"}});assert.equal(stale.statusCode,403);
+ }finally{await h.app.close();}
+});
+test("accept-join without a token takes the session's own approved request and still demands its verified number",async()=>{
+ const h=await harness();h.state.currentUser=CHILD;try{
+  const req={method:"POST" as const,url:"/v1/account-entry/accept-join",headers:{origin:"http://seats.test"},payload:{roles:{rider:true,driver:false}}};
+  h.state.own="waiting";const waiting=await h.app.inject(req);assert.equal(waiting.statusCode,404,"a waiting request cannot be accepted");
+  assert.ok(h.state.queries.every(sql=>!sql.includes("FROM join_request")));
+  h.state.own="approved";const r=await h.app.inject(req);
+  assert.equal(r.statusCode,422,"scripted current identity has no verified phone; no join effect");
+  assert.deepEqual(h.state.ownJoinReads,[[CHILD],[CHILD]]);assert.deepEqual(h.state.identityReads,[[CHILD]]);
+  assert.ok(h.state.queries.every(sql=>!sql.includes("seats_people_join_status")),"the token reader is not used");
+  assert.ok(h.state.queries.every(sql=>!sql.startsWith("INSERT")&&!sql.startsWith("UPDATE")));
+  for(const statusToken of ["",7,null,"x".repeat(257)])assert.equal((await h.app.inject({...req,payload:{statusToken,roles:{rider:true,driver:false}}})).statusCode,422);
  }finally{await h.app.close();}
 });
 test("approval uses current superleader only; repeated approval has one stored effect",async()=>{

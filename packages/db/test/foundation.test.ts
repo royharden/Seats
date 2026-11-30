@@ -12,7 +12,9 @@ import { fixedClock, type AuthorizedContext, type CommandEnvelope, type CommandR
 import { getMigrations } from "better-auth/db/migration";
 import { createAuth } from "../../../apps/api/src/bootstrap/auth.ts";
 import { createSessionServices } from "../../../apps/api/src/bootstrap/session-services.ts";
+import { buildApp } from "../../../apps/api/src/bootstrap/routes.ts";
 import { buildServer } from "../../../apps/api/src/bootstrap/server.ts";
+import { cookieHeader, createTestEntry } from "../../../apps/api/src/bootstrap/test-entry.ts";
 import {
   asTx,
   assertWritableTablesForceRls,
@@ -491,9 +493,10 @@ test("health is liveness without the database; ready checks the database and mig
 
 test("phone sign-in authenticates, and only a person link plus membership authorizes", async () => {
   // what_bug_this_catches: a session alone acting in a ward, or a ward chosen by the request body.
-  const codes = new Map<string, string>();
-  const { auth, sessionResolver } = createSessionServices({ pool: appPool, secret: "foundation-test-secret-0123456789abcdef", publicOrigin: ORIGIN, otp: { sendOtp: async (to, code) => void codes.set(to, code) }, secureCookies: false });
-  const app = await buildServer({ pool: appPool, clock, auth, sessionResolver, publicOrigin: ORIGIN, requiredMigrations: ALL_MIGRATIONS });
+  // Sign-in goes through the account-entry routes; the raw library endpoints stay refused.
+  const entry = createTestEntry({ pool: appPool, secret: "foundation-test-secret-0123456789abcdef", publicOrigin: ORIGIN });
+  const { auth, sessionResolver, codes } = entry;
+  const app = await buildApp({ pool: appPool, clock, auth, sessionResolver, entry: entry.entry, publicOrigin: ORIGIN, requiredMigrations: ALL_MIGRATIONS });
   const phone = "+15555550101";
   const headers = { host: new URL(ORIGIN).host, origin: ORIGIN, "content-type": "application/json" };
   try {
@@ -501,18 +504,18 @@ test("phone sign-in authenticates, and only a person link plus membership author
     const unsignedCsrf = await app.inject({ method: "GET", url: "/v1/auth/csrf", headers });
     assert.equal(unsignedCsrf.statusCode, 401);
     assert.equal(unsignedCsrf.headers["cache-control"], "no-store");
-    assert.equal((await app.inject({ method: "POST", url: "/v1/auth/phone-number/send-otp", headers, payload: { phoneNumber: "555-0101" } })).statusCode, 400);
-    const sent = await app.inject({ method: "POST", url: "/v1/auth/phone-number/send-otp", headers, payload: { phoneNumber: phone } });
-    assert.equal(sent.statusCode, 200, sent.body);
+    const raw = await app.inject({ method: "POST", url: "/v1/auth/phone-number/send-otp", headers, payload: { phoneNumber: phone } });
+    assert.equal(raw.statusCode, 403, "the raw library sign-in endpoint is refused");
+    assert.equal((await app.inject({ method: "POST", url: "/v1/account-entry/start", headers, payload: { flow: "signup", phone: "555-0101" } })).statusCode, 422);
+    const challengeId = await entry.start(app, phone, "signup");
     const code = codes.get(phone);
     assert.match(code ?? "", /^[0-9]{6}$/);
-    const rejected = await app.inject({ method: "POST", url: "/v1/auth/phone-number/verify", headers, payload: { phoneNumber: phone, code: code === "000000" ? "111111" : "000000" } });
+    const rejected = await app.inject({ method: "POST", url: "/v1/account-entry/verify", headers, payload: { challengeId, code: code === "000000" ? "111111" : "000000" } });
     assert.notEqual(rejected.statusCode, 200);
     assert.equal(rejected.headers["set-cookie"], undefined);
-    const verified = await app.inject({ method: "POST", url: "/v1/auth/phone-number/verify", headers, payload: { phoneNumber: phone, code } });
+    const verified = await app.inject({ method: "POST", url: "/v1/account-entry/verify", headers, payload: { challengeId, code } });
     assert.equal(verified.statusCode, 200, verified.body);
-    const setCookie = verified.headers["set-cookie"];
-    const cookie = (Array.isArray(setCookie) ? setCookie : [setCookie ?? ""]).map((value) => value.split(";")[0]).join("; ");
+    const cookie = cookieHeader(verified.headers["set-cookie"]);
     assert.match(cookie, /seats\.session_token=/);
     const sessionResponse = await app.inject({ method: "GET", url: "/v1/auth/get-session", headers: { ...headers, cookie } });
     assert.equal(sessionResponse.statusCode, 200);

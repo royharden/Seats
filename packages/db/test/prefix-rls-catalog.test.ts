@@ -1,23 +1,15 @@
-// Prefix catalog on a claimed local lane. Applies only migrations
-// that sort before 0021_. Opens no other Postgres and edits no migration SQL.
+// Prefix catalog on a scratch database beside the stack's own (SEATS_STACK). Applies only
+// migrations that sort before 0021_ and edits no migration SQL.
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
-import path from "node:path";
+import { readdir } from "node:fs/promises";
 import test, { after } from "node:test";
-import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { auditWritableTablesRls, migrate } from "../src/index.ts";
+import { type ScratchDatabase, createScratchDatabase, migrationsDir, passwords } from "./support.ts";
 
 const CUT = "0021_";
-const FORBIDDEN_PORTS = new Set([5501, 20178, 20179, 55490, 5433]);
-const LEDGER = path.join(process.env.AGENT_PORTS_HOME ?? "C:\\agent-ports", "instances", "seats--d111-int16.json");
-const OWNER_PASSWORD = "d111_int16_local_fixture";
-const APP_PASSWORD = "d111_int16_app_fixture";
-const WORKER_PASSWORD = "d111_int16_worker_fixture";
-const SCRATCH = "seats_scratch_prefix_rls";
 
-let scratchUrl: string | undefined;
-let adminUrl: string | undefined;
+let scratch: ScratchDatabase | undefined;
 
 function versionsBeforeCut(names: readonly string[]): string[] {
   return names
@@ -25,16 +17,6 @@ function versionsBeforeCut(names: readonly string[]): string[] {
     .sort()
     .map((name) => name.replace(/\.sql$/, ""))
     .filter((version) => version < CUT);
-}
-
-async function lane(): Promise<{ port: number; ownerUrl: string }> {
-  const record = JSON.parse(await readFile(LEDGER, "utf8")) as { bind?: string; ports?: { postgres?: number } };
-  const port = record.ports?.postgres;
-  if (record.bind !== "127.0.0.1" || port === undefined || FORBIDDEN_PORTS.has(port)) {
-    throw new Error(`d111-int16 is not a loopback lane outside the protected ports (${port})`);
-  }
-  const ownerUrl = `postgres://seats_owner:${OWNER_PASSWORD}@127.0.0.1:${port}/postgres`;
-  return { port, ownerUrl };
 }
 
 async function query<T extends pg.QueryResultRow>(url: string, sql: string, params: unknown[] = []): Promise<T[]> {
@@ -48,39 +30,18 @@ async function query<T extends pg.QueryResultRow>(url: string, sql: string, para
 }
 
 after(async () => {
-  if (!adminUrl) return;
-  const client = new pg.Client({ connectionString: adminUrl });
-  await client.connect();
-  try {
-    await client.query(`DROP DATABASE IF EXISTS ${SCRATCH} WITH (FORCE)`);
-  } finally {
-    await client.end();
-  }
+  await scratch?.drop();
 });
 
-test("prefix migrations on d111-int16 audit seats_app and do not create messaging storage", async () => {
+test("prefix migrations audit seats_app and do not create messaging storage", async () => {
   // what_bug_this_catches: applying 0021 or auditing a database that already has the missing messaging tables.
-  const claimed = await lane();
-  adminUrl = claimed.ownerUrl;
-  const migrationsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "migrations");
-  let ready = false;
-  for (let attempt = 0; attempt < 30 && !ready; attempt += 1) {
-    try {
-      await query(adminUrl, "SELECT 1");
-      ready = true;
-    } catch {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-  }
-  assert.equal(ready, true, "claimed postgres did not accept a connection");
+  scratch = await createScratchDatabase("prefix_rls");
+  const scratchUrl = scratch.ownerUrl;
   const only = versionsBeforeCut(await readdir(migrationsDir));
   assert.ok(only.length > 0);
   assert.equal(only.some((version) => version >= CUT), false);
 
-  await query(adminUrl, `DROP DATABASE IF EXISTS ${SCRATCH} WITH (FORCE)`);
-  await query(adminUrl, `CREATE DATABASE ${SCRATCH}`);
-  scratchUrl = adminUrl.replace(/\/postgres$/, `/${SCRATCH}`);
-  const applied = await migrate(scratchUrl, migrationsDir, { app: APP_PASSWORD, worker: WORKER_PASSWORD }, only);
+  const applied = await migrate(scratchUrl, migrationsDir, await passwords(), only);
   assert.deepEqual(applied, only);
 
   const recorded = await query<{ version: string }>(scratchUrl, "SELECT version FROM schema_migrations ORDER BY version");
@@ -98,7 +59,7 @@ test("prefix migrations on d111-int16 audit seats_app and do not create messagin
   const writable = new Set(audit.writable);
   const withoutForcedWardRls = audit.findings.filter((finding) => writable.has(finding.table));
   process.stdout.write(`${JSON.stringify({
-    port: claimed.port,
+    database: scratch.name,
     applied,
     writable: audit.writable,
     withoutForcedWardRls,

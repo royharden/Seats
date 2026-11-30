@@ -26,6 +26,8 @@ function strictFixture(steps: Step[]) {
     },
   };
   const deps: PublicationSqlDependencies = {
+    // Config flag (not a port), as composed by apps/api request-publication.
+    recheckProposalSource: true,
     pool: { async connect() { connections++; assert.equal(connections, 1, "these errors are never retryable"); events.push("connect"); return client; } },
     candidateFingerprint: "unreachable-transaction-only",
     assignmentTiming: async () => forbidden("assignmentTiming"),

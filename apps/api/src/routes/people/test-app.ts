@@ -1,16 +1,13 @@
-// CONSTRUCTION ONLY / NOT RUN: raw signIn endpoints below are now denied.
-// ROOT must supply a separately reviewed account-entry mount before this harness can run; do not restore raw routes or skip assertions.
 /**
- * Test-only API harness for the WP-02 route plugins (never imported by production code). Builds the
- * production app (the foundation's buildApp + createAuth, read-only use) on the lead database, which mounts the
- * three WP-02 plugins with `{ pool, clock, auth }`, and signs people in through the
- * foundation's real phone-code flow: `/v1/auth/phone-number/send-otp` to a capturing mock-delivery
- * sink, then `/verify`, keeping the HTTP-only session cookie (design decision T2-008). Requests carry
- * a same-site Origin and the ward header (design decision T2-009 item 4).
+ * Test-only API harness for the people, consent and auth route plugins (never imported by
+ * production code). Builds the production app (buildApp) on the harness database and signs people
+ * in the way a browser does: `/v1/account-entry/start`, then `/v1/account-entry/verify`, keeping
+ * the HTTP-only session cookie. Only the external one-time-code provider is a test double; see
+ * `bootstrap/test-entry.ts`. Requests carry a same-site Origin and the ward header.
  */
 import type { FastifyInstance } from "fastify";
 import type { Clock } from "@seats/shared";
-import { createSessionServices } from "../../bootstrap/session-services.ts";
+import { createTestEntry } from "../../bootstrap/test-entry.ts";
 import { buildApp } from "../../bootstrap/routes.ts";
 import type { Harness } from "@seats/people/test-harness";
 import { WARD_HEADER } from "./http.ts";
@@ -34,7 +31,7 @@ export interface Reply {
 
 export interface TestApp {
   app: FastifyInstance;
-  /** The last code the mock-delivery sink received for a phone. */
+  /** The last one-time code sent to a phone. */
   codes: Map<string, string>;
   signIn(phone: string, ward?: string | null): Promise<Session>;
   call(
@@ -50,23 +47,21 @@ export interface TestApp {
 }
 
 export async function openTestApp(h: Harness, clock: Clock, mount?: (app: FastifyInstance) => void): Promise<TestApp> {
-  const codes = new Map<string, string>();
-  const { auth, sessionResolver } = createSessionServices({
-    pool: h.appPool,
-    secret: SECRET,
-    publicOrigin: ORIGIN,
-    otp: { sendOtp: async (to, code) => void codes.set(to, code) },
-    secureCookies: false,
-  });
-  // The production wiring: the foundation's buildApp mounts the three WP-02 plugins and applies the app's policies.
-  const app = await buildApp({ pool: h.appPool, clock, auth, sessionResolver, publicOrigin: ORIGIN, requiredMigrations: [] });
+  const entry = createTestEntry({ pool: h.appPool, secret: SECRET, publicOrigin: ORIGIN });
+  const { auth, sessionResolver, codes } = entry;
+  // The production wiring: buildApp mounts every route plugin and applies the app's policies.
+  const app = await buildApp({ pool: h.appPool, clock, auth, sessionResolver, entry: entry.entry, publicOrigin: ORIGIN, requiredMigrations: [] });
   mount?.(app);
   await app.ready();
 
+  const csrfTokens = new Map<string, string>();
   const call: TestApp["call"] = async (method, url, session, payload, headers = {}, remoteAddress) => {
     const sent: Record<string, string> = { host: HOST, origin: ORIGIN };
     if (session) sent.cookie = session.cookie;
     if (session?.ward) sent[WARD_HEADER] = session.ward;
+    // A signed-in write carries the session's CSRF token, as the web client sends it.
+    const csrf = session ? csrfTokens.get(session.cookie) : undefined;
+    if (csrf && method !== "GET") sent["x-seats-csrf"] = csrf;
     for (const [key, value] of Object.entries(headers)) {
       if (value === undefined) delete sent[key];
       else sent[key] = value;
@@ -83,13 +78,10 @@ export async function openTestApp(h: Harness, clock: Clock, mount?: (app: Fastif
   };
 
   const signIn: TestApp["signIn"] = async (phone, ward = null) => {
-    const headers = { host: HOST, origin: ORIGIN, "content-type": "application/json" };
-    const sent = await app.inject({ method: "POST", url: "/v1/auth/phone-number/send-otp", headers, payload: { phoneNumber: phone } });
-    if (sent.statusCode !== 200) throw new Error(`send-otp ${phone}: ${sent.statusCode} ${sent.body}`);
-    const verified = await app.inject({ method: "POST", url: "/v1/auth/phone-number/verify", headers, payload: { phoneNumber: phone, code: codes.get(phone) ?? "" } });
-    const setCookie = verified.headers["set-cookie"];
-    const cookie = (Array.isArray(setCookie) ? setCookie : [setCookie ?? ""]).map((value) => value.split(";")[0]).join("; ");
-    if (verified.statusCode !== 200 || !/seats\.session_token=/.test(cookie)) throw new Error(`verify ${phone}: ${verified.statusCode} ${verified.body}`);
+    const cookie = await entry.signIn(app, phone);
+    const issued = await app.inject({ method: "GET", url: "/v1/auth/csrf", headers: { host: HOST, origin: ORIGIN, cookie } });
+    if (issued.statusCode !== 200) throw new Error(`csrf ${phone}: ${issued.statusCode} ${issued.body}`);
+    csrfTokens.set(cookie, (issued.json() as { csrfToken: string }).csrfToken);
     return { cookie, ward };
   };
 

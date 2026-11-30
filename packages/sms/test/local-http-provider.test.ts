@@ -7,8 +7,23 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createSink } from "../../../infra/local/src/sink.ts";
 import { createLocalHttpProvider } from "../src/local-http-provider.ts";
 
-const port = Number(process.env.D87_SINK_TEST_PORT);
-assert.ok(Number.isInteger(port) && port >= 20000 && port <= 29999, "Use checked agent-ports reservation");
+// The provider only talks to a loopback sink on ports 20000-29999. Name a reserved port in
+// D87_SINK_TEST_PORT, or the test asks the operating system for one in that range that is free
+// now: it binds 127.0.0.1 on a candidate and releases it before the tests reuse it one at a time.
+async function freeLoopbackPort(): Promise<number> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const candidate = 20000 + Math.floor(Math.random() * 10000);
+    const bound = await new Promise<boolean>(resolve => {
+      const probe = http.createServer();
+      probe.once("error", () => resolve(false));
+      probe.listen(candidate, "127.0.0.1", () => probe.close(() => resolve(true)));
+    });
+    if (bound) return candidate;
+  }
+  throw new Error("no free loopback port in 20000-29999");
+}
+const port = process.env.D87_SINK_TEST_PORT ? Number(process.env.D87_SINK_TEST_PORT) : await freeLoopbackPort();
+assert.ok(Number.isInteger(port) && port >= 20000 && port <= 29999, "the sink test port must be in 20000-29999");
 const origin = `http://127.0.0.1:${port}`;
 const key = new Uint8Array(32).fill(7), clientRef = "10000000-0000-4000-8000-000000000001";
 const options = { environment: "test" as const, sinkUrl: origin, timeoutMs: 2000, witnessKeyId: "synthetic-test", witnessKey: key };

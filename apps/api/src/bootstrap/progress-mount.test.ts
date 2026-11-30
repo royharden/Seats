@@ -11,6 +11,7 @@ import type { createAuth, SeatsAuth } from "./auth.ts";
 import type { ProgressRecorded } from "../../../../packages/domain/late/src/progress-observation.ts";
 import { scriptedDb, ids, scope, before } from "../../../../packages/domain/late/src/postgres.fixture.ts";
 import { buildApp } from "./routes.ts";
+import { memberSessionRows } from "../../../../packages/domain/auth/test/member-session-fake.ts";
 
 async function fixture(direction: "outbound" | "return" = "outbound") {
   const base = scriptedDb();
@@ -56,6 +57,8 @@ async function fixture(direction: "outbound" | "return" = "outbound") {
           && args[0] === ids.session && args[1] === ids.actor && args[2] === base.state.sessionToken
           ? [{ id: ids.session, user_id: ids.actor, expires_at: state.expires }] : [];
         if (sql === "SELECT clock_timestamp()::text AS at") rows = [{ at: state.now }];
+        // The member-session classification every purpose-guarded route reads: an individual session.
+        rows = memberSessionRows(sql, args, { principalId: String(base.state.actor ?? ids.actor), now: state.now, sessionExpiresAt: state.expires, live: base.state.sourceCurrent }) ?? rows;
         if (sql.includes("FROM identity_session") && !sql.includes("session:current")) rows = base.state.sourceCurrent
           && Date.parse(state.now) < Date.parse(state.expires) ? [{ id: ids.session, user_id: ids.actor, expires_at: state.expires }] : [];
         if (sql.includes("FROM membership m")) rows = [{ capabilities: ["member"], version: tenantVersion, membership_revision: "1" }];
@@ -76,6 +79,9 @@ async function fixture(direction: "outbound" | "return" = "outbound") {
         if (tag === "progress-action:receipt-exists") rows = receipts[String(args[2])] ? [{ command_id: args[2] }] : [];
         if (tag === "progress:advance") rows = args[4] === progress ? [{ progress_version: ++progress }] : [];
         if (tag === "progress:tenant-advance") rows = args[1] === tenantVersion ? [{ version: ++tenantVersion }] : [];
+        // The read action re-reads the locked tenant version and the route's ordered stops on the same Tx.
+        if (tag === "progress-action:read-version") rows = args[0] === scope.tenantId ? [{ version: tenantVersion }] : [];
+        if (tag === "progress-action:read-stops") rows = args[0] === scope.tenantId ? [{ position: 1 }, { position: 2 }] : [];
         if (tag === "progress:append") {
           events.push({ command_id: args[6], actor_id: args[7], kind: args[8], stop_position: args[9], person_id: args[10],
             occurrence_revision: args[11], input_version: args[12], plan_revision: args[13], progress_version: args[14],

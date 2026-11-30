@@ -6,10 +6,13 @@ import { fixedClock } from "@seats/shared";
 import { applyResponsePolicies } from "../../platform/http.ts";
 import { registerPeopleRoutes } from "./index.ts";
 import type { RouteDeps } from "./http.ts";
+import { REFUSED, type AuthContext } from "../../platform/session.ts";
 
 const PERSON = "10000000-0000-4000-8000-000000000011";
 const WARD = "10000000-0000-4000-8000-000000000001";
 const OTHER_WARD = "10000000-0000-4000-8000-000000000002";
+const USER = "10000000-0000-4000-8000-000000000021";
+const SESSION = "10000000-0000-4000-8000-000000000022";
 
 async function harness(profile: boolean, signedIn = true, member = true) {
   const app = Fastify();
@@ -30,6 +33,23 @@ async function harness(profile: boolean, signedIn = true, member = true) {
     }),
   } as unknown as RouteDeps["pool"];
   const auth = { api: { getSession: async () => signedIn ? { user: { id: PERSON } } : null } } as unknown as RouteDeps["auth"];
+  // The people routes read the server's canonical session context (buildServer installs it as
+  // app.seatsAuth). This scripted one keeps the member and ward decision on the fake database:
+  // ward() asks seats_authorize for the signed-in user and the named ward, as the real one does.
+  const identity = { userId: USER, sessionId: SESSION };
+  const seatsAuth: Partial<AuthContext> = {
+    session: async () => (signedIn ? identity : null),
+    currentSession: async () => (signedIn ? identity : null),
+    csrfAllows: () => true,
+    async ward(tx, _request, ward) {
+      if (!signedIn) return { ok: false, status: 401, body: REFUSED };
+      const rows = await tx.query<{ person_id: string; tenant_id: string; capabilities: string[] }>(
+        "SELECT person_id::text, tenant_id::text, capabilities FROM seats_authorize($1::uuid, $2::uuid)", [USER, ward]);
+      const row = rows[0];
+      return row ? { ok: true, actor: { actorId: row.person_id, tenantId: row.tenant_id, capabilities: row.capabilities } } : { ok: false, status: 403, body: REFUSED };
+    },
+  };
+  app.decorate("seatsAuth", seatsAuth as AuthContext);
   applyResponsePolicies(app);
   registerPeopleRoutes(app, { pool, auth, clock: fixedClock("2026-10-08T15:00:00Z") });
   return { app, profileReads: () => profileReads };
