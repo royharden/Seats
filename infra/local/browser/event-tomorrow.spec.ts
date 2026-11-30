@@ -227,8 +227,21 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   await dp.getByRole("button", { name: "Save vehicle" }).click();
   await expect(offer).toBeVisible();
   await offer.getByRole("group", { name: "Offer outbound" }).getByLabel("Yes").check();
-  await offer.getByRole("group", { name: "Offer return" }).getByLabel("No").check();
   await offer.getByLabel("Start point").fill(`${n}2 Fictional Court`);
+  // Both separate trips would reserve the same driver and vehicle at the event's end.
+  await offer.getByRole("group", { name: "Offer return" }).getByLabel("Yes").check();
+  await offer.getByLabel("Earliest leave (local time)").fill("20:00");
+  for (const leg of ["outbound", "return"]) {
+    await offer.getByLabel(`I confirm this is the complete ${leg} ride-along list, including nobody if empty.`).check();
+  }
+  const overlap = dp.waitForResponse(response => response.request().method() === "POST" &&
+    new URL(response.url()).pathname === "/v1/supply/offers");
+  await offer.getByRole("button", { name: "Save offer" }).click();
+  expect(await (await overlap).json()).toMatchObject({ family: "missing_fact" });
+  for (const table of ["supply_offer", "resource_commitment"]) {
+    expect(await count(`SELECT count(*) AS n FROM ${table} WHERE tenant_id=$1`, [ward.wardId])).toBe(0);
+  }
+  await offer.getByRole("group", { name: "Offer return" }).getByLabel("No").check();
   await offer.getByLabel("Earliest leave (local time)").fill("16:30");
   await offer.getByLabel("I confirm this is the complete outbound ride-along list, including nobody if empty.").check();
   const offerSent = dp.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/v1/supply/offers");
