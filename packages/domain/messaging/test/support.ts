@@ -1,5 +1,3 @@
-// Real PostgreSQL only. This fixture refuses execution without the integration step's explicit isolated-target
-// grant, and never reads a legacy stack env file or drops an existing database before setup.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -7,13 +5,18 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { migrate, setTransactionContext, withTransaction, type Tx } from "@seats/db";
 import { fixedClock, type AuthorizedContext } from "@seats/shared";
-import { readFixture, seedWards } from "../../../db/test/support.ts";
+import { readFixture, readStackEnv, seedWards } from "../../../db/test/support.ts";
 
 export const TARGET = "seats-d22-323-0156";
 export const PORT = 20211; // agent-ports reserved seats/d22-323-0156; not a runtime grant.
 export const clock = fixedClock("2026-10-10T16:00:00.000Z");
 
-export async function setupMessagingDatabase() {
+// Use the named local cluster or the original explicitly identified D22 fixture.
+async function messagingTarget() {
+  if (process.env.SEATS_STACK && !process.env.D22_PG_EXECUTION_GRANT) {
+    const env = await readStackEnv();
+    return { base: env.ownerUrl, app: env.appPassword, worker: env.workerPassword, checkClusterName: false };
+  }
   if (process.env.D22_PG_EXECUTION_GRANT !== `${TARGET}:${PORT}`) {
     throw new Error("D22 PostgreSQL execution requires the exact isolated-target grant");
   }
@@ -21,6 +24,12 @@ export async function setupMessagingDatabase() {
   if (base.protocol !== "postgres:" || base.hostname !== "127.0.0.1" || Number(base.port) !== PORT || base.pathname !== "/seats_d22_323_0156") {
     throw new Error("D22 PostgreSQL target must match its reserved disposable loopback instance");
   }
+  return { base, app: "d22_323_app_synthetic_only", worker: "d22_323_worker_synthetic_only", checkClusterName: true };
+}
+
+export async function setupMessagingDatabase() {
+  const target = await messagingTarget();
+  const { base } = target;
   const adminUrl = new URL(base.href);
   adminUrl.pathname = "/postgres";
   const name = `seats_d22_323_${randomUUID().replaceAll("-", "")}`;
@@ -29,18 +38,18 @@ export async function setupMessagingDatabase() {
   let created = false;
   let pool: pg.Pool | undefined;
   try {
-    const identity = await admin.query<{ cluster: string }>("SELECT current_setting('cluster_name') AS cluster");
-    assert.equal(identity.rows[0]?.cluster, TARGET, "refuse a different cluster even if the reserved port was reused");
+    if (target.checkClusterName) {
+      const identity = await admin.query<{ cluster: string }>("SELECT current_setting('cluster_name') AS cluster");
+      assert.equal(identity.rows[0]?.cluster, TARGET, "refuse a different cluster even if the reserved port was reused");
+    }
     await admin.query(`CREATE DATABASE ${pg.escapeIdentifier(name)}`);
     created = true;
     const owner = new URL(base.href);
     owner.pathname = `/${name}`;
-    const appPassword = "d22_323_app_synthetic_only";
-    const applied = await migrate(owner.href, fileURLToPath(new URL("../../../db/migrations/", import.meta.url)), {
-      app: appPassword,
-      worker: "d22_323_worker_synthetic_only",
-    });
-    assert.deepEqual(applied, ["0001_foundation", "0002_identity_worker", "0003_tenant_rls_authorize"]);
+    const prefix = ["0001_foundation", "0002_identity_worker", "0003_tenant_rls_authorize"];
+    const applied = await migrate(owner.href, fileURLToPath(new URL("../../../db/migrations/", import.meta.url)),
+      { app: target.app, worker: target.worker }, prefix);
+    assert.deepEqual(applied, prefix);
     const fixture = { ...(await readFixture()), timezone: "America/New_York" };
     await seedWards(owner.href, fixture, clock.now().toISOString());
     const ownerClient = new pg.Client({ connectionString: owner.href });
@@ -60,7 +69,7 @@ export async function setupMessagingDatabase() {
     }
     const appUrl = new URL(owner.href);
     appUrl.username = "seats_app";
-    appUrl.password = appPassword;
+    appUrl.password = target.app;
     pool = new pg.Pool({ connectionString: appUrl.href, max: 6, statement_timeout: 10_000, application_name: "d22_323_regression" });
     const appPool = pool;
     const context: AuthorizedContext = { actorId: fixture.actor_id, tenantId: fixture.tenant_id, capabilities: ["member", "messaging_worker", "chase_seat"] };

@@ -1,6 +1,6 @@
 // Run one named node:test suite with a spec reporter on stdout and a JUnit reporter file, then
 // write a summary whose counts are read back from that file (never from the exit code).
-//   tsx infra/local/src/run-tests.ts <unit|db|isolation|ownership|recovery-native> [receipt-label]
+//   tsx infra/local/src/run-tests.ts <unit|db|isolation|ownership|recovery-native|sf2-household> [receipt-label]
 // Output: infra/local/receipts/<label>/<suite>.junit.xml and <suite>.summary.json
 import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
@@ -18,8 +18,9 @@ const seatsBts = path.resolve(here, "..", "..", "..");
 // and stop whole stacks and run only in their own suites.
 const TEST_ROOTS = ["apps", "packages", "evals", "infra/local/src", "infra/recovery"];
 const NEEDS_DATABASE = /\b(openHarness|openTestApp|createScratchDatabase|readStackEnv)\b|new pg\.(Client|Pool)\(/;
-const NEEDS_DATABASE_BY_NAME = /\.pg\.test\.ts$|household-persistence-sf2\.test\.ts$/;
+const NEEDS_DATABASE_BY_NAME = /\.pg\.test\.ts$/;
 const RUN_ONLY_WHEN_NAMED = [
+  "packages/domain/people/test/household-persistence-sf2.test.ts", // verifies the separately provisioned SF2 profile
   "infra/recovery/windows-journal.test.ts", // owned Windows storage drill, requires SEATS_RECOVERY_NATIVE_TEST_CONFIG
   "infra/local/src/isolation.test.ts", // the `isolation` suite
   "infra/local/src/ownership.test.ts", // the `ownership` suite
@@ -45,6 +46,7 @@ export function discoverTests(root = seatsBts): { unit: string[]; db: string[] }
 
 const discovered = discoverTests();
 export const SUITES: Record<string, readonly string[]> = {
+  "sf2-household": ["packages/domain/people/test/household-persistence-sf2.test.ts"],
   "recovery-native": ["infra/recovery/windows-journal.test.ts"],
   unit: discovered.unit,
   db: discovered.db,
