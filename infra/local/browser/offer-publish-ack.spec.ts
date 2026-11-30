@@ -209,7 +209,7 @@ test("driver offers outbound only, leader publishes, rider has outbound and no r
   const { today, nextSunday } = wardDates(timezone);
   const occurrenceId = await chooseRideDate(riderSeat.page, today, nextSunday);
   const requestId = await requestBothLegs(riderSeat.page, `${n}2 Fictional Lane`);
-  await confirmRequestedRide(riderSeat.page);
+  await confirmRequestedRide(riderSeat.page, ward.wardId, requestId);
 
   // --- The driver agrees to texts, declares a vehicle and offers outbound only, declining return.
   const d = driverSeat.page;

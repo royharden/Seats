@@ -209,7 +209,13 @@ export async function agreeToTexts(seat: Seat): Promise<void> {
   await expect(seat.page.getByText("Texts from Seats are on for your number.")).toBeVisible();
 }
 
-export async function confirmRequestedRide(page: Page): Promise<void> {
+export async function confirmRequestedRide(page: Page, ward: string, request: string): Promise<void> {
+  const states = () => rows<{state:string}>("SELECT state FROM request_leg WHERE tenant_id=$1 AND request_id=$2 AND intent='required'", [ward,request]);
+  const before = await states();
+  expect(before.length).toBeGreaterThan(0);
+  // A request placed inside the confirmation window already counts as the rider's YES.
+  if (before.every(leg => leg.state === "confirmed")) return;
   await page.getByRole("button", { name: "Confirm I need my requested ride" }).click();
   await expect(page.getByText("You confirmed your ride.", {exact:true})).toBeVisible();
+  expect((await states()).every(leg => leg.state === "confirmed")).toBe(true);
 }

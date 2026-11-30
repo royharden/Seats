@@ -197,7 +197,7 @@ test("a leader creates tomorrow's event; a rider requests and a driver offers on
   await expect(rp.getByRole("region", { name: "Your ride status" }).getByRole("region", { name: "Outbound status" })
     .getByText("requested", { exact: true })).toBeVisible();
   expect(await count("SELECT count(*) AS n FROM ride_request WHERE tenant_id = $1 AND occurrence_id = $2", [ward.wardId, eventId]), "one request on the event").toBe(1);
-  await confirmRequestedRide(rp);
+  await confirmRequestedRide(rp, ward.wardId, requested.requestId);
 
   // --- The driver declares a vehicle and offers the outbound leg on the event.
   const dp = d.page;

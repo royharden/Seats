@@ -67,7 +67,21 @@ test("joined Sunday: sign-up, approval, request, cancel, outbound-only offer, pu
   const { today, nextSunday } = wardDates(timezone);
   const occurrenceId = await chooseRideDate(riderSeat.page, today, nextSunday);
   const requestId = await requestBothLegs(riderSeat.page, `${n}2 Fictional Lane`);
-  await confirmRequestedRide(riderSeat.page);
+  // Only the requester can affirm this seat; session-bound CSRF is required as well.
+  for (const [page, sendCsrf] of [[driverSeat.page, true], [riderSeat.page, false]] as const) {
+    const denial = await page.evaluate(async ({ ward, request, sendCsrf }) => {
+      const headers: Record<string,string> = { "x-seats-ward":ward, "content-type":"application/json" };
+      if (sendCsrf) {
+        const csrf = await fetch("/v1/auth/csrf", {headers,credentials:"same-origin"});
+        headers["x-seats-csrf"] = (await csrf.json()).csrfToken;
+      }
+      const response = await fetch(`/v1/demand/requests/${request}/confirm`, {method:"POST",headers,credentials:"same-origin",
+        body:JSON.stringify({command_id:crypto.randomUUID(),tenant_context:ward,expected_version:1,payload:{request_id:request}})});
+      return response.status;
+    }, {ward:ward.wardId,request:requestId,sendCsrf});
+    expect(denial).toBe(403);
+  }
+  await confirmRequestedRide(riderSeat.page, ward.wardId, requestId);
   expect(await chooseRideDate(quitterSeat.page, today, nextSunday)).toBe(occurrenceId);
   const cancelledId = await requestBothLegs(quitterSeat.page, `${n}4 Fictional Lane`);
   await quitterSeat.page.getByRole("button", { name: "Cancel this ride request" }).click();

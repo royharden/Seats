@@ -308,7 +308,7 @@ export type AnswerRefusal =
   | { family: "known_policy_denial"; reason: "rider_already_on_request"; personIds: string[] }
   | { family: "known_policy_denial"; reason: "leg_already_assigned" }
   /** A new cancel command for a request with nothing left to cancel. A resend of the first cancel is `already_applied`. */
-  | { family: "known_policy_denial"; reason: "request_already_cancelled" }
+  | { family: "known_policy_denial"; reason: "request_already_cancelled" | "confirmation_not_needed" }
   | { family: "cutoff_closed"; reason: "occurrence_cancelled" | "no_meeting" };
 
 /** The Sunday will not happen: a typed refusal the rider may see (BL-026 A2), not a neutral forbidden. */
@@ -388,7 +388,7 @@ export async function answerSeats(
   envelope: CommandEnvelope,
   clock: Clock,
   receivedAt: Date,
-  deps: { facts: RiderAgeFactsSource } = placeholderAnswerDependencies,
+  deps: { facts: RiderAgeFactsSource; confirmOwnRequest?: boolean } = placeholderAnswerDependencies,
 ): Promise<AnswerResult> {
   const kind = "answer_seats";
   const payload = parse(answerSeatsPayload, envelope.payload);
@@ -410,6 +410,12 @@ export async function answerSeats(
   const { occurrence, request } = scope;
   const actor = authorized.actorId;
   const isRequester = request.requestedBy === actor;
+  if (deps.confirmOwnRequest) {
+    if (!isRequester || !request.riders.includes(actor)) return frame.refuse({ family: "forbidden" });
+    if (request.version !== envelope.expected_version) return frame.refuse({ family: "version_conflict", currentVersion: request.version });
+    if (!request.legs.some(leg => leg.intent === "required" && leg.state === "awaiting_confirmation"))
+      return frame.refuse({ family: "known_policy_denial", reason: "confirmation_not_needed" });
+  }
   if (!isRequester && !request.riders.includes(actor)) {
     return frame.refuse({ family: "forbidden" });
   }

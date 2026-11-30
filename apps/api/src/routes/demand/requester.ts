@@ -96,7 +96,7 @@ export function registerRequesterRoutes(app: FastifyInstance, deps: RouteDeps): 
       if (!actor) return denied;
       if (action === "confirm") {
         return answerSeats(tx, actor, { ...envelope.data, payload: { request_id: request.params.requestId,
-          answers: [{ person_id: actor.actorId, value: "yes" }], source: "web" } }, deps.clock, receivedAt, { facts: peopleRiderAgeFacts });
+          answers: [{ person_id: actor.actorId, value: "yes" }], source: "web" } }, deps.clock, receivedAt, { facts: peopleRiderAgeFacts, confirmOwnRequest: true });
       }
       return cancelRideRequest(tx, actor, envelope.data, deps.clock);
     });
