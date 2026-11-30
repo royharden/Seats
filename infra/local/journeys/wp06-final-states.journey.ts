@@ -19,9 +19,14 @@ test("WP-06: an unsendable notice ends expired_undelivered and is not retried; t
   await db.connect();
   try {
     const seed = await seedPublication(db, procs.publicBaseUrl, zoneWhereQuiet(false));
-    // The rider's stored notice names a driver whose given name the catalogue refuses.
-    const changed = await db.query(`UPDATE dispatch_publication_notice SET params = jsonb_set(params, '{driverFirstName}', '"Dario2"')
-      WHERE outbox_id = $1::uuid`, [seed.rider.outboxId]);
+    // The stored notice and its outbox must describe the same publication. Give both
+    // the same unrenderable name so the real worker reaches the terminal claim.
+    const changed = await db.query(`WITH changed_notice AS (
+      UPDATE dispatch_publication_notice SET params = jsonb_set(params, '{driverFirstName}', '"Dario2"')
+      WHERE outbox_id = $1::uuid RETURNING tenant_id, outbox_id, params
+    )
+    UPDATE domain_outbox b SET payload = jsonb_set(b.payload, '{params}', n.params)
+    FROM changed_notice n WHERE b.tenant_id = n.tenant_id AND b.outbox_id = n.outbox_id`, [seed.rider.outboxId]);
     assert.equal(changed.rowCount, 1);
 
     await procs.startSink();
