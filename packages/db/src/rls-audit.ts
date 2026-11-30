@@ -45,6 +45,10 @@ export const GLOBAL_IDENTITY_TABLES: Readonly<Record<string, string>> = {
   identity_session: "global session (Better Auth); grants no ward access by itself",
   identity_account: "global credential link (Better Auth)",
   identity_verification: "global one-time code store (Better Auth)",
+  // Pre-sign-in account entry (migrations 0009 and 0028): no tenant column, RLS forced with a
+  // seats_app-only policy, no seats_worker grant. Still must be RLS enabled and forced (checked above).
+  account_entry_challenge: "global pre-sign-in entry challenge; no ward data; seats_app only",
+  entry_verify_provider_binding: "global pre-sign-in provider binding for one challenge; no ward data; seats_app only",
 };
 
 interface TableRow {

@@ -1,12 +1,15 @@
 /**
- * Test harness for WP-02. By default it targets the D14 lead database (Compose project seats-d02,
- * 127.0.0.1:5502, seats_d02). Another developer (a reviewer) names its own disposable database with BOTH
+ * Test harness for the people, consent and auth packages. It needs a real PostgreSQL and a
+ * database it may destroy: it drops and rebuilds the public schema from packages/db/migrations and
+ * seeds fictional wards.
+ *
+ * By default it makes its own scratch database, `<stack database>_scratch_people`, on the
+ * PostgreSQL of the local stack named in SEATS_STACK (the same rule the packages/db tests follow),
+ * so the stack's own database is never touched. To use another disposable database, name it with BOTH
  *   SEATS_TEST_ENV_FILE=<path to its env file>
  *   SEATS_TEST_TARGET=project=<seats-...>;port=<n>;database=<seats_...>
- * and the harness refuses unless the env file, both URLs and the live connection all match that named
- * target, the host is 127.0.0.1, and the port is not a reserved one (Integrator 5433, default 5432).
- * It then drops and rebuilds the public schema from packages/db/migrations (WP-02's tables are
- * migration 0004_people), and seeds fictional wards.
+ * and the harness refuses unless the env file, both URLs and the live connection all match that
+ * named target, the host is 127.0.0.1, and the port is not 5432 or 5433.
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -14,10 +17,10 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { GLOBAL_IDENTITY_TABLES, assertWritableTablesForceRls, migrate, setTransactionContext, withTransaction, type Tx } from "@seats/db";
 import type { AuthorizedContext } from "@seats/shared";
+import { createScratchDatabase, passwords } from "../../../db/test/support.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const seatsRoot = path.resolve(here, "..", "..", "..", "..");
-export const D14_ENV_FILE = path.join(seatsRoot, "infra", "local", "environments", "seats-d02.env");
 export const FOUNDATION_MIGRATIONS = path.join(seatsRoot, "packages", "db", "migrations");
 
 export const RIVERSIDE = "10000000-0000-4000-8000-000000000001";
@@ -31,14 +34,13 @@ export interface Target {
   envFile: string;
 }
 
-const D14_TARGET: Target = { project: "seats-d02", host: "127.0.0.1", port: "5502", database: "seats_d02", envFile: D14_ENV_FILE };
 const RESERVED_PORTS = new Set(["5432", "5433"]);
 
-/** Reads the named target from the environment, or the D14 default when neither variable is set. */
-export function selectTarget(env: NodeJS.ProcessEnv = process.env): Target {
+/** Reads the named target from the environment; null when neither variable is set (stack scratch database). */
+export function selectTarget(env: NodeJS.ProcessEnv = process.env): Target | null {
   const file = env.SEATS_TEST_ENV_FILE;
   const spec = env.SEATS_TEST_TARGET;
-  if (!file && !spec) return D14_TARGET;
+  if (!file && !spec) return null;
   if (!file || !spec) throw new Error("set both SEATS_TEST_ENV_FILE and SEATS_TEST_TARGET, or neither");
   const fields = new Map(spec.split(";").map((pair) => pair.split("=", 2) as [string, string]));
   const project = fields.get("project") ?? "";
@@ -74,12 +76,29 @@ export function assertTarget(target: Target, text: string, ownerUrl: string, app
   }
 }
 
-export async function openHarness(): Promise<Harness> {
+/** The database to rebuild: the named target, or a scratch database on the SEATS_STACK PostgreSQL. */
+async function openTarget(): Promise<{ target: Target; ownerUrl: string; appUrl: string; app: string; worker: string; drop?: () => Promise<void> }> {
   const target = selectTarget();
+  if (!target) {
+    const scratch = await createScratchDatabase("people");
+    const owner = new URL(scratch.ownerUrl);
+    return {
+      target: { project: process.env.SEATS_STACK ?? "", host: "127.0.0.1", port: owner.port, database: scratch.name, envFile: "" },
+      ownerUrl: scratch.ownerUrl,
+      appUrl: scratch.appUrl,
+      ...(await passwords()),
+      drop: () => scratch.drop(),
+    };
+  }
   const text = await readFile(target.envFile, "utf8");
   const ownerUrl = envValue(text, "DATABASE_URL", target.envFile);
   const appUrl = envValue(text, "APP_DATABASE_URL", target.envFile);
   assertTarget(target, text, ownerUrl, appUrl);
+  return { target, ownerUrl, appUrl, app: envValue(text, "APP_PASSWORD", target.envFile), worker: envValue(text, "WORKER_PASSWORD", target.envFile) };
+}
+
+export async function openHarness(): Promise<Harness> {
+  const { target, ownerUrl, appUrl, app, worker, drop } = await openTarget();
   const owner = new pg.Client({ connectionString: ownerUrl });
   await owner.connect();
   try {
@@ -93,11 +112,7 @@ export async function openHarness(): Promise<Harness> {
   } finally {
     await owner.end();
   }
-  await migrate(ownerUrl, FOUNDATION_MIGRATIONS, {
-    app: envValue(text, "APP_PASSWORD", target.envFile),
-    worker: envValue(text, "WORKER_PASSWORD", target.envFile),
-  });
-  // WP-02's tables now arrive with the numbered migrations (0004_people, landed by D13).
+  await migrate(ownerUrl, FOUNDATION_MIGRATIONS, { app, worker });
   const apply = new pg.Client({ connectionString: ownerUrl });
   await apply.connect();
   try {
@@ -123,7 +138,11 @@ export async function openHarness(): Promise<Harness> {
     ownerUrl,
     appPool,
     target,
-    close: () => appPool.end(),
+    // A scratch database the harness made is removed again; a named target is left as it is.
+    close: async () => {
+      await appPool.end();
+      await drop?.();
+    },
   };
 }
 
