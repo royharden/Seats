@@ -13,11 +13,13 @@ import { sinkMessages, skip, stack, stackEnv, stackProcesses, until } from "./rd
 test("a tomorrow-event deadline fires once; cancellation, expiry and elapsed deadlines send nothing", {skip, timeout: 240_000}, async t => {
   const config = await stackEnv();
   const processes = stackProcesses(config);
+  assert.ok(!processes.compose, "use a dedicated PostgreSQL stack with journey-managed sink and worker for the offline-sink case");
   const app = new pg.Pool({ connectionString: config.APP_DATABASE_URL });
   const db = new pg.Client({ connectionString: stackTarget(stack!).ownerUrl });
   const rider = randomUUID();
   await db.connect();
   try {
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM domain_outbox")).rows[0].n, 0, "fresh fixture required");
     const seed = await seedWard(stackTarget(stack!).ownerUrl, { ...SEED_DEFAULTS, timezone: "UTC", wardName: randomUUID() });
     const ward = seed.wardId;
     const identity = { sessionId: randomUUID(), userId: (await db.query(
@@ -143,6 +145,8 @@ test("a tomorrow-event deadline fires once; cancellation, expiry and elapsed dea
     assert.equal(messages[0]?.message.clientRef,sent.notice_id);
     assert.equal(messages[0]?.message.to,"+12025550148");
     assert.equal(messages[0]?.message.delivery,"mock");
+    const witness = (await db.query("SELECT witness_key_id,witness_mac FROM local_event_reminder_recipient WHERE notice_id=$1",[sent.notice_id])).rows[0];
+    assert.deepEqual(messages[0]?.message.witness,{keyId:witness.witness_key_id,mac:witness.witness_mac});
     assert.deepEqual(await receipts(),rows);
     t.diagnostic(JSON.stringify({live,revision:sent.revision,due:quietDue.toISOString(),cancelled,cancelRevision:2,expired,elapsed,failure,
       notice:sent.notice_id,sinkCount:messages.length,suppressed:3,terminal:"uncertain"}));
