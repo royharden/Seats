@@ -151,3 +151,55 @@ export function loadWorkerConfig(env: Readonly<Record<string, string | undefined
   }
   return { environment, databaseUrl, publicBaseUrl: base, sinkUrl };
 }
+
+// --- Sign-in codes (P3). OTP_PROVIDER selects who sends the one-time code: `local` (the mock sink,
+// the default) or `twilio-verify`. The 555-only phone rule is in force unless the real provider is
+// explicitly selected; the API and the ward seed both ask realPhonesAllowed, nothing else decides it.
+export type OtpProvider = "local" | "twilio-verify";
+type Env = Readonly<Record<string, string | undefined>>;
+
+export function otpProviderOf(env: Env): OtpProvider {
+  const value = env.OTP_PROVIDER;
+  if (value === undefined || value.trim() === "" || value === "local") return "local";
+  if (value === "twilio-verify") return "twilio-verify";
+  throw new ConfigError("OTP_PROVIDER must be local or twilio-verify");
+}
+
+/** The phone-policy switch: true only when the real sign-in provider is explicitly configured. */
+export function realPhonesAllowed(env: Env): boolean {
+  return otpProviderOf(env) === "twilio-verify";
+}
+
+/** Fictional NANP 555-0100..0199 numbers, the only ones the local mock accepts. */
+export const FICTIONAL_PHONE = /^\+1[2-9][0-9]{2}55501[0-9]{2}$/;
+/** Real-format US numbers in E.164: +1NXXNXXXXXX. */
+export const REAL_US_PHONE = /^\+1[2-9][0-9]{2}[2-9][0-9]{6}$/;
+export function signInPhonePattern(env: Env): RegExp {
+  return realPhonesAllowed(env) ? REAL_US_PHONE : FICTIONAL_PHONE;
+}
+
+export interface TwilioVerifyConfig {
+  accountSid: string;
+  authToken: string;
+  serviceSid: string;
+}
+
+/** Read only when OTP_PROVIDER=twilio-verify. Errors name the variable and never print a value. */
+export function loadTwilioVerifyConfig(env: Env): TwilioVerifyConfig {
+  if (environmentOf(env) === "production") throw new ConfigError("OTP_PROVIDER=twilio-verify is refused in production");
+  const shaped = (key: string, pattern: RegExp): string => {
+    const value = required(env, key);
+    if (!pattern.test(value)) throw new ConfigError(`${key} is not well-formed`);
+    return value;
+  };
+  return {
+    accountSid: shaped("TWILIO_ACCOUNT_SID", /^AC[0-9a-fA-F]{32}$/),
+    authToken: shaped("TWILIO_AUTH_TOKEN", /^[0-9a-fA-F]{32}$/),
+    serviceSid: shaped("TWILIO_VERIFY_SERVICE_SID", /^VA[0-9a-fA-F]{32}$/),
+  };
+}
+
+/** Local-real mode may only listen on loopback. */
+export function isLoopbackListenHost(host: string): boolean {
+  return host === "127.0.0.1" || host === "::1" || host === "localhost";
+}
