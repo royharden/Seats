@@ -24,8 +24,9 @@ import {
   seedWards,
   ALL_MIGRATION_VERSIONS, type RetainedSnapshot, snapshotRetained } from "./support.ts";
 
-const PRIOR_COMMIT = "4ce23c6bfda4431dbd03b06de990b072aaba3870";
-const PRIOR_PATH = "Seats-Bts/packages/db/migrations/0001_foundation.sql";
+// Git blob of 0001_foundation.sql as foundation candidate 4ce23c6 committed it. That commit lives only
+// in the private history; the blob id pins the same bytes and resolves in a clone of this repository.
+const PRIOR_BLOB = "6229e9d9b3f6dc693a6d53faea695aa976952949";
 const RETAINED = ["person", "tenant", "membership", "tenant_stream", "tenant_marker", "resource_commitment", "command_receipt", "domain_outbox"];
 let prior: ScratchDatabase;
 let fresh: ScratchDatabase;
@@ -66,7 +67,7 @@ async function catalog(url: string): Promise<unknown> {
 
 before(async () => {
   fixture = await readFixture();
-  priorSql = git("show", `${PRIOR_COMMIT}:${PRIOR_PATH}`);
+  priorSql = git("cat-file", "-p", PRIOR_BLOB);
   const priorDir = await mkdtemp(path.join(tmpdir(), "seats-prior-schema-"));
   await writeFile(path.join(priorDir, "0001_foundation.sql"), priorSql);
 
