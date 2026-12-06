@@ -2,9 +2,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { PROVIDER_NAMES, mergeProviderSettings, providerSummary, stackEnvFromTemplate, wardInputFrom } from "./local-start.ts";
+import { PROVIDER_NAMES, mergeProviderSettings, providerSummary, stackEnvFromTemplate, wardInputFrom, wardMeetinghouseFrom } from "./local-start.ts";
 import { parseEnv, reservationFromEnv } from "./reservation.ts";
 import { SEED_DEFAULTS } from "./seed-ward.ts";
+import { resolveMeetinghouse } from "./ward-meetinghouse.ts";
 
 test("provider summary is all mock by default and prints names, never values", () => {
   assert.equal(providerSummary({}).allMock, true);
@@ -32,6 +33,34 @@ test("ward.local.json overrides the sample ward field by field and refuses unkno
   assert.deepEqual(wardInputFrom("{}"), SEED_DEFAULTS);
   assert.deepEqual(wardInputFrom('{"wardName":"Maple Ward","leaderPhone":"+12025550142"}'), { ...SEED_DEFAULTS, wardName: "Maple Ward", leaderPhone: "+12025550142" });
   for (const bad of ["[]", "not json", '{"joinCode":"x"}', '{"wardName":5}']) assert.throws(() => wardInputFrom(bad), /ward\.local\.json/);
+});
+
+// what_bug_this_catches: an address-only ward file stores the wrong point, geocodes without Geoapify selected,
+// or prints the address or key.
+test("ward.local.json meetinghouse address is geocoded once through a stubbed Geoapify and stored as the stub's point", async () => {
+  const address = "100 Fictional Chapel Road, Sampletown", key = "fake-geoapify-key-0000";
+  const json = JSON.stringify({ wardName: "Maple Ward", meetinghouseAddress: address });
+  assert.deepEqual(wardInputFrom(json), { ...SEED_DEFAULTS, wardName: "Maple Ward" });
+  const spec = wardMeetinghouseFrom(json);
+  const calls: string[] = [];
+  const fetch = async (url: string) => {
+    calls.push(url);
+    return { ok: true, status: 200, json: async () => ({ results: [
+      { place_id: "gp-1", result_type: "building", housenumber: "100", street: "Fictional Chapel Road", city: "Sampletown", lat: 40.0123, lon: -75.0456, rank: { confidence: 0.97 } },
+    ] }) };
+  };
+  const notKeyed = await resolveMeetinghouse(spec, { GEO_PROVIDER: "geoapify" }, { fetch });
+  assert.equal(notKeyed.meetinghouse, null);
+  assert.match(notKeyed.note, /meetinghouse not geocoded: set GEOAPIFY_API_KEY or lat\/lon/);
+  assert.equal(calls.length, 0);
+  const geocoded = await resolveMeetinghouse(spec, { GEO_PROVIDER: "geoapify", GEOAPIFY_API_KEY: key }, { fetch });
+  assert.deepEqual(geocoded.meetinghouse, { address, lat: 40.0123, lon: -75.0456 });
+  assert.equal(new URL(calls[0]!).searchParams.get("text"), address);
+  assert.equal(calls.length, 1);
+  assert.ok(!geocoded.note.includes(address) && !geocoded.note.includes(key) && !notKeyed.note.includes(address));
+  for (const bad of ['{"lat":40,"lon":-75}', '{"meetinghouseAddress":"x","lat":40}', '{"meetinghouseAddress":"x","lat":91,"lon":0}', '{"meetinghouseAddress":"x","lat":"40","lon":0}']) {
+    assert.throws(() => wardMeetinghouseFrom(bad), /ward\.local\.json/);
+  }
 });
 
 test("a stack env file made from the template is a valid reservation with its own names and ports", () => {

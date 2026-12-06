@@ -6,7 +6,8 @@
 // seeds the fictional sample ward once, and prints the web address. It reads two optional,
 // git-ignored files and never prints a value from either:
 //   .env.local                   provider settings (names in .env.local.example, docs/setup/README.md)
-//   infra/local/ward.local.json  the ward and first leader to create instead of the sample ward
+//   infra/local/ward.local.json  the ward and first leader to create instead of the sample ward,
+//                                and optionally its meetinghouse (ward-meetinghouse.ts)
 // The stack's own file, infra/local/environments/<stack>.env, is created from the template on the
 // first run. A provider setting may live in either file; the same name with two different values
 // is refused. With OTP_PROVIDER=twilio-verify the app runs as host processes on 127.0.0.1
@@ -18,7 +19,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import pg from "pg";
 import { realPhonesAllowed } from "../../../packages/shared/src/config.ts";
 import { parseEnv } from "./reservation.ts";
-import { SEED_DEFAULTS, seedWard, stackTarget, type SeedWardInput } from "./seed-ward.ts";
+import { SAMPLE_MEETINGHOUSE, SEED_DEFAULTS, seedWard, stackTarget, type SeedWardInput } from "./seed-ward.ts";
+import { MEETINGHOUSE_KEYS, meetinghouseSpecFrom, resolveMeetinghouse, type MeetinghouseSpec } from "./ward-meetinghouse.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..", "..");
@@ -67,18 +69,29 @@ export function providerSummary(env: Env): { lines: string[]; allMock: boolean }
   return { lines, allMock };
 }
 
-/** ward.local.json: any of the seed's fields over the sample defaults; unknown keys are refused. */
-export function wardInputFrom(json: string): SeedWardInput {
+function wardJson(json: string): Record<string, unknown> {
   let parsed: unknown;
   try { parsed = JSON.parse(json); } catch { throw new Error("ward.local.json is not valid JSON"); }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("ward.local.json must be one JSON object");
+  return parsed as Record<string, unknown>;
+}
+
+/** ward.local.json: any of the seed's fields over the sample defaults; unknown keys are refused.
+ * The meetinghouse fields are read by wardMeetinghouseFrom. */
+export function wardInputFrom(json: string): SeedWardInput {
   const input = { ...SEED_DEFAULTS };
-  for (const [key, value] of Object.entries(parsed)) {
+  for (const [key, value] of Object.entries(wardJson(json))) {
+    if ((MEETINGHOUSE_KEYS as readonly string[]).includes(key)) continue;
     if (!Object.hasOwn(SEED_DEFAULTS, key)) throw new Error(`ward.local.json has an unknown field ${key}`);
     if (typeof value !== "string") throw new Error(`ward.local.json field ${key} must be text`);
     input[key as keyof SeedWardInput] = value;
   }
   return input;
+}
+
+/** The meetinghouse fields of ward.local.json (meetinghouseAddress, optional lat/lon), or null. */
+export function wardMeetinghouseFrom(json: string): MeetinghouseSpec | null {
+  return meetinghouseSpecFrom(wardJson(json));
 }
 
 /** A stack env file from lead.template.env: the stack's own names, database and ports. */
@@ -117,16 +130,31 @@ function runNode(script: string, args: readonly string[], env: NodeJS.ProcessEnv
   if (result.status !== 0) throw new Error(`${path.basename(script)} ${args.join(" ")} stopped with exit code ${result.status}`);
 }
 
-/** Seeds once. A ward of the same name already in the database is left exactly as it is. */
-async function ensureWard(ownerUrl: string, input: SeedWardInput, otpProvider: string | undefined): Promise<{ wardId: string; created: boolean }> {
+/** Seeds once. A ward of the same name already in the database is left as it is, except that a
+ * meetinghouse given in ward.local.json is set on it (geocoded only when it is not already stored). */
+async function ensureWard(ownerUrl: string, input: SeedWardInput, settings: Readonly<Record<string, string>>,
+  spec: MeetinghouseSpec | null): Promise<{ wardId: string; created: boolean; meetinghouseNote: string | null }> {
   const client = new pg.Client({ connectionString: ownerUrl });
   await client.connect();
   try {
-    const existing = await client.query<{ id: string }>("SELECT tenant_id::text AS id FROM tenant WHERE name = $1", [input.wardName.trim()]);
-    if (existing.rows[0]) return { wardId: existing.rows[0].id, created: false };
+    const existing = await client.query<{ id: string; address: string | null; lat: number | null; lon: number | null }>(
+      "SELECT tenant_id::text AS id, meetinghouse_address AS address, meetinghouse_lat AS lat, meetinghouse_lon AS lon FROM tenant WHERE name = $1",
+      [input.wardName.trim()]);
+    const row = existing.rows[0];
+    if (row) {
+      if (spec === null) return { wardId: row.id, created: false, meetinghouseNote: null };
+      const stored = row.address === spec.address && row.lat !== null && (spec.lat === undefined || (row.lat === spec.lat && row.lon === spec.lon));
+      if (stored) return { wardId: row.id, created: false, meetinghouseNote: "Meetinghouse: already set from ward.local.json; unchanged." };
+      const resolved = await resolveMeetinghouse(spec, settings);
+      if (resolved.meetinghouse === null) return { wardId: row.id, created: false, meetinghouseNote: resolved.note.replace("the sample location stays", "the ward's meetinghouse is unchanged") };
+      const { address, lat, lon } = resolved.meetinghouse;
+      await client.query("UPDATE tenant SET meetinghouse_address = $2, meetinghouse_lat = $3, meetinghouse_lon = $4 WHERE tenant_id = $1::uuid", [row.id, address, lat, lon]);
+      return { wardId: row.id, created: false, meetinghouseNote: resolved.note };
+    }
   } finally { await client.end(); }
-  const seeded = await seedWard(ownerUrl, input, { OTP_PROVIDER: otpProvider });
-  return { wardId: seeded.wardId, created: true };
+  const resolved = spec === null ? null : await resolveMeetinghouse(spec, settings);
+  const seeded = await seedWard(ownerUrl, input, { OTP_PROVIDER: settings.OTP_PROVIDER }, resolved?.meetinghouse ?? SAMPLE_MEETINGHOUSE);
+  return { wardId: seeded.wardId, created: true, meetinghouseNote: resolved?.note ?? null };
 }
 
 async function main(argv: readonly string[]): Promise<void> {
@@ -151,7 +179,9 @@ async function main(argv: readonly string[]): Promise<void> {
 
   const wardFile = path.join(here, "..", "ward.local.json");
   const ownWard = existsSync(wardFile);
-  const wardInput = ownWard ? wardInputFrom(readFileSync(wardFile, "utf8")) : SEED_DEFAULTS;
+  const wardText = ownWard ? readFileSync(wardFile, "utf8") : null;
+  const wardInput = wardText === null ? SEED_DEFAULTS : wardInputFrom(wardText);
+  const meetinghouse = wardText === null ? null : wardMeetinghouseFrom(wardText);
   // The sample leader's pretend number can never receive a real code, so real sign-in needs a real ward file.
   if (realSignIn && !ownWard) {
     throw new Error("real sign-in codes are on (OTP_PROVIDER) but there is no infra/local/ward.local.json; create it (docs/setup/README.md) or switch OTP_PROVIDER back to local");
@@ -169,10 +199,11 @@ async function main(argv: readonly string[]): Promise<void> {
   }
 
   const target = stackTarget(stack);
-  const ward = await ensureWard(target.ownerUrl, wardInput, settings.OTP_PROVIDER);
+  const ward = await ensureWard(target.ownerUrl, wardInput, settings, meetinghouse);
   say("");
   say(`Seats is ${realSignIn ? "starting" : "running"}: ${target.webOrigin}/?community=${ward.wardId}`);
   say(`Ward: ${ownWard ? "from infra/local/ward.local.json" : "the fictional sample ward"} (${ward.created ? "created now" : "already in the database, left unchanged"}).`);
+  if (ward.meetinghouseNote !== null) say(ward.meetinghouseNote);
   if (!ownWard && !realSignIn) say(`Sample leader signs in with ${SEED_DEFAULTS.leaderPhone}; the code appears in the fake inbox at ${target.sinkOrigin}/messages`);
   say(summary.allMock ? "Providers: all mock. Nothing real is sent." : "Providers:");
   for (const line of summary.lines) say(line);

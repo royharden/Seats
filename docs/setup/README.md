@@ -21,7 +21,7 @@ The first run builds the app and can take several minutes. When it finishes it p
 
 With no settings filled in, every line says mock: texts and sign-in codes go to a fake inbox, map locations are made up, and only the pretend phone numbers `+1 202 555 0100` to `0199` work. The sample leader signs in with `+12025550101`.
 
-Running `pnpm local:start` again is safe. It restarts anything that stopped and leaves an existing ward exactly as it is.
+Running `pnpm local:start` again is safe. It restarts anything that stopped and leaves an existing ward as it is, apart from the meetinghouse location (see below).
 
 To stop: `pnpm stack down seats-local`. Your data is kept. To back it up, see [backups.md](backups.md).
 
@@ -84,13 +84,16 @@ By default `pnpm local:start` creates a fictional sample ward. To create your ow
   "leaderPhone": "+1XXXXXXXXXX",
   "leaderBirthDate": "YYYY-MM-DD",
   "meetingStart": "11:00",
-  "venue": "<meetinghouse name>"
+  "venue": "<meetinghouse name>",
+  "meetinghouseAddress": "<meetinghouse street address>"
 }
 ```
 
+`meetinghouseAddress` is optional. With a Geoapify key it is looked up once to place the meetinghouse on the map; without one, add `"lat"` and `"lon"` numbers yourself. See [maps.md](maps.md#your-meetinghouse).
+
 Git ignores this file, and the start command never prints what is in it. You or the first leader type the phone number and birth date into it on this computer; do not send them in chat. A real phone number is accepted only when real sign-in codes are switched on; otherwise use a `+1 202 555 01xx` number.
 
-The file is used once, to create the ward. Later changes to it do not alter a ward that already exists; changing the ward name creates another ward beside the first.
+The file is used once, to create the ward. Later changes to it do not alter a ward that already exists, with one exception: a meetinghouse added or changed in the file is set on the existing ward at the next start. Changing the ward name creates another ward beside the first.
 
 Real sign-in codes need this file: with `OTP_PROVIDER=twilio-verify` and no `ward.local.json`, `pnpm local:start` stops and says so, because the sample leader's pretend number can never receive a real code.
 
