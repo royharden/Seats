@@ -76,7 +76,7 @@ One GeoJSON file (`something.geojson`) or KML file (`something.kml`) containing 
 - every ring closed (its last point repeats its first) with at least 4 points;
 - at most 1 MB and 10,000 points.
 
-From a KML file Seats takes only the shapes (polygons); pins, lines, names and colours in the same file are ignored. Shapefiles and pictures are not accepted.
+From a KML file Seats takes only the shapes (polygons); pins, lines, names and colours in the same file are ignored. Every shape in the file is drawn as part of the ward, so the file should hold only the ward outline (remove any other shapes you drew, such as a car park, before exporting). Shapefiles and pictures are not accepted.
 
 **Have a KML?** Export your outline as KML from Google My Maps (the three-dot menu, then "Export to KML/KMZ", ticking "Export as KML"), Google Earth ("Save place as", KML), or your county GIS site. Then run the import command below with the `.kml` file in place of the `.geojson` one. A KMZ file is a zipped KML: choose KML instead, or unzip it and use the `doc.kml` inside.
 

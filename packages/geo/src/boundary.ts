@@ -112,14 +112,16 @@ export function parseWardBoundaryKml(text: string): BoundaryParse {
   const tag = (name: string) => `<(?:[\\w-]+:)?${name}\\b[^>]*>([\\s\\S]*?)<\\/(?:[\\w-]+:)?${name}>`;
   const polygons: unknown[] = [];
   for (const polygon of body.matchAll(new RegExp(tag("Polygon"), "gi"))) {
-    const ring = (block: string) => {
-      const coordinates = new RegExp(tag("coordinates"), "i").exec(block)?.[1] ?? "";
-      return coordinates.trim().split(/\s+/).filter(Boolean).map((tuple) => tuple.split(",").slice(0, 2).map(Number));
-    };
+    // A tuple with an empty part (for example "-75.03, 39.98" with a space after the comma) becomes
+    // NaN, so validation refuses it as "not a [longitude, latitude] pair" instead of reading 0.
+    const ring = (coordinates: string) => coordinates.trim().split(/\s+/).filter(Boolean)
+      .map((tuple) => tuple.split(",").slice(0, 2).map((part) => (part.trim() === "" ? NaN : Number(part))));
+    const rings = (block: string) => [...block.matchAll(new RegExp(tag("coordinates"), "gi"))].map((match) => ring(match[1]!));
     const outer = new RegExp(tag("outerBoundaryIs"), "i").exec(polygon[1]!)?.[1];
     if (outer === undefined) return fail(`Polygon ${polygons.length + 1} in the KML file has no outer boundary.`);
-    const inner = [...polygon[1]!.matchAll(new RegExp(tag("innerBoundaryIs"), "gi"))].map((match) => ring(match[1]!));
-    polygons.push([ring(outer), ...inner]);
+    // Every LinearRing inside each innerBoundaryIs is a hole; some exporters put several in one.
+    const inner = [...polygon[1]!.matchAll(new RegExp(tag("innerBoundaryIs"), "gi"))].flatMap((match) => rings(match[1]!));
+    polygons.push([ring(new RegExp(tag("coordinates"), "i").exec(outer)?.[1] ?? ""), ...inner]);
   }
   if (polygons.length === 0) return fail("The KML file has no polygon. Draw the ward outline as a shape (polygon), not as pins or a line, and export it again.");
   return validateWardGeometry(polygons.length === 1 ? { type: "Polygon", coordinates: polygons[0] } : { type: "MultiPolygon", coordinates: polygons });
