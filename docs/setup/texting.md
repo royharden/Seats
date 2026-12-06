@@ -7,13 +7,14 @@ Seats sends ride texts (ride notices and event reminders) through one of two rou
 
 You switch between them with one setting. With nothing set, Seats behaves exactly as before and uses the sink.
 
-## Before real texts can reach real phones
+## Ride texts do not reach real phones yet
 
-Three things must all be true. The setting on this page is only the first.
+**No setting yet lets ride texts reach a real phone.** Even with Twilio switched on here, Seats still sends ride notices and event reminders only to fictional 555 test numbers. That safety rule is built into the worker and the database, and nothing on this page or in `sign-in.md` lifts it. (The real sign-in setting in `sign-in.md` lets real numbers sign in; it does not change who receives ride texts.) Twilio refuses 555 numbers, so in practice nobody receives a ride text yet.
 
-1. Twilio is switched on here (`SMS_PROVIDER=twilio` and the values below).
-2. Your Twilio sender is approved. Carriers block or filter texts from an unregistered sender. This is item A3 in the owner report (`OWNER-ACTIONS-TO-WORKING-20261205.md`).
-3. Real phone numbers are switched on. Until the real sign-in setting is on (see `sign-in.md`), Seats still only texts fictional 555 test numbers, even in twilio mode. Twilio will refuse those numbers, so nobody receives anything.
+What this page gives you now: everything Twilio needs is in place, so later it is a settings change, not a rebuild. Real ride texts will need two more things:
+
+1. Lifting the 555-only rule for ride texts. That is a separate piece of work the team has not done yet.
+2. An approved Twilio sender. Carriers block or filter texts from an unregistered sender. This is item A3 in the owner report (`OWNER-ACTIONS-TO-WORKING-20261205.md`).
 
 Seats still refuses to start with these settings when `SEATS_ENV=production`. This page is for running Seats on your own machine.
 
