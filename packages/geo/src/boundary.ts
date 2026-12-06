@@ -49,6 +49,11 @@ export function parseWardBoundary(text: string): BoundaryParse {
   } catch {
     return fail("The file is not valid JSON. Export the outline as GeoJSON (.geojson) and try again.");
   }
+  return validateWardGeometry(parsed);
+}
+
+/** Validates an already-parsed GeoJSON value (also used for the geometry built from a KML file). */
+function validateWardGeometry(parsed: unknown): BoundaryParse {
   const geometry = geometryOf(parsed);
   if (typeof geometry === "string") return fail(geometry);
   if (geometry.type !== "Polygon" && geometry.type !== "MultiPolygon") {
@@ -88,4 +93,41 @@ export function parseWardBoundary(text: string): BoundaryParse {
   }
   const outline: WardOutline = geometry.type === "Polygon" ? { type: "Polygon", coordinates: out[0]! } : { type: "MultiPolygon", coordinates: out };
   return { ok: true, outline, polygons: out.length, vertices };
+}
+
+/**
+ * KML import (P13): reads only the polygon subset of a KML file (Google My Maps, Google Earth,
+ * county GIS exports). Every <Polygon> anywhere in the file is kept, including those inside
+ * <MultiGeometry> and <Folder>; points, lines, placemark names, styles and everything else are
+ * ignored. Each polygon's <outerBoundaryIs> and <innerBoundaryIs> LinearRing coordinates
+ * ("lon,lat[,alt]" tuples separated by whitespace) become one GeoJSON polygon, and the result then
+ * goes through exactly the same validation as a GeoJSON file. One polygon is stored as a Polygon,
+ * several as a MultiPolygon. No dependency: a minimal reader for this subset, not a general KML parser.
+ */
+export function parseWardBoundaryKml(text: string): BoundaryParse {
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes > BOUNDARY_MAX_BYTES) return fail(`The file is too large: ${bytes} bytes (the limit is ${BOUNDARY_MAX_BYTES} bytes, 1 MB). Simplify the outline and try again.`);
+  const body = text.replace(/<!--[\s\S]*?-->/g, "");
+  if (!/<(?:[\w-]+:)?kml\b/i.test(body)) return fail("The file is not KML: it has no <kml> element. Export the outline as KML (.kml) or GeoJSON (.geojson) and try again.");
+  const tag = (name: string) => `<(?:[\\w-]+:)?${name}\\b[^>]*>([\\s\\S]*?)<\\/(?:[\\w-]+:)?${name}>`;
+  const polygons: unknown[] = [];
+  for (const polygon of body.matchAll(new RegExp(tag("Polygon"), "gi"))) {
+    // A tuple with an empty part (for example "-75.03, 39.98" with a space after the comma) becomes
+    // NaN, so validation refuses it as "not a [longitude, latitude] pair" instead of reading 0.
+    const ring = (coordinates: string) => coordinates.trim().split(/\s+/).filter(Boolean)
+      .map((tuple) => tuple.split(",").slice(0, 2).map((part) => (part.trim() === "" ? NaN : Number(part))));
+    const rings = (block: string) => [...block.matchAll(new RegExp(tag("coordinates"), "gi"))].map((match) => ring(match[1]!));
+    const outer = new RegExp(tag("outerBoundaryIs"), "i").exec(polygon[1]!)?.[1];
+    if (outer === undefined) return fail(`Polygon ${polygons.length + 1} in the KML file has no outer boundary.`);
+    // Every LinearRing inside each innerBoundaryIs is a hole; some exporters put several in one.
+    const inner = [...polygon[1]!.matchAll(new RegExp(tag("innerBoundaryIs"), "gi"))].flatMap((match) => rings(match[1]!));
+    polygons.push([ring(new RegExp(tag("coordinates"), "i").exec(outer)?.[1] ?? ""), ...inner]);
+  }
+  if (polygons.length === 0) return fail("The KML file has no polygon. Draw the ward outline as a shape (polygon), not as pins or a line, and export it again.");
+  return validateWardGeometry(polygons.length === 1 ? { type: "Polygon", coordinates: polygons[0] } : { type: "MultiPolygon", coordinates: polygons });
+}
+
+/** Chooses the reader by file name: .kml is read as KML, anything else as GeoJSON. */
+export function parseWardBoundaryFile(fileName: string, text: string): BoundaryParse {
+  return /\.kml$/i.test(fileName) ? parseWardBoundaryKml(text) : parseWardBoundary(text);
 }

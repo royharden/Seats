@@ -17,11 +17,11 @@ Geoapify is the service Seats uses to turn a typed address into a map point and 
 | `GEO_PROVIDER` | Chooses where addresses and drive times come from. | `fixture` (the default: made-up sample data, no network) or `geoapify` |
 | `GEOAPIFY_API_KEY` | Your Geoapify key. Only read when `GEO_PROVIDER=geoapify`. | The key from your Geoapify account |
 
-Today these two settings are read only by the address-lookup code itself, not by the running stack (see "What works today" below). When that code is asked for Geoapify and the key is missing, it refuses with a message naming `GEOAPIFY_API_KEY`. It never prints the key.
+Today `pnpm local:start` uses these two settings only to look up your meetinghouse (see "Your meetinghouse" below). Nothing else in the running app reads them yet (see "What works today"). Seats never prints the key: the start output only says whether it is set.
 
 ### Where the key goes
 
-Put both lines in your stack's environment file, `infra/local/environments/<name>.env` (for example `seats-demo.env`). That file is ignored by Git. You can also keep a copy of the key in the private `.creds` folder at the project root for safekeeping.
+Put both lines in `.env.local` at the repository root (see [README.md](README.md)), or in your stack's environment file, `infra/local/environments/<name>.env`. Both files are ignored by Git. You can also keep a copy of the key in the private `.creds` folder at the project root for safekeeping.
 
 ```
 GEO_PROVIDER=geoapify
@@ -30,20 +30,27 @@ GEOAPIFY_API_KEY=<your key>
 
 ### Switching on and off
 
-- **To use Geoapify:** add the two lines above, then restart the stack (`pnpm stack down <name>`, then `pnpm stack up <name>`).
-- **To go back to sample data:** set `GEO_PROVIDER=fixture`, or delete the `GEO_PROVIDER` line, and restart the stack. You can leave the key line in place; it is ignored.
+- **To use Geoapify:** add the two lines above, then run `pnpm local:start` again.
+- **To go back to sample data:** set `GEO_PROVIDER=fixture`, or blank the `GEO_PROVIDER` line, and run `pnpm local:start` again. You can leave the key line in place; it is ignored.
 
 ### What works today
 
-The Geoapify address lookup and drive-time code is built and tested against recorded sample responses. The running app does not read `GEO_PROVIDER` yet: the local ride-planning screens still use a fixed sample point for every pickup, so setting the key changes nothing on screen and nothing refuses at startup. Connecting the planning screens to Geoapify is a listed follow-up; once that is done, the steps on this page are all you need.
+- **Your meetinghouse:** with Geoapify switched on, `pnpm local:start` looks up the meetinghouse address from your ward file once and stores its map point (below).
+- **Pickups and drive times:** not yet. The local ride-planning screens still use a fixed sample point for every pickup, so the key changes nothing there. Connecting them to Geoapify is a listed follow-up.
 
 Geoapify asks that its results be credited. Seats stores the line "Powered by Geoapify. Data © OpenStreetMap contributors." with every result.
 
-### Setting the real meetinghouse
+### Your meetinghouse
 
-A ward records its meetinghouse as an address and a map point (latitude and longitude). A new sample ward gets an invented meetinghouse so the screens have something to show.
+1. In `infra\local\ward.local.json` (see [README.md](README.md)), add `"meetinghouseAddress": "<street address>"`. If you have no Geoapify key, also add `"lat": <latitude>, "lon": <longitude>` (plain decimal numbers, such as the ones a map app shows when you press and hold on a spot).
+2. Run `pnpm local:start`. With lat/lon it stores them as given; otherwise, with Geoapify on, it looks the address up once and stores the point; otherwise the sample location stays and it prints "meetinghouse not geocoded: set GEOAPIFY_API_KEY or lat/lon".
+3. This also works after the ward already exists: the start output says whether the meetinghouse was set, looked up, or left as it was. The address never leaves this computer except to Geoapify, and is never printed.
 
-To use the real one when you create a ward:
+A ward records its meetinghouse as an address and a map point (latitude and longitude). A ward with no meetinghouse in its file keeps an invented sample location so the map has something to show.
+
+#### Without `pnpm local:start`
+
+When you seed a ward by hand instead:
 
 1. Create a small file somewhere outside the code folder, or in the private `.creds` folder, for example `meetinghouse.json`:
 
@@ -69,14 +76,16 @@ Leaders have a **Ward map** screen. It shows a pin at the meetinghouse and, if y
 
 ### What file Seats accepts
 
-One GeoJSON file (usually named `something.geojson`) containing the ward outline:
+One GeoJSON file (`something.geojson`) or KML file (`something.kml`) containing the ward outline:
 
 - a `Polygon` or `MultiPolygon` (a bare shape, a single Feature, or a FeatureCollection holding exactly one feature);
 - ordinary GPS coordinates (WGS84, also called EPSG:4326), written longitude first, then latitude;
 - every ring closed (its last point repeats its first) with at least 4 points;
 - at most 1 MB and 10,000 points.
 
-KML, shapefiles and pictures are not accepted. Most mapping tools can export GeoJSON.
+From a KML file Seats takes only the shapes (polygons); pins, lines, names and colours in the same file are ignored. Every shape in the file is drawn as part of the ward, so the file should hold only the ward outline (remove any other shapes you drew, such as a car park, before exporting). Shapefiles and pictures are not accepted.
+
+**Have a KML?** Export your outline as KML from Google My Maps (the three-dot menu, then "Export to KML/KMZ", ticking "Export as KML"), Google Earth ("Save place as", KML), or your county GIS site. Then run the import command below with the `.kml` file in place of the `.geojson` one. A KMZ file is a zipped KML: choose KML instead, or unzip it and use the `doc.kml` inside.
 
 ### Where to get an outline
 
@@ -85,7 +94,7 @@ KML, shapefiles and pictures are not accepted. Most mapping tools can export Geo
 - **County GIS.** If the ward follows streets or county lines, the county's public GIS site may have shapes you can export.
 - **Draw it by hand.** Open <https://geojson.io>, draw the outline with the polygon tool, and choose Save, then GeoJSON. Close enough is fine: it is only a picture.
 
-Do not trace or screenshot Google Maps.
+Do not trace or screenshot Google Maps. Drawing your own outline in Google My Maps and exporting it as KML is fine.
 
 ### How to import it
 
@@ -100,4 +109,4 @@ node --import tsx infra/local/src/import-boundary.ts <your-stack> "C:\Users\you\
 - If the file has a problem, nothing is saved and the command says what is wrong (for example "ring 1 is not closed" or "point 3 is out of range"). Check first that each point is written longitude first, then latitude. A swapped pair is not always caught: if both numbers happen to be valid either way round, the outline imports but shows up in the wrong part of the world.
 - Running the command again replaces the outline. There is no outline until you import one; the map then shows just the meetinghouse pin.
 
-To try it first with made-up data, import the sample file `packages/geo/fixtures/sample-ward-boundary.fake.geojson` (a fictional square, not a real boundary).
+To try it first with made-up data, import the sample file `packages/geo/fixtures/sample-ward-boundary.fake.geojson` or `packages/geo/fixtures/sample-ward-boundary.fake.kml` (the same fictional square, not a real boundary).

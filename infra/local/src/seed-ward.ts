@@ -67,14 +67,19 @@ export interface Meetinghouse {
 /** The default sample meetinghouse: an invented address at the synthetic local point. Not a real place. */
 export const SAMPLE_MEETINGHOUSE: Meetinghouse = { address: "100 Sample Chapel Way, Riverside (fictional sample)", lat: 40, lon: -75 };
 
+/** Checks a meetinghouse. Messages name the field and the rule, never the value. */
+export function checkMeetinghouse(value: { address?: unknown; lat?: unknown; lon?: unknown }, where: string): Meetinghouse {
+  const { address, lat, lon } = value;
+  if (typeof address !== "string" || !address.trim()) throw new Error(`${where} needs a non-empty address`);
+  if (typeof lat !== "number" || !(lat >= -90 && lat <= 90)) throw new Error(`${where} needs lat between -90 and 90`);
+  if (typeof lon !== "number" || !(lon >= -180 && lon <= 180)) throw new Error(`${where} needs lon between -180 and 180`);
+  return { address: address.trim(), lat, lon };
+}
+
 /** Reads a meetinghouse from a local, untracked JSON file: {"address": "...", "lat": 0, "lon": 0}. */
 export function readMeetinghouseFile(file: string): Meetinghouse {
   const value = JSON.parse(readFileSync(file, "utf8")) as Partial<Meetinghouse> | null;
-  const { address, lat, lon } = value ?? {};
-  if (typeof address !== "string" || !address.trim()) throw new Error("meetinghouse file needs a non-empty address");
-  if (typeof lat !== "number" || !(lat >= -90 && lat <= 90)) throw new Error("meetinghouse file needs lat between -90 and 90");
-  if (typeof lon !== "number" || !(lon >= -180 && lon <= 180)) throw new Error("meetinghouse file needs lon between -180 and 180");
-  return { address: address.trim(), lat, lon };
+  return checkMeetinghouse(value ?? {}, "meetinghouse file");
 }
 
 function envValue(text: string, key: string): string {
