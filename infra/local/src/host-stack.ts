@@ -69,7 +69,8 @@ const services: Record<string, { script: string; env: Record<string, string> }> 
 };
 // P8: with SMS_PROVIDER=twilio the worker runs here too, so ride texts go out in the same
 // loopback-only run as real sign-in (docs/setup/texting.md). Without it, nothing changes.
-if (values.get("SMS_PROVIDER") === "twilio") {
+// local-start.ts passes .env.local settings in the environment, so look there as well as in the file.
+if ((values.get("SMS_PROVIDER") || process.env.SMS_PROVIDER) === "twilio") {
   const texting = Object.fromEntries(["SMS_PROVIDER", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_MESSAGING_SERVICE_SID",
     "SMS_SUBMISSION_WITNESS_KEY", "SMS_WEBHOOK_PUBLIC_URL", "OTP_PROVIDER"].flatMap((key) => (values.get(key) ? [[key, values.get(key)!]] : [])));
   services.worker = { script: "apps/worker/src/main.ts", env: {
