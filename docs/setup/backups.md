@@ -58,7 +58,12 @@ Then stop the test copy:
 pnpm stack down seats-restore-check
 ```
 
-That stops it and keeps its data. The next test needs a different name (for example `seats-restore-check-2`), because restore refuses a name that already exists, and refuses to restore over a database that holds data. To remove an old test copy for good, ask the team.
+That stops it and keeps its data. A test copy also keeps its name and its ports, even when stopped. So the next test needs:
+
+- a different name (for example `seats-restore-check-2`), because restore refuses a name that already exists and refuses to restore over a database that holds data, and
+- four other port numbers, for example `--ports 20284,20285,20286,20287`. If the ports are already taken, restore stops before creating anything and says so.
+
+To remove an old test copy for good (which frees its name and ports), ask the team.
 
 ## Limits
 

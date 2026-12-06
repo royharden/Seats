@@ -17,7 +17,7 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parseEnv } from "./reservation.ts";
+import { assertNoOverlap, loadEnvironments, parseEnv, reservationFromEnv } from "./reservation.ts";
 import { stackEnvFromTemplate } from "./local-start.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -162,6 +162,15 @@ async function restore(argv: readonly string[]): Promise<void> {
   const template = stackEnvFromTemplate(readFileSync(path.join(environments, "lead.template.env"), "utf8"), into, ports)
     .replace(`POSTGRES_USER=${database}`, `POSTGRES_USER=${owner}`).replaceAll(`postgres://${database}:`, `postgres://${owner}:`)
     .replace("# Created by pnpm local:start", `# Created by pnpm local:restore from ${path.basename(dump)}`);
+  // Same port check stack.ts makes, but before the file exists, so a clash leaves nothing behind.
+  const reservation = reservationFromEnv(parseEnv(template));
+  for (const existing of await loadEnvironments(environments)) {
+    try {
+      assertNoOverlap(reservation, existing.reservation);
+    } catch (error) {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}; nothing was created. Add --ports with four other numbers (web,api,sink,postgres)`);
+    }
+  }
   writeFileSync(envFile, template, { flag: "wx" });
   const say = (line: string) => process.stdout.write(`${line}\n`);
   const leftAsIs = (why: string): never => {
