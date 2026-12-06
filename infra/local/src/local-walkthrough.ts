@@ -284,14 +284,28 @@ async function main(argv: readonly string[]): Promise<void> {
     say(`  ${driver.name} offered to drive to church on Sunday ${sunday.localDate}.`);
   };
   const publish = async (sunday: typeof sundayA) => {
-    const board = await leader.call("GET", `/v1/dispatch/occurrences/${sunday.occurrenceId}`);
-    const prepared = await leader.call("POST", `/v1/dispatch/occurrences/${sunday.occurrenceId}/prepare`,
-      leader.command(String(board.tenantVersion), { mode: "weekly_automatic" }));
-    const expected = prepared.expected as Json;
-    const done = await leader.call("POST", `/v1/dispatch/occurrences/${sunday.occurrenceId}/publish`,
-      leader.command(String(expected.tenant), { mode: "weekly_automatic", proposalId: prepared.proposalId, expected }));
-    if (done.family !== "committed") throw new Error(`publishing Sunday ${sunday.localDate} answered ${String(done.family)}`);
-    say(`  The leader prepared the plan for Sunday ${sunday.localDate} (${String(prepared.coveredLegs)} ride covered, ${String(prepared.unmetLegs)} left for leaders) and published it.`);
+    const attempt = async () => {
+      const board = await leader.call("GET", `/v1/dispatch/occurrences/${sunday.occurrenceId}`);
+      const prepared = await leader.call("POST", `/v1/dispatch/occurrences/${sunday.occurrenceId}/prepare`,
+        leader.command(String(board.tenantVersion), { mode: "weekly_automatic" }));
+      const expected = prepared.expected as Json;
+      const done = await leader.call("POST", `/v1/dispatch/occurrences/${sunday.occurrenceId}/publish`,
+        leader.command(String(expected.tenant), { mode: "weekly_automatic", proposalId: prepared.proposalId, expected }));
+      return { prepared, done };
+    };
+    let result;
+    try {
+      result = await attempt();
+    } catch (error) {
+      // A freshly started API can refuse its very first publish (409 temporarily_unavailable) while
+      // it warms up; the same request succeeds moments later. Retry once, and say so.
+      if (!(error instanceof Error && /publish answered 409 \{"family":"temporarily_unavailable"\}/.test(error.message))) throw error;
+      say("  (The app refused the first publish as temporarily unavailable, as a freshly started stack sometimes does; trying once more.)");
+      await sleep(3000);
+      result = await attempt();
+    }
+    if (result.done.family !== "committed") throw new Error(`publishing Sunday ${sunday.localDate} answered ${String(result.done.family)}`);
+    say(`  The leader prepared the plan for Sunday ${sunday.localDate} (${String(result.prepared.coveredLegs)} ride covered, ${String(result.prepared.unmetLegs)} left for leaders) and published it.`);
   };
   await offer(sundayA);
   await publish(sundayA);
