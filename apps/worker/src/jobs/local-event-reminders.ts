@@ -1,10 +1,10 @@
 import type pg from "pg";
 import { render, type Locale } from "../../../../packages/i18n/src/index.ts";
-import type { LocalHttpProvider } from "../../../../packages/sms/src/local-http-provider.ts";
+import type { SmsProvider } from "../../../../packages/domain/messaging/src/support.ts";
 
 /** Each claim commits before provider I/O. An uncertain result remains terminal so a
  * restarted worker cannot send a second reminder for the same event revision and rider. */
-export async function dispatchLocalEventReminders(pool: pg.Pool, provider: LocalHttpProvider): Promise<void> {
+export async function dispatchLocalEventReminders(pool: pg.Pool, provider: SmsProvider): Promise<void> {
   await pool.query("SELECT public.seats_tick_local_event_reminders()");
   const claimed = await pool.query<{notice: string; destination: string; locale: Locale}>(
     "SELECT notice,destination,locale FROM public.seats_claim_local_event_reminders()");
@@ -20,7 +20,9 @@ export async function dispatchLocalEventReminders(pool: pg.Pool, provider: Local
       if (!stored.rows[0]?.ok) throw new Error("Local event reminder witness was not stored");
       try {
         const result = await provider.submit({ ...submission, witness });
-        state = result.kind === "accepted" ? "sent" : result.kind === "lost_response" ? "uncertain" : "failed";
+        // "created" is a real provider's receipt; one it already reports as failed is not sent.
+        state = result.kind === "accepted" || (result.kind === "created" && result.status !== "failed" && result.status !== "undelivered")
+          ? "sent" : result.kind === "lost_response" ? "uncertain" : "failed";
       } catch {
         state = "uncertain";
       }
@@ -33,7 +35,7 @@ export async function dispatchLocalEventReminders(pool: pg.Pool, provider: Local
 /** A slow provider or database tick may outlive its interval. Keep one tick in flight per worker. */
 export function startLocalEventReminderRelease(
   pool: pg.Pool,
-  provider: LocalHttpProvider,
+  provider: SmsProvider,
   options: {log?: (event: Record<string, unknown>) => void; intervalMs?: number},
 ): {stop(): void} {
   let running = false;

@@ -1,6 +1,7 @@
 export { fixedClock, systemClock } from "./clock.ts";
 export type { Clock } from "./clock.ts";
-export { ConfigError, loadRuntimeConfig, loadWorkerConfig, looksLikePlaceholder } from "./config.ts";
+export { ConfigError, loadRuntimeConfig, loadSmsConfig, loadWorkerConfig, looksLikePlaceholder } from "./config.ts";
+export type { SmsConfig } from "./config.ts";
 export type { RuntimeConfig, SeatsEnvironment } from "./config.ts";
 export { FICTIONAL_PHONE, REAL_US_PHONE, isLoopbackListenHost, loadTwilioVerifyConfig, otpProviderOf, realPhonesAllowed, signInPhonePattern } from "./config.ts";
 export type { OtpProvider, TwilioVerifyConfig } from "./config.ts";

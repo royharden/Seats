@@ -3,7 +3,8 @@ import { withTransaction } from "@seats/db";
 import { createPublicationWorkerRpc, type PublicationWorkerRpcLease, type PublicationEnqueueResult } from "../bootstrap/publication-worker-rpc.ts";
 import type { Pool } from "pg";
 import { createPublicationSourceScopeResolver, type PublicationWorkerSourceScope } from "../bootstrap/publication-source-scope.ts";
-import { createLocalHttpProvider, type LocalHttpProvider, type LocalHttpProviderOptions } from "../../../../packages/sms/src/local-http-provider.ts";
+import { createLocalHttpProvider, type LocalHttpProviderOptions } from "../../../../packages/sms/src/local-http-provider.ts";
+import type { SmsProvider } from "../../../../packages/domain/messaging/src/support.ts";
 
 /** The host root owns the scoped SQL role, current-recipient checks, durable transitions
  * and reconciliation. Queue payloads cannot supply a binding or a provider destination. */
@@ -12,9 +13,11 @@ export interface LocalPublicationBinding {
   holderId: string;
   /** Loopback origin for the local provider when SINK_URL is another stack container. */
   sinkUrl?: string;
+  /** Set only when SMS_PROVIDER selects a real provider; absent means the local sink. */
+  provider?: SmsProvider;
   finalizePrepared(rpc: ReturnType<typeof createPublicationWorkerRpc>, lease: PublicationWorkerRpcLease,
     attemptId: string): Promise<PublicationEnqueueResult | null>;
-  dispatchCommitted(source: PublicationWorkerSourceScope, provider: LocalHttpProvider): Promise<void>;
+  dispatchCommitted(source: PublicationWorkerSourceScope, provider: SmsProvider): Promise<void>;
 }
 
 type ReceiptObservation = { outcome: "unresolved" } | { outcome: "confirmed_enqueue"; intentId: string };
@@ -50,7 +53,7 @@ export function createLocalPublicationConsumer(
   pool: Pool, environment: "local" | "test", sinkUrl: string, binding: LocalPublicationBinding,
 ) {
   const resolve = createPublicationSourceScopeResolver(pool);
-  const provider = createLocalHttpProvider({ ...binding.transport, environment, sinkUrl });
+  const provider = binding.provider ?? createLocalHttpProvider({ ...binding.transport, environment, sinkUrl });
   return async (sourceOutboxId: string): Promise<void> => {
     const source = await resolve(sourceOutboxId);
     if (!source) throw new Error("Stored publication source unavailable");

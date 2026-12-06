@@ -230,3 +230,33 @@ export function loadTwilioWebhookConfig(env: Readonly<Record<string, string | un
   if (!/^[0-9a-fA-F]{32}$/.test(authToken)) throw new ConfigError("TWILIO_AUTH_TOKEN is not well-formed");
   return { authToken, publicUrl: `${url.origin}${url.pathname.replace(/\/+$/, "")}` };
 }
+
+// Outbound texts (P2). The sink is the default; Twilio runs only when SMS_PROVIDER=twilio and
+// every value below is present and well-formed. Errors name the variable and never echo a value.
+export type SmsConfig =
+  | { provider: "sink" }
+  | { provider: "twilio"; accountSid: string; authToken: string; messagingServiceSid: string;
+      /** 64 hex characters: a locally generated key, never issued by Twilio. */
+      submissionWitnessKey: string };
+
+const SMS_TWILIO_SHAPES: readonly (readonly [string, RegExp, string])[] = [
+  ["TWILIO_ACCOUNT_SID", /^AC[0-9a-fA-F]{32}$/, "must be AC followed by 32 hex characters"],
+  // Same shape P3's loadTwilioVerifyConfig requires for this shared name.
+  ["TWILIO_AUTH_TOKEN", /^[0-9a-fA-F]{32}$/, "must be 32 hex characters"],
+  ["TWILIO_MESSAGING_SERVICE_SID", /^MG[0-9a-fA-F]{32}$/, "must be MG followed by 32 hex characters"],
+  ["SMS_SUBMISSION_WITNESS_KEY", /^[0-9a-f]{64}$/, "must be 64 lowercase hex characters"],
+];
+
+export function loadSmsConfig(env: Readonly<Record<string, string | undefined>>): SmsConfig {
+  const provider = env.SMS_PROVIDER;
+  if (provider === undefined || provider === "" || provider === "sink") return { provider: "sink" };
+  if (provider !== "twilio") throw new ConfigError("SMS_PROVIDER must be sink or twilio");
+  if (env.SEATS_ENV === "production") throw new ConfigError("SMS_PROVIDER=twilio is refused in production");
+  for (const [key, shape, rule] of SMS_TWILIO_SHAPES) {
+    const value = env[key];
+    if (value === undefined || value === "") throw new ConfigError(`${key} is required when SMS_PROVIDER=twilio`);
+    if (!shape.test(value)) throw new ConfigError(`${key} ${rule}`);
+  }
+  return { provider: "twilio", accountSid: env.TWILIO_ACCOUNT_SID!, authToken: env.TWILIO_AUTH_TOKEN!,
+    messagingServiceSid: env.TWILIO_MESSAGING_SERVICE_SID!, submissionWitnessKey: env.SMS_SUBMISSION_WITNESS_KEY! };
+}
