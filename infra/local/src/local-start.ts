@@ -1,0 +1,180 @@
+// One-command local start: a thin wrapper over stack.ts, host-stack.ts and seed-ward.ts.
+//
+//   pnpm local:start [stack] [--ports web,api,sink,postgres]
+//
+// With no arguments and no settings it starts the `seats-local` stack with every provider mocked,
+// seeds the fictional sample ward once, and prints the web address. It reads two optional,
+// git-ignored files and never prints a value from either:
+//   .env.local                   provider settings (names in .env.local.example, docs/setup/README.md)
+//   infra/local/ward.local.json  the ward and first leader to create instead of the sample ward
+// The stack's own file, infra/local/environments/<stack>.env, is created from the template on the
+// first run. A provider setting may live in either file; the same name with two different values
+// is refused. With OTP_PROVIDER=twilio-verify the app runs as host processes on 127.0.0.1
+// (docs/setup/sign-in.md) and this command stays in the foreground until Ctrl+C.
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import pg from "pg";
+import { realPhonesAllowed } from "../../../packages/shared/src/config.ts";
+import { parseEnv } from "./reservation.ts";
+import { SEED_DEFAULTS, seedWard, stackTarget, type SeedWardInput } from "./seed-ward.ts";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "..", "..", "..");
+const DEFAULT_STACK = "seats-local";
+// This laptop's reserved numbers for the default stack (machine port ledger, SEATS/local).
+const DEFAULT_PORTS = { web: 20272, api: 20273, sink: 20274, postgres: 20275 } as const;
+type Ports = Record<keyof typeof DEFAULT_PORTS, number>;
+type Env = Readonly<Record<string, string | undefined>>;
+
+/** Every provider setting, by name. Selectors map their values to mock or real. */
+export const PROVIDER_SELECTORS = {
+  SMS_PROVIDER: { label: "Ride texts", mock: "sink", real: "twilio", needs: ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_MESSAGING_SERVICE_SID", "SMS_SUBMISSION_WITNESS_KEY"] },
+  OTP_PROVIDER: { label: "Sign-in codes", mock: "local", real: "twilio-verify", needs: ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_VERIFY_SERVICE_SID"] },
+  GEO_PROVIDER: { label: "Addresses and drive times", mock: "fixture", real: "geoapify", needs: ["GEOAPIFY_API_KEY"] },
+} as const;
+export const PROVIDER_NAMES: readonly string[] = [...new Set([...Object.keys(PROVIDER_SELECTORS),
+  ...Object.values(PROVIDER_SELECTORS).flatMap((selector) => [...selector.needs]), "SMS_WEBHOOK_PUBLIC_URL"])];
+
+const isSet = (value: string | undefined) => value !== undefined && value.trim() !== "";
+
+/** Provider settings from .env.local and the stack file, as one set. Errors name a variable, never a value. */
+export function mergeProviderSettings(local: Env, stackFile: Env): Record<string, string> {
+  const merged: Record<string, string> = {};
+  for (const name of PROVIDER_NAMES) {
+    const a = local[name], b = stackFile[name];
+    if (isSet(a) && isSet(b) && a !== b) throw new Error(`${name} is set to two different values (.env.local and the stack env file); keep one`);
+    const value = isSet(a) ? a : b;
+    if (isSet(value)) merged[name] = value!;
+  }
+  return merged;
+}
+
+/** What to print: setting names and mock/real/set/MISSING only. */
+export function providerSummary(env: Env): { lines: string[]; allMock: boolean } {
+  const lines: string[] = [];
+  let allMock = true;
+  for (const [name, selector] of Object.entries(PROVIDER_SELECTORS)) {
+    const value = env[name];
+    if (!isSet(value) || value === selector.mock) { lines.push(`  ${selector.label}: mock (${name})`); continue; }
+    if (value !== selector.real) throw new Error(`${name} has an unrecognised setting; use ${selector.mock} or ${selector.real}`);
+    allMock = false;
+    const missing = selector.needs.filter((need) => !isSet(env[need]));
+    lines.push(`  ${selector.label}: REAL (${name})${missing.length ? `; MISSING ${missing.join(", ")}` : `; ${selector.needs.join(", ")} set`}`);
+  }
+  lines.push(`  Text replies webhook: ${isSet(env.SMS_WEBHOOK_PUBLIC_URL) ? "set" : "off"} (SMS_WEBHOOK_PUBLIC_URL)`);
+  return { lines, allMock };
+}
+
+/** ward.local.json: any of the seed's fields over the sample defaults; unknown keys are refused. */
+export function wardInputFrom(json: string): SeedWardInput {
+  let parsed: unknown;
+  try { parsed = JSON.parse(json); } catch { throw new Error("ward.local.json is not valid JSON"); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("ward.local.json must be one JSON object");
+  const input = { ...SEED_DEFAULTS };
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!Object.hasOwn(SEED_DEFAULTS, key)) throw new Error(`ward.local.json has an unknown field ${key}`);
+    if (typeof value !== "string") throw new Error(`ward.local.json field ${key} must be text`);
+    input[key as keyof SeedWardInput] = value;
+  }
+  return input;
+}
+
+/** A stack env file from lead.template.env: the stack's own names, database and ports. */
+export function stackEnvFromTemplate(template: string, stack: string, ports: Ports): string {
+  if (!/^seats-[a-z0-9-]+$/.test(stack)) throw new Error(`refusing stack name ${stack}`);
+  const database = stack.replace(/-/g, "_");
+  const body = template.split(/\r?\n/).filter((line) => !line.startsWith("#")).join("\n")
+    .replaceAll("seats-local", stack).replaceAll("seats_local", database)
+    .replace("WEB_PORT=0", `WEB_PORT=${ports.web}`).replace("API_PORT=0", `API_PORT=${ports.api}`)
+    .replace("SINK_PORT=0", `SINK_PORT=${ports.sink}`).replace("POSTGRES_PORT=0", `POSTGRES_PORT=${ports.postgres}`)
+    .replaceAll("@127.0.0.1:0/", `@127.0.0.1:${ports.postgres}/`);
+  return `# Created by pnpm local:start from lead.template.env. Local fixture values only.\n${body.trim()}\nLOCAL_PUBLICATION_PROFILE=local-compose\n`;
+}
+
+export function parseStartArgs(argv: readonly string[]): { stack: string; ports: Ports | undefined } {
+  let stack = DEFAULT_STACK, ports: Ports | undefined;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    if (arg === "--ports") {
+      const numbers = (argv[index += 1] ?? "").split(",").map(Number);
+      if (numbers.length !== 4 || numbers.some((n) => !Number.isInteger(n) || n < 1024 || n > 65535)) throw new Error("--ports needs four numbers: web,api,sink,postgres");
+      ports = { web: numbers[0]!, api: numbers[1]!, sink: numbers[2]!, postgres: numbers[3]! };
+    } else if (!arg.startsWith("--") && index === 0) stack = arg;
+    else throw new Error("usage: pnpm local:start [stack] [--ports web,api,sink,postgres]");
+  }
+  return { stack, ports };
+}
+
+function runNode(script: string, args: readonly string[], env: NodeJS.ProcessEnv, cwd = root): void {
+  const result = spawnSync(process.execPath, script.endsWith(".ts") ? ["--import", "tsx", script, ...args] : [script, ...args], { cwd, env, stdio: "inherit", windowsHide: true });
+  if (result.error) throw result.error;
+  if (result.signal) return; // Ctrl+C on the foreground host processes
+  if (result.status !== 0) throw new Error(`${path.basename(script)} ${args.join(" ")} stopped with exit code ${result.status}`);
+}
+
+/** Seeds once. A ward of the same name already in the database is left exactly as it is. */
+async function ensureWard(ownerUrl: string, input: SeedWardInput, otpProvider: string | undefined): Promise<{ wardId: string; created: boolean }> {
+  const client = new pg.Client({ connectionString: ownerUrl });
+  await client.connect();
+  try {
+    const existing = await client.query<{ id: string }>("SELECT tenant_id::text AS id FROM tenant WHERE name = $1", [input.wardName.trim()]);
+    if (existing.rows[0]) return { wardId: existing.rows[0].id, created: false };
+  } finally { await client.end(); }
+  const seeded = await seedWard(ownerUrl, input, { OTP_PROVIDER: otpProvider });
+  return { wardId: seeded.wardId, created: true };
+}
+
+async function main(argv: readonly string[]): Promise<void> {
+  const { stack, ports } = parseStartArgs(argv);
+  const say = (line: string) => process.stdout.write(`${line}\n`);
+  const stackFile = path.join(here, "..", "environments", `${stack}.env`);
+  if (!existsSync(stackFile)) {
+    const chosen = ports ?? (stack === DEFAULT_STACK ? DEFAULT_PORTS : undefined);
+    if (!chosen) throw new Error(`${stack}.env does not exist yet; pass --ports web,api,sink,postgres to create it`);
+    writeFileSync(stackFile, stackEnvFromTemplate(readFileSync(path.join(here, "..", "environments", "lead.template.env"), "utf8"), stack, chosen), { flag: "wx" });
+    say(`Created infra/local/environments/${stack}.env (git-ignored).`);
+  } else if (ports) say(`Note: ${stack}.env already exists; --ports was not applied.`);
+
+  const localFile = path.join(root, ".env.local");
+  let local: Record<string, string> = {};
+  // parseEnv quotes the bad line in its error; a line of .env.local may hold a secret, so say less.
+  try { if (existsSync(localFile)) local = parseEnv(readFileSync(localFile, "utf8")); } catch { throw new Error(".env.local has a line that is not NAME=value"); }
+  const settings = mergeProviderSettings(local, parseEnv(readFileSync(stackFile, "utf8")));
+  const summary = providerSummary(settings);
+  const realSignIn = realPhonesAllowed(settings);
+  const env = { ...process.env, ...settings };
+
+  const wardFile = path.join(here, "..", "ward.local.json");
+  const ownWard = existsSync(wardFile);
+  const wardInput = ownWard ? wardInputFrom(readFileSync(wardFile, "utf8")) : SEED_DEFAULTS;
+
+  // Real sign-in codes need a loopback listener, so only the database runs in Compose then.
+  say(realSignIn ? "Starting the database (real sign-in codes: the app will run in this window)..." : "Starting the local stack (first run builds images and can take several minutes)...");
+  runNode("infra/local/src/stack.ts", realSignIn ? ["up", stack, "--services", "postgres,migrate"] : ["up", stack], env);
+
+  const target = stackTarget(stack);
+  const ward = await ensureWard(target.ownerUrl, wardInput, settings.OTP_PROVIDER);
+  say("");
+  say(`Seats is ${realSignIn ? "starting" : "running"}: ${target.webOrigin}/?community=${ward.wardId}`);
+  say(`Ward: ${ownWard ? "from infra/local/ward.local.json" : "the fictional sample ward"} (${ward.created ? "created now" : "already in the database, left unchanged"}).`);
+  if (!ownWard) say(`Sample leader signs in with ${SEED_DEFAULTS.leaderPhone}; the code appears in the fake inbox at ${target.sinkOrigin}/messages`);
+  say(summary.allMock ? "Providers: all mock. Nothing real is sent." : "Providers:");
+  for (const line of summary.lines) say(line);
+  say(`Stop with: pnpm stack down ${stack}   (keeps the database)`);
+
+  if (realSignIn) {
+    runNode(path.join(root, "apps", "web", "node_modules", "vite", "bin", "vite.js"), ["build"], env, path.join(root, "apps", "web"));
+    say("Starting sink, API and web on 127.0.0.1. Press Ctrl+C to stop them.");
+    runNode("infra/local/src/host-stack.ts", [stack], env);
+  }
+}
+
+const entry = process.argv[1];
+if (entry && import.meta.url === pathToFileURL(path.resolve(entry)).href) {
+  main(process.argv.slice(2)).catch((error: unknown) => {
+    process.stderr.write(`local:start: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(2);
+  });
+}

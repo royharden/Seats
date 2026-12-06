@@ -15,6 +15,7 @@
     "test:browser": "playwright test -c infra/local/browser/playwright.config.ts",
     "fingerprint": "tsx packages/shared/src/fingerprint-cli.ts",
     "stack": "tsx infra/local/src/stack.ts",
+    "local:start": "tsx infra/local/src/local-start.ts",
     "test:isolation": "tsx infra/local/src/run-tests.ts isolation",
     "test:ownership": "tsx infra/local/src/run-tests.ts ownership"
   },

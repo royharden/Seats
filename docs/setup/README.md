@@ -1,0 +1,108 @@
+# Seats setup guide for the owner
+
+This is the one page to start from. It covers what to sign up for, where each value goes, how to switch a pretend service to the real one, and how to start Seats on this computer.
+
+Item numbers such as **A2** refer to the owner report, `OWNER-ACTIONS-TO-WORKING-20261205.md`, in the private Seats project folder. That report explains each item in full; this page only tells you where the result goes.
+
+## Start Seats (works today, nothing to sign up for)
+
+From the repository folder, with Docker running:
+
+```
+pnpm install --frozen-lockfile
+pnpm local:start
+```
+
+The first run builds the app and can take several minutes. When it finishes it prints:
+
+- the web address to open (it starts with `http://127.0.0.1:`),
+- which ward it set up,
+- one line per service saying **mock** or **REAL**.
+
+With no settings filled in, every line says mock: texts and sign-in codes go to a fake inbox, map locations are made up, and only the pretend phone numbers `+1 202 555 0100` to `0199` work. The sample leader signs in with `+12025550101`.
+
+Running `pnpm local:start` again is safe. It restarts anything that stopped and leaves an existing ward exactly as it is.
+
+To stop: `pnpm stack down seats-local`. Your data is kept.
+
+## What to sign up for
+
+| What | Owner report | Needed for | Setup page |
+|---|---|---|---|
+| Twilio account, with a Messaging Service and a Verify service | **A2** | real ride texts and real sign-in codes | [texting.md](texting.md), [sign-in.md](sign-in.md) |
+| Sender registration (10DLC or toll-free) | **A3**, after **A4** (public privacy and terms pages) | real ride texts reaching real phones; approval takes 1 to 4 weeks | [texting.md](texting.md) |
+| A way for replies to reach this computer | **A5** | STOP, START and HELP replies | [texting-replies.md](texting-replies.md) |
+| Geoapify account and key | **A9** | real addresses and drive times | [maps.md](maps.md) |
+
+Nothing else needs an account. Sign-in needs no email service.
+
+Decisions that need no sign-up but do need your answer: the texting rules (**A6**), the meetinghouse address and what the map shows (**A7**), an optional ward outline (**A8**, see [maps.md](maps.md)), no roster import (**A11**), the ride policy (**A12**) and how long data is kept (**A13**). Lifting the "do not build" rule (**A1**) comes before all of it.
+
+## Where each value goes
+
+1. Copy the file `.env.local.example` (in the repository folder) to a new file named `.env.local` in the same folder.
+2. Fill in only the lines for the service you are switching on. Leave the rest blank.
+3. Save. Git ignores `.env.local`, so it never leaves this computer.
+
+Type secrets (the Twilio auth token, the Geoapify key, the witness key) into the file yourself. Do not paste them into chat or email. Agents working on Seats do not read this file.
+
+The individual setup pages talk about "your stack's settings file" (`infra\local\environments\seats-local.env`). That file works too, and `pnpm local:start` reads both. `.env.local` is the simpler place: use it, and put each setting in one file only. If the same setting appears in both files with different values, `pnpm local:start` stops and names the setting.
+
+| Setting | Service | Page |
+|---|---|---|
+| `SMS_PROVIDER`, `TWILIO_MESSAGING_SERVICE_SID`, `SMS_SUBMISSION_WITNESS_KEY` | ride texts | [texting.md](texting.md) |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | shared by ride texts, sign-in codes and text replies; enter once | [texting.md](texting.md) |
+| `OTP_PROVIDER`, `TWILIO_VERIFY_SERVICE_SID` | sign-in codes | [sign-in.md](sign-in.md) |
+| `SMS_WEBHOOK_PUBLIC_URL` | text replies | [texting-replies.md](texting-replies.md) |
+| `GEO_PROVIDER`, `GEOAPIFY_API_KEY` | addresses and drive times | [maps.md](maps.md) |
+
+## Switching a service from mock to real, and back
+
+Each service has one switch line. Blank (or the mock word) means pretend; the real word means real.
+
+| Service | Switch line | Pretend | Real |
+|---|---|---|---|
+| Ride texts | `SMS_PROVIDER=` | `sink` | `twilio` |
+| Sign-in codes | `OTP_PROVIDER=` | `local` | `twilio-verify` |
+| Addresses and drive times | `GEO_PROVIDER=` | `fixture` | `geoapify` |
+
+To switch on: fill in that service's values and set its switch line to the real word, then run `pnpm local:start` again. To switch back: blank the switch line (you can leave the other values in place) and run `pnpm local:start` again.
+
+After every start, read the printed service lines. A line that says `REAL ... MISSING <name>` means that value is still blank; the app will refuse to use the real service until it is filled in.
+
+Real sign-in codes change how Seats runs: `pnpm local:start` then keeps running in its window, and closing the window (or Ctrl+C) stops the app. Real sign-in also lifts the "pretend numbers only" rule. Read [sign-in.md](sign-in.md) before switching it on.
+
+## Setting up your real ward (A10)
+
+By default `pnpm local:start` creates a fictional sample ward. To create your own instead, make a file named `infra\local\ward.local.json` before the first start:
+
+```
+{
+  "wardName": "<ward name>",
+  "timezone": "America/New_York",
+  "leaderName": "<first leader's first name>",
+  "leaderPhone": "+1XXXXXXXXXX",
+  "leaderBirthDate": "YYYY-MM-DD",
+  "meetingStart": "11:00",
+  "venue": "<meetinghouse name>"
+}
+```
+
+Git ignores this file, and the start command never prints what is in it. You or the first leader type the phone number and birth date into it on this computer; do not send them in chat. A real phone number is accepted only when real sign-in codes are switched on; otherwise use a `+1 202 555 01xx` number.
+
+The file is used once, to create the ward. Later changes to it do not alter a ward that already exists.
+
+## Pages in this folder
+
+- [sign-in.md](sign-in.md): real sign-in codes (A2, A10).
+- [texting.md](texting.md): real ride texts (A2, A3).
+- [texting-replies.md](texting-replies.md): STOP, START and HELP replies, and the three ways replies can reach this computer (A5, A6).
+- [maps.md](maps.md): Geoapify, the meetinghouse location and the optional ward outline (A7, A8, A9).
+
+Some of these pages are written by other parts of the team and arrive separately. If a link does not open yet, that page has not been added to this copy of the repository.
+
+## Limits to know about
+
+- Everything here runs Seats on this computer only. Hosting comes later (owner report B2).
+- When real sign-in codes are on, the part of Seats that sends ride texts and reminders (the worker) is not started by `pnpm local:start`. Real sign-in can be tried on its own; real ride texts with real sign-in need a further step the team has not built yet.
+- A setting only takes effect for a service whose own setup page has been added. A value for a service that is not built into this copy is ignored.
