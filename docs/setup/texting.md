@@ -7,14 +7,18 @@ Seats sends ride texts (ride notices and event reminders) through one of two rou
 
 You switch between them with one setting. With nothing set, Seats behaves exactly as before and uses the sink.
 
-## Ride texts do not reach real phones yet
+## When ride texts reach real phones
 
-**No setting yet lets ride texts reach a real phone.** Even with Twilio switched on here, Seats still sends ride notices and event reminders only to fictional 555 test numbers. That safety rule is built into the worker and the database, and nothing on this page or in `sign-in.md` lifts it. (The real sign-in setting in `sign-in.md` lets real numbers sign in; it does not change who receives ride texts.) Twilio refuses 555 numbers, so in practice nobody receives a ride text yet.
+By default Seats sends ride texts (notices and event reminders) only to fictional 555 test numbers. Real phone numbers get ride texts only when **both** of these settings are on:
 
-What this page gives you now: everything Twilio needs is in place, so later it is a settings change, not a rebuild. Real ride texts will need two more things:
+1. `SMS_PROVIDER=twilio`, with the values on this page.
+2. `OTP_PROVIDER=twilio-verify`, the real sign-in setting from `sign-in.md`.
 
-1. Lifting the 555-only rule for ride texts. That is a separate piece of work the team has not done yet.
-2. An approved Twilio sender. Carriers block or filter texts from an unregistered sender. This is item A3 in the owner report (`OWNER-ACTIONS-TO-WORKING-20261205.md`).
+If either one is off, the 555-only rule stays in force and texts to any other number are dropped, never sent. Only US numbers in the form `+1` and ten digits are accepted.
+
+Real texts also need an approved Twilio sender. Carriers block or filter texts from an unregistered sender. This is item A3 in the owner report (`OWNER-ACTIONS-TO-WORKING-20261205.md`). Until it is approved, turn on the two settings only to test with your own phone.
+
+To go back to test numbers only, turn either setting off (or both) and restart the stack.
 
 Seats still refuses to start with these settings when `SEATS_ENV=production`. This page is for running Seats on your own machine.
 
@@ -53,6 +57,7 @@ Keep the same key from then on. Seats uses it to match its own records to texts 
 1. Add the five lines to the settings file, with `SMS_PROVIDER=twilio`.
 2. Leave `SINK_URL` as it is. The worker still needs it for its own housekeeping. `LOCAL_PUBLICATION_WITNESS_KEY` is no longer used in twilio mode and can stay or go.
 3. Restart the stack: `pnpm stack down <your-stack-name>`, then `pnpm stack up <your-stack-name>`.
+   With real phones on (`OTP_PROVIDER=twilio-verify` as well), the all-in-one command will not start; run the app the way `sign-in.md` describes instead (`pnpm stack up <your-stack-name> --services 'postgres,migrate'`, `pnpm build`, then `node --import tsx infra/local/src/host-stack.ts <your-stack-name>`). With `SMS_PROVIDER=twilio` in the settings file, that command also starts the part that sends ride texts.
 
 If a value is missing or has the wrong shape, the worker refuses to start and names the setting to fix, for example `TWILIO_AUTH_TOKEN is required when SMS_PROVIDER=twilio`. It never prints the value itself.
 
