@@ -116,6 +116,13 @@ services:
       SINK_URL: http://sink:3202
       # RD-4: local fixture, not a secret. Set = the worker subscribes to messaging.dispatch.
       LOCAL_PUBLICATION_WITNESS_KEY: ${LOCAL_PUBLICATION_WITNESS_KEY:-5ea75000000000000000000000000000000000000000000000000000000010ca}
+      # P2: unset = sink (mock delivery). Real values live only in the git-ignored stack env file.
+      SMS_PROVIDER: ${SMS_PROVIDER:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_MESSAGING_SERVICE_SID: ${TWILIO_MESSAGING_SERVICE_SID:-}
+      SMS_SUBMISSION_WITNESS_KEY: ${SMS_SUBMISSION_WITNESS_KEY:-}
+      SMS_WEBHOOK_PUBLIC_URL: ${SMS_WEBHOOK_PUBLIC_URL:-}
     depends_on:
       migrate:
         condition: service_completed_successfully

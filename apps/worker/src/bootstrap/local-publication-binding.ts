@@ -17,10 +17,13 @@ import type { LocalPublicationBinding } from "../jobs/local-publication.ts";
 import { publicationWorkerTimestampMicros } from "./publication-worker-rpc.ts";
 import { createPublicationSourceScopeResolver } from "./publication-source-scope.ts";
 import { createLocalHttpProvider } from "../../../../packages/sms/src/local-http-provider.ts";
+import { selectSmsProvider } from "../../../../packages/sms/src/twilio-from-config.ts";
+import type { SmsProvider } from "../../../../packages/domain/messaging/src/support.ts";
 import { isQuiet, nextQuietOpening, quietHolds, type QuietClass } from "../../../../packages/sms/src/quiet.ts";
 
 type Row = Record<string, unknown>;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const PROVIDER_MESSAGE_SID = /^(SM|MM)[0-9a-fA-F]{32}$/;
 /** Fictional numbers only: NANP 555 area code, or the reserved 555-01xx line range. */
 export const SYNTHETIC_DESTINATION = /^\+1(?:555\d{7}|[2-9]\d{2}55501\d{2})$/;
 export const LOCAL_PUBLICATION_HOLDER = "seats-local-worker";
@@ -83,6 +86,8 @@ export interface LocalPublicationBindingOptions {
   readonly publicBaseUrl: string | null;
   readonly timeoutMs?: number;
   readonly sinkUrl?: string;
+  /** A configured real provider (SMS_PROVIDER=twilio). Absent: the local sink, as before. */
+  readonly provider?: SmsProvider;
   readonly log?: (event: Record<string, unknown>) => void;
 }
 
@@ -93,6 +98,7 @@ export function createLocalPublicationBinding(options: LocalPublicationBindingOp
     transport: { timeoutMs: options.timeoutMs ?? 5000, witnessKeyId: options.witnessKeyId, witnessKey: options.witnessKey },
     holderId: LOCAL_PUBLICATION_HOLDER,
     ...(options.sinkUrl ? { sinkUrl: options.sinkUrl } : {}),
+    ...(options.provider ? { provider: options.provider } : {}),
     async finalizePrepared(rpc, lease, attemptId) {
       const origin = await rpc.readOrigin(lease);
       if (!origin || typeof origin !== "object") return null;
@@ -184,15 +190,23 @@ export function createLocalPublicationBinding(options: LocalPublicationBindingOp
       }
       // The attempt and its witness are committed. Exactly one bounded submission follows.
       const outcome = await provider.submit({ clientRef: claimed.clientRef, to: claimed.to, body: claimed.body, witness: claimed.witness });
-      const sid = outcome.kind === "accepted" && uuid.test(outcome.sid) ? outcome.sid : null;
+      // The sink acknowledges with a uuid; a real provider returns its own message SID (0077).
+      // A receipt the provider already reports as failed is not an acceptance (as in the reminder path).
+      const providerSid = outcome.kind === "created" && outcome.status !== "failed" && outcome.status !== "undelivered"
+        && PROVIDER_MESSAGE_SID.test(outcome.sid) ? outcome.sid : null;
+      const sid = providerSid ?? (outcome.kind === "accepted" && uuid.test(outcome.sid) ? outcome.sid : null);
       const recorded = await withTransaction(pool, async tx => {
         await tx.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-        const rows = await tx.query<Row>(`SELECT public.seats_record_local_notice_outcome($1::uuid,$2::uuid,$3::uuid) AS recorded`,
-          [source.sourceOutboxId, attemptId, sid]);
+        const rows = providerSid
+          ? await tx.query<Row>(`SELECT public.seats_record_local_notice_provider_outcome($1::uuid,$2::uuid,$3::text) AS recorded`,
+            [source.sourceOutboxId, attemptId, providerSid])
+          : await tx.query<Row>(`SELECT public.seats_record_local_notice_outcome($1::uuid,$2::uuid,$3::uuid) AS recorded`,
+            [source.sourceOutboxId, attemptId, sid]);
         return rows.length === 1 && rows[0]?.recorded === true;
       });
       log({ event: "publication-notice-dispatch", outbox_id: source.sourceOutboxId, audience: claimed.audience,
-        delivery: "mock", outcome: sid ? "accepted" : "unknown", recorded });
+        delivery: options.provider ? "twilio" : "mock",
+        outcome: sid ? "accepted" : outcome.kind === "rejected" ? "rejected" : "unknown", recorded });
       // Never resubmit: the one-attempt index keeps an unknown outcome for reconciliation.
       if (!sid || !recorded) throw new Error("Local notice outcome unknown; retained for reconciliation");
     },
@@ -208,7 +222,7 @@ export function startLocalNoticeRelease(pool: pg.Pool, binding: LocalPublication
   readonly log?: (event: Record<string, unknown>) => void;
 }): { stop(): void } {
   const resolve = createPublicationSourceScopeResolver(pool);
-  const provider = createLocalHttpProvider({ ...binding.transport, environment: options.environment, sinkUrl: options.sinkUrl });
+  const provider = binding.provider ?? createLocalHttpProvider({ ...binding.transport, environment: options.environment, sinkUrl: options.sinkUrl });
   const log = options.log ?? (() => undefined);
   let running = false;
   const tick = async (): Promise<void> => {
@@ -256,6 +270,22 @@ export function startLocalNoticeRelease(pool: pg.Pool, binding: LocalPublication
 /** Normal-entry wiring. Returns undefined (no messaging.dispatch subscription, the previous
  * behaviour) unless LOCAL_PUBLICATION_WITNESS_KEY is set. Refuses production outright. */
 export async function localPublicationBindingFromEnv(env: NodeJS.ProcessEnv): Promise<LocalPublicationBinding | undefined> {
+  // Read first, so SMS_PROVIDER=twilio with a missing or malformed value stops the worker at
+  // startup. Unset or "sink" changes nothing below.
+  const sms = selectSmsProvider(env);
+  const log = (event: Record<string, unknown>) => { process.stdout.write(`${JSON.stringify({ service: "worker", ...event })}\n`); };
+  if (sms.kind === "twilio") {
+    const config = loadWorkerConfig(env);
+    if (config.environment === "production") throw new Error("Local publication delivery is refused in production");
+    // The worker entry still posts its foundation marker to the sink; ride texts do not use it.
+    if (!config.sinkUrl) throw new Error("Local publication delivery requires SINK_URL");
+    const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 2 });
+    const binding = createLocalPublicationBinding({ pool, witnessKey: sms.witnessKey, witnessKeyId: sms.witnessKeyId,
+      publicBaseUrl: config.publicBaseUrl, provider: sms.provider, log });
+    startLocalNoticeRelease(pool, binding, { environment: config.environment, sinkUrl: config.sinkUrl, log });
+    startLocalEventReminderRelease(pool, sms.provider, { log });
+    return binding;
+  }
   const key = env.LOCAL_PUBLICATION_WITNESS_KEY;
   if (key === undefined || key === "") return undefined;
   const config = loadWorkerConfig(env);
@@ -265,7 +295,6 @@ export async function localPublicationBindingFromEnv(env: NodeJS.ProcessEnv): Pr
   const port = env.LOCAL_PUBLICATION_LOOPBACK_PORT === undefined ? DEFAULT_LOOPBACK_PORT : Number(env.LOCAL_PUBLICATION_LOOPBACK_PORT);
   const sink = await loopbackSinkUrl(config.sinkUrl, port);
   const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 2 });
-  const log = (event: Record<string, unknown>) => { process.stdout.write(`${JSON.stringify({ service: "worker", ...event })}\n`); };
   const binding = createLocalPublicationBinding({
     pool, witnessKey: Buffer.from(key, "hex"), witnessKeyId: "local-fixture-v1", publicBaseUrl: config.publicBaseUrl, sinkUrl: sink.url, log,
   });
