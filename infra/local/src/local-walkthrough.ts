@@ -10,7 +10,9 @@
 // Every run makes new fictional people (unused numbers in +1 202 555 0100-0199) and uses the next
 // two Sundays nobody has published yet, so it is safe to run again. Only the fictional sample ward is
 // used; a stack with its own infra/local/ward.local.json, real sign-in codes or real texts is refused.
-// The database is read only to pick free numbers and Sundays and to show a text's stored state.
+// The database is read to pick free numbers and Sundays and to show a text's stored state. It is
+// written to directly in one case only: when the sample ward has no untouched Sundays left in the
+// next four weeks, the documented seed (seed-ward.ts) adds a fresh fictional "Walkthrough Ward ...".
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -165,10 +167,9 @@ async function main(argv: readonly string[]): Promise<void> {
   }
   const target = stackTarget(stack);
   const stackEnv = parseEnv(readFileSync(path.join(here, "..", "environments", `${stack}.env`), "utf8"));
-  const localFile = path.join(here, "..", "..", "..", ".env.local");
-  const local = existsSync(localFile) ? parseEnv(readFileSync(localFile, "utf8")) : {};
+  // Decided from the stack's own generated env file only; the owner's .env.local is never opened.
   for (const [name, mock] of [["SMS_PROVIDER", "sink"], ["OTP_PROVIDER", "local"]] as const) {
-    const value = local[name] || stackEnv[name];
+    const value = name === "OTP_PROVIDER" ? (target.otpProvider ?? stackEnv[name]) : stackEnv[name];
     if (value && value !== mock) throw new NotAvailable(`${name} is set to a real provider; the walkthrough runs only with pretend texts and codes`);
   }
   const sample = await wardFacts(target.ownerUrl);

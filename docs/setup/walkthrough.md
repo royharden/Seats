@@ -57,7 +57,7 @@ In real use, a member's reply reaches Seats through Twilio, at the address descr
 
 You can run it as often as you like. Each run makes two new fictional people and uses two Sundays nobody has used yet. The people stay as fictional members.
 
-The test setup publishes one ride per Sunday, and only for Sundays within the next four weeks, so the sample ward has room for about two runs. After that, each run makes its own fresh fictional ward (named "Walkthrough Ward …", with its own pretend leader) and says so at step 1. The story is the same.
+The test setup publishes one ride per Sunday, and only for Sundays within the next four weeks, so the sample ward has room for about two runs. After that, each run adds its own fresh fictional ward to the test setup (named "Walkthrough Ward …", with its own pretend leader) and says so at step 1. The story is the same. These extra wards stay in the test setup, alongside the sample ward.
 
 After about 30 runs the fictional phone numbers run out. The walkthrough then says so plainly; start a fresh test stack under a new name.
 
