@@ -4,6 +4,14 @@ This is the one page to start from. It covers what to sign up for, where each va
 
 Item numbers such as **A2** refer to the owner report, `OWNER-ACTIONS-TO-WORKING-20261205.md`, in the private Seats project folder. That report explains each item in full; this page only tells you where the result goes.
 
+## Before you start (once per computer)
+
+You need three programs installed: **Docker Desktop** (running), **Node.js 24.18.0** and **pnpm 11.9.0**. The main [README](../../README.md#run-it-locally) explains how to get them and how to download Seats. On Windows, download it with line-ending conversion switched off (the `git clone -c core.autocrlf=false ...` line there), or some database checks fail.
+
+"The repository folder" below means the `Seats` folder that download created. Type every command in a terminal (PowerShell is fine) opened in that folder.
+
+**If you are setting up your real ward, read [Setting up your real ward](#setting-up-your-real-ward-a10) first:** the ward file has to exist before your first start, or Seats creates its fictional sample ward instead.
+
 ## Start Seats (works today, nothing to sign up for)
 
 From the repository folder, with Docker running:
@@ -70,6 +78,11 @@ To switch on: fill in that service's values and set its switch line to the real 
 
 After every start, read the printed service lines. A line that says `REAL ... MISSING <name>` means that value is still blank; the app will refuse to use the real service until it is filled in.
 
+The start command only checks that each value is filled in, not that it is typed correctly, so a line can say `set` while a value is still wrong. Seats checks the values themselves as it starts, and stops the affected part rather than guess:
+
+- **Ride texts:** in Docker Desktop, open **Containers**, then your stack (`seats-local`). If the `worker` line shows **Exited** instead of **Running**, a ride-text value was refused. Click `worker` to see its log; the last lines name the setting to fix (for example `TWILIO_ACCOUNT_SID must be AC followed by 32 hex characters`). It never shows the value. While the worker is stopped, no texts or reminders go out, not even to the fake inbox. Fix the value, then run `pnpm local:start` again.
+- **Sign-in codes and text replies:** a wrong value stops `pnpm local:start` itself, and its last lines name the setting (for example `TWILIO_VERIFY_SERVICE_SID is required`).
+
 Real sign-in codes change how Seats runs: `pnpm local:start` then keeps running in its window, and closing the window (or Ctrl+C) stops the app. Real sign-in also lifts the "pretend numbers only" rule. Read [sign-in.md](sign-in.md) before switching it on.
 
 ## Setting up your real ward (A10)
@@ -94,6 +107,8 @@ By default `pnpm local:start` creates a fictional sample ward. To create your ow
 Git ignores this file, and the start command never prints what is in it. You or the first leader type the phone number and birth date into it on this computer; do not send them in chat. A real phone number is accepted only when real sign-in codes are switched on; otherwise use a `+1 202 555 01xx` number.
 
 The file is used once, to create the ward. Later changes to it do not alter a ward that already exists, with one exception: a meetinghouse added or changed in the file is set on the existing ward at the next start. Changing the ward name creates another ward beside the first.
+
+**If you already started Seats once without this file,** the fictional sample ward stays, and your ward is created beside it at the next start. That is harmless, but two things follow: use the web address printed at that start (it opens your ward, not the sample), and commands that work on one ward, such as the ward outline import in [maps.md](maps.md), then need `--ward-name "<your ward name>"`.
 
 Real sign-in codes need this file: with `OTP_PROVIDER=twilio-verify` and no `ward.local.json`, `pnpm local:start` stops and says so, because the sample leader's pretend number can never receive a real code.
 

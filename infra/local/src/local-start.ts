@@ -65,7 +65,13 @@ export function providerSummary(env: Env): { lines: string[]; allMock: boolean }
     const missing = selector.needs.filter((need) => !isSet(env[need]));
     lines.push(`  ${selector.label}: REAL (${name})${missing.length ? `; MISSING ${missing.join(", ")}` : `; ${selector.needs.join(", ")} set`}`);
   }
-  lines.push(`  Text replies webhook: ${isSet(env.SMS_WEBHOOK_PUBLIC_URL) ? "set" : "off"} (SMS_WEBHOOK_PUBLIC_URL)`);
+  // Replies are handled only when the app runs as local processes, which this command does only with
+  // real sign-in codes on (docs/setup/texting-replies.md). Say so instead of a bare "set".
+  const replies = !isSet(env.SMS_WEBHOOK_PUBLIC_URL) ? "off"
+    : !isSet(env.TWILIO_AUTH_TOKEN) ? "set; MISSING TWILIO_AUTH_TOKEN"
+    : env.OTP_PROVIDER === PROVIDER_SELECTORS.OTP_PROVIDER.real ? "set"
+    : "set, but NOT in use: replies work only with real sign-in codes on (docs/setup/texting-replies.md)";
+  lines.push(`  Text replies webhook: ${replies} (SMS_WEBHOOK_PUBLIC_URL)`);
   return { lines, allMock };
 }
 

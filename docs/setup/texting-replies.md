@@ -22,24 +22,21 @@ Every request must carry Twilio's signature, which only someone holding your Twi
 
 | Name | What it is | Where it goes |
 |---|---|---|
-| `SMS_WEBHOOK_PUBLIC_URL` | The public `https://` address that reaches the Seats API from the internet, with no trailing path beyond what your tunnel or host adds. Example shape: `https://something.example-tunnel.net`. Not a secret. | The stack env file `infra\local\environments\<name>.env` (git-ignored). |
-| `TWILIO_AUTH_TOKEN` | Your Twilio account's auth token, from the Twilio console. **A secret.** It is the same setting `texting.md` and `sign-in.md` use; set it once. 32 letters and digits. | The same stack env file. Never in chat, never in a committed file. Agents do not read these files. |
+| `SMS_WEBHOOK_PUBLIC_URL` | The public `https://` address that reaches the Seats API from the internet, with no trailing path beyond what your tunnel or host adds. Example shape: `https://something.example-tunnel.net`. Not a secret. | `.env.local` in the repository folder (git-ignored; see [README.md](README.md#where-each-value-goes)). |
+| `TWILIO_AUTH_TOKEN` | Your Twilio account's auth token, from the Twilio console. **A secret.** It is the same setting `texting.md` and `sign-in.md` use; set it once. 32 letters and digits. | The same `.env.local`. Never in chat, never in a committed file. Agents do not read these files. |
 
-Rules the app enforces at start:
+**Replies need real sign-in codes on.** The reply addresses only work when the app runs directly on this computer, and `pnpm local:start` runs it that way only with `OTP_PROVIDER=twilio-verify` ([sign-in.md](sign-in.md)). With sign-in codes still pretend, Seats runs in Docker, ignores both settings and keeps refusing replies; the start output then says `Text replies webhook: set, but NOT in use`.
+
+Rules the app enforces at start, with real sign-in codes on:
 
 - `SMS_WEBHOOK_PUBLIC_URL` empty: replies are off. This is fine even when the auth token is set for sending.
 - `SMS_WEBHOOK_PUBLIC_URL` set but `TWILIO_AUTH_TOKEN` empty: the API refuses to start and names the missing setting.
 - The address must start with `https://`.
 - `TWILIO_AUTH_TOKEN` must look like a Twilio auth token (32 letters and digits).
 
-To switch on, put both values in the stack env file, then start the database and run the app as local processes, the same way as real sign-in codes (`sign-in.md`):
+A refused value stops `pnpm local:start`, and its last lines name the setting, for example `SMS_WEBHOOK_PUBLIC_URL must use https:`.
 
-```
-pnpm stack up <your stack name> --services 'postgres,migrate'
-node --import tsx infra/local/src/host-stack.ts <your stack name>
-```
-
-The replies work only this way. The all-in-one `pnpm stack up <your stack name>` passes no Twilio setting to the app on purpose, so there both reply addresses keep refusing. To switch off: empty `SMS_WEBHOOK_PUBLIC_URL` and restart.
+To switch on, put both values in `.env.local` (with real sign-in codes already on), then run `pnpm local:start` again. The start output says `Text replies webhook: set`. To switch off: blank `SMS_WEBHOOK_PUBLIC_URL`, stop the app with Ctrl+C and run `pnpm local:start` again.
 
 ## What to paste into Twilio
 
@@ -50,7 +47,7 @@ In the Twilio console, open your Messaging Service, then **Integration**:
 
 The address you paste must match `SMS_WEBHOOK_PUBLIC_URL` exactly (same `https`, same host, same path prefix). If they differ, every request fails the signature check and is refused.
 
-The public address must lead to the Seats **API** port (`API_PORT` in the stack env file), not the web port.
+The public address must lead to the Seats **API** port, not the web port. With real sign-in on, `pnpm local:start` prints a line like `{"stack":"seats-local","web":"http://127.0.0.1:20272","api":20273,...}`: the number after `"api":` is the port to point your tunnel at.
 
 ## The choice you need to make: how replies reach a local-only app
 

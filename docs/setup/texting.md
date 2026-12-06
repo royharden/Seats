@@ -32,7 +32,9 @@ Sign-in codes and text replies reuse `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN
 
 ## Where to put the values
 
-Put them in the stack's settings file, `infra/local/environments/<your-stack-name>.env`, one `NAME=value` per line. Git ignores that file, so it is never uploaded. `pnpm stack up` reads it and hands the values to the worker.
+Put them in `.env.local` in the repository folder, the file you copied from `.env.local.example` (see [README.md](README.md#where-each-value-goes)). Each name already has a line there; type the value after the `=`. Git ignores that file, so it is never uploaded. `pnpm local:start` reads it and hands the values to the worker, the part of Seats that sends texts.
+
+(The stack's own settings file, `infra/local/environments/seats-local.env`, also works. Put each setting in one of the two files, not both.)
 
 If you want to keep a master copy of the auth token and the witness key, keep it in the private `.creds` folder at the Seats project root. Agents never read that folder.
 
@@ -40,7 +42,7 @@ If you want to keep a master copy of the auth token and the witness key, keep it
 
 ## Generate the witness key
 
-Run this once in a terminal, then copy the 64-character line it prints into the settings file as `SMS_SUBMISSION_WITNESS_KEY`:
+Run this once in a terminal, then copy the 64-character line it prints into `.env.local` as `SMS_SUBMISSION_WITNESS_KEY`:
 
 ```sh
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
@@ -50,17 +52,16 @@ Keep the same key from then on. Seats uses it to match its own records to texts 
 
 ## Switch to Twilio
 
-1. Add the five lines to the settings file, with `SMS_PROVIDER=twilio`.
-2. Leave `SINK_URL` as it is. The worker still needs it for its own housekeeping. `LOCAL_PUBLICATION_WITNESS_KEY` is no longer used in twilio mode and can stay or go.
-3. Restart the stack: `pnpm stack down <your-stack-name>`, then `pnpm stack up <your-stack-name>`.
+1. Fill in the five lines in `.env.local`, with `SMS_PROVIDER=twilio`.
+2. Run `pnpm local:start` again. The line `Ride texts: REAL (SMS_PROVIDER); ... set` means all five are filled in; `MISSING <name>` means one is still blank.
 
-If a value is missing or has the wrong shape, the worker refuses to start and names the setting to fix, for example `TWILIO_AUTH_TOKEN is required when SMS_PROVIDER=twilio`. It never prints the value itself.
+If a value is missing or has the wrong shape, the worker refuses to start and names the setting to fix, for example `TWILIO_ACCOUNT_SID must be AC followed by 32 hex characters`. It never prints the value itself. `pnpm local:start` still reports that Seats is running, because the rest of the app is fine, so check the worker: in Docker Desktop open **Containers**, then `seats-local`. A `worker` that shows **Exited** has refused a value; click it to read the last lines of its log. While it is stopped no texts or reminders go out at all, not even to the fake inbox.
 
 Consent, STOP, quiet hours (21:00 to 07:30) and the one-text-per-notice rule all still apply in twilio mode. They are checked before any text is handed to Twilio.
 
 ## Switch back to the mock inbox
 
-Change the line to `SMS_PROVIDER=sink`, or delete it, and restart the stack the same way. The Twilio values can stay in the file; they are ignored while the sink is selected. If you removed `LOCAL_PUBLICATION_WITNESS_KEY`, put it back.
+Change the line to `SMS_PROVIDER=sink`, or blank it, and run `pnpm local:start` again. The Twilio values can stay in the file; they are ignored while the sink is selected.
 
 ## Delivery reports (optional)
 
