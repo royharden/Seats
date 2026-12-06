@@ -17,6 +17,7 @@ __pycache__/
 *.log
 *.local
 *.local.*
+!.env.local.example
 *.tmp
 *.tsbuildinfo
 playwright-report/
