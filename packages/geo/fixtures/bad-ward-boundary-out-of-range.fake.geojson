@@ -1,0 +1,8 @@
+{
+  "type": "Feature",
+  "properties": { "note": "FICTIONAL: the second number of each point (latitude) is below -90, so it is out of range" },
+  "geometry": {
+    "type": "Polygon",
+    "coordinates": [[[39.98, -175.03], [39.98, -174.97], [40.02, -174.97], [40.02, -175.03], [39.98, -175.03]]]
+  }
+}
