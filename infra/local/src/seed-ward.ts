@@ -5,6 +5,9 @@
 //   node --import tsx infra/local/src/seed-ward.ts <stack> [--ward-name "Riverside Ward"]
 //     [--timezone America/New_York] [--leader-name Lena] [--leader-phone +12025550101]
 //     [--leader-birth-date 1980-04-12] [--meeting-start 11:00] [--venue "Riverside meetinghouse"]
+//     [--meetinghouse-file <path to a local untracked JSON file: {"address": "...", "lat": 0, "lon": 0}>]
+//
+// Without --meetinghouse-file the ward gets a fictional sample meetinghouse (SAMPLE_MEETINGHOUSE).
 //
 // <stack> is an env-file stem under infra/local/environments (seats-local, ...). The owner
 // DATABASE_URL in that file must point at 127.0.0.1. Prints one JSON line with the new ids and the
@@ -55,6 +58,25 @@ export const SEED_DEFAULTS: SeedWardInput = {
   venue: "Riverside meetinghouse",
 };
 
+export interface Meetinghouse {
+  address: string;
+  lat: number;
+  lon: number;
+}
+
+/** The default sample meetinghouse: an invented address at the synthetic local point. Not a real place. */
+export const SAMPLE_MEETINGHOUSE: Meetinghouse = { address: "100 Sample Chapel Way, Riverside (fictional sample)", lat: 40, lon: -75 };
+
+/** Reads a meetinghouse from a local, untracked JSON file: {"address": "...", "lat": 0, "lon": 0}. */
+export function readMeetinghouseFile(file: string): Meetinghouse {
+  const value = JSON.parse(readFileSync(file, "utf8")) as Partial<Meetinghouse> | null;
+  const { address, lat, lon } = value ?? {};
+  if (typeof address !== "string" || !address.trim()) throw new Error("meetinghouse file needs a non-empty address");
+  if (typeof lat !== "number" || !(lat >= -90 && lat <= 90)) throw new Error("meetinghouse file needs lat between -90 and 90");
+  if (typeof lon !== "number" || !(lon >= -180 && lon <= 180)) throw new Error("meetinghouse file needs lon between -180 and 180");
+  return { address: address.trim(), lat, lon };
+}
+
 function envValue(text: string, key: string): string {
   const line = text.split(/\r?\n/).find((entry) => entry.startsWith(`${key}=`));
   if (!line) throw new Error(`missing ${key} in the stack env file`);
@@ -82,7 +104,12 @@ export function stackTarget(stack: string): { ownerUrl: string; webOrigin: strin
 }
 
 // 555-only unless the stack's real sign-in provider is explicitly configured (OTP_PROVIDER=twilio-verify).
-export async function seedWard(ownerUrl: string, input: SeedWardInput, env: { OTP_PROVIDER?: string | undefined } = {}): Promise<SeededWard> {
+export async function seedWard(
+  ownerUrl: string,
+  input: SeedWardInput,
+  env: { OTP_PROVIDER?: string | undefined } = {},
+  meetinghouse: Meetinghouse = SAMPLE_MEETINGHOUSE,
+): Promise<SeededWard> {
   if (!input.wardName.trim() || !input.leaderName.trim() || !input.venue.trim()) throw new Error("ward name, leader name and venue are required");
   if (!signInPhonePattern(env).test(input.leaderPhone)) {
     throw new Error(realPhonesAllowed(env) ? "leader phone must be a US number in +1NXXNXXXXXX form" : "leader phone must be a fictional +1NXX55501XX number");
@@ -112,7 +139,10 @@ export async function seedWard(ownerUrl: string, input: SeedWardInput, env: { OT
                 gen_random_uuid()::text AS contact, gen_random_uuid()::text AS identity`,
       )
     ).rows[0]!;
-    await client.query("INSERT INTO tenant (tenant_id, name, timezone) VALUES ($1::uuid, $2, $3)", [ids.ward, input.wardName.trim(), input.timezone]);
+    await client.query(
+      "INSERT INTO tenant (tenant_id, name, timezone, meetinghouse_address, meetinghouse_lat, meetinghouse_lon) VALUES ($1::uuid, $2, $3, $4, $5, $6)",
+      [ids.ward, input.wardName.trim(), input.timezone, meetinghouse.address, meetinghouse.lat, meetinghouse.lon],
+    );
     await client.query("INSERT INTO tenant_stream (tenant_id, version) VALUES ($1::uuid, 0)", [ids.ward]);
     await client.query(
       `INSERT INTO event_series (tenant_id, series_id, label, start_local, duration_minutes, venue, effective_from, version, kind)
@@ -185,9 +215,15 @@ export function parseSeedArgs(argv: readonly string[]): { stack: string; input: 
 const entry = process.argv[1];
 if (entry && import.meta.url === pathToFileURL(path.resolve(entry)).href) {
   try {
-    const { stack, input } = parseSeedArgs(process.argv.slice(2));
+    // --meetinghouse-file <path> is taken out first; the rest are the text options above.
+    const args = process.argv.slice(2);
+    const at = args.indexOf("--meetinghouse-file");
+    const file = at < 0 ? [] : args.splice(at, 2);
+    if (at >= 0 && file[1] === undefined) throw new Error("--meetinghouse-file needs a path");
+    const meetinghouse = file[1] === undefined ? SAMPLE_MEETINGHOUSE : readMeetinghouseFile(file[1]);
+    const { stack, input } = parseSeedArgs(args);
     const target = stackTarget(stack);
-    const seeded = await seedWard(target.ownerUrl, input, { OTP_PROVIDER: target.otpProvider });
+    const seeded = await seedWard(target.ownerUrl, input, { OTP_PROVIDER: target.otpProvider }, meetinghouse);
     process.stdout.write(`${JSON.stringify({ ...seeded, invitationUrl: `${target.webOrigin}/?community=${seeded.wardId}` })}\n`);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
