@@ -14,7 +14,7 @@ const TILE = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQV
 test("a leader sees the meetinghouse pin and the ward outline on the ward map", async ({ browser }, testInfo) => {
   test.setTimeout(180_000);
   const n = testInfo.project.name === "narrow-360" ? 1 : testInfo.project.name === "desktop-wide" ? 2 : 3;
-  const ward = seedWard({ "ward-name": `Mapleton Ward ${n}`, "leader-name": `Mara${n}`, "leader-phone": `+1303555015${n}` });
+  const ward = seedWard({ "ward-name": `Mapview Ward ${n}`, "leader-name": `Mara${n}`, "leader-phone": `+1202555019${6 + n}` });
   const imported = importBoundary("packages/geo/fixtures/sample-ward-boundary.fake.geojson", ward.wardName);
   expect(imported).toMatchObject({ imported: true, wardId: ward.wardId, type: "Polygon", vertices: 5 });
 
@@ -34,7 +34,7 @@ test("a leader sees the meetinghouse pin and the ward outline on the ward map", 
   await expect(map.locator(".maplibregl-ctrl-attrib")).toContainText("OpenStreetMap");
   // The background came from the local stand-in tiles, not the network.
   await expect.poll(() => tiles).toBeGreaterThan(0);
-  await page.waitForTimeout(1_000); // let the last frame paint before the picture is taken
+  await expect(map.locator("[data-ward-map-drawn]")).toBeVisible(); // the map has finished painting
 
   const shot = testInfo.outputPath("ward-map.png");
   await page.screenshot({ path: shot, fullPage: true });

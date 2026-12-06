@@ -26,15 +26,15 @@ Do not trace or screenshot Google Maps.
 
 ### How to import it
 
-Keep the file outside the repository (for example in your Documents folder). With the local stack running and the ward already set up, run this from the repository root, using your stack's name and the path to your file:
+Keep the file outside the repository (for example in your Documents folder). With the local stack running and the ward already set up, run this from the repository root, putting your stack's name in place of `<your-stack>` and using the path to your file:
 
 ```sh
-node --import tsx infra/local/src/import-boundary.ts seats-demo "C:\Users\you\Documents\ward-outline.geojson" --source-note "from the stake clerk, December 2026"
+node --import tsx infra/local/src/import-boundary.ts <your-stack> "C:\Users\you\Documents\ward-outline.geojson" --source-note "from the stake clerk, December 2026"
 ```
 
 - If the database holds more than one ward, add `--ward-name "Your Ward Name"`.
 - On success it prints one line beginning `{"imported":true`. Open **Ward map** as a leader to see it.
-- If the file has a problem, nothing is saved and the command says what is wrong (for example "ring 1 is not closed" or "point 3 is out of range"). Longitude and latitude in the wrong order is the most common cause.
+- If the file has a problem, nothing is saved and the command says what is wrong (for example "ring 1 is not closed" or "point 3 is out of range"). Check first that each point is written longitude first, then latitude. A swapped pair is not always caught: if both numbers happen to be valid either way round, the outline imports but shows up in the wrong part of the world.
 - Running the command again replaces the outline. There is no outline until you import one; the map then shows just the meetinghouse pin.
 
 To try it first with made-up data, import the sample file `packages/geo/fixtures/sample-ward-boundary.fake.geojson` (a fictional square, not a real boundary).
