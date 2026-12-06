@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadRuntimeConfig, systemClock } from "@seats/shared";
+import { loadRuntimeConfig, loadTwilioWebhookConfig, systemClock } from "@seats/shared";
 import pg from "pg";
 import { createLocalEntryRuntime } from "./local-entry-runtime.ts";
 import { parseLocalFirstSundayFacts } from "./publication-startup-source.ts";
@@ -18,6 +18,8 @@ if (!Number.isInteger(port) || forbidden.has(port)) {
   throw new Error(`refusing API port ${port}`);
 }
 const config = loadRuntimeConfig(process.env, "APP_DATABASE_URL");
+// P4: off unless SMS_WEBHOOK_PUBLIC_URL is set; a half-set pair refuses to start.
+const twilioWebhook = loadTwilioWebhookConfig(process.env);
 
 // Entry mode is mandatory for main; policy contains no credentials and has no defaults.
 const policyJSON=process.env.LOCAL_ENTRY_POLICY_JSON;
@@ -77,7 +79,7 @@ const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 const requiredMigrations = readdirSync(migrationsDir).filter((name) => name.endsWith(".sql")).map((name) => name.replace(/\.sql$/, "")).sort();
 const logger = apiLogger(process.env.LOG_LEVEL ?? "info");
 const calendar = config.environment === "local" || config.environment === "test" ? { invalidate: invalidateEventRevision } : undefined;
-const app = await buildApp({ pool, clock, auth, sessionResolver, entry, publication, publicOrigin: config.publicBaseUrl, requiredMigrations, logger,
+const app = await buildApp({ pool, clock, auth, sessionResolver, entry, publication, publicOrigin: config.publicBaseUrl, requiredMigrations, logger, twilioWebhook,
   ...(calendar === undefined ? {} : { calendar }) });
 await app.listen({ host, port });
 const cookie = secureCookies ? { cookie_secure: true } : { cookie_secure: false, cookie_exception: "local-http" };

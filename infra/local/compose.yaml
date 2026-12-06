@@ -82,6 +82,9 @@ services:
       # Every browser of a journey reaches the API from the web container, one origin. Local and test
       # only; production ignores it and keeps five join requests an hour per origin.
       LOCAL_JOIN_LIMIT_PER_ORIGIN: "60"
+      # P4: Twilio webhooks (docs/setup/texting-replies.md). Empty = off: both routes refuse.
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN-}
+      SMS_WEBHOOK_PUBLIC_URL: ${SMS_WEBHOOK_PUBLIC_URL-}
       # RD-3: local compose publication profile (apps/api/src/bootstrap/main.ts). Opt-in: off unless
       # the stack env file says LOCAL_PUBLICATION_PROFILE=local-compose. When on, the owner URL is
       # probed at start and used to store an occurrence's synthetic source rows when a leader publishes.
