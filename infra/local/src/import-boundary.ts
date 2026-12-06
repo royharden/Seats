@@ -2,12 +2,13 @@
 // DISPLAY ONLY: the outline is drawn on the map and never decides membership, eligibility or
 // placement. Running it again replaces the ward's outline.
 //
-//   node --import tsx infra/local/src/import-boundary.ts <stack> <file.geojson>
+//   node --import tsx infra/local/src/import-boundary.ts <stack> <file.geojson | file.kml>
 //     [--ward-name "Riverside Ward"] [--source-note "from the stake clerk, 2026-12"]
 //
 // <stack> is an env-file stem under infra/local/environments, as for seed-ward.ts. The file must be
 // a GeoJSON Polygon or MultiPolygon in WGS84 (bare geometry, a Feature, or a FeatureCollection with
-// one feature), at most 1 MB and 10,000 points. --ward-name is needed only when the database holds
+// one feature), or a .kml file whose polygons are used (everything else in it is ignored); at most
+// 1 MB and 10,000 points. --ward-name is needed only when the database holds
 // more than one ward. Prints one JSON line on success. Exit 0: imported. Exit 2: not imported, for
 // any reason (bad usage, unreadable or invalid file, unknown ward, database unreachable); the reason
 // is on stderr and nothing is written.
@@ -15,7 +16,7 @@ import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
-import { BOUNDARY_MAX_BYTES, parseWardBoundary, type WardOutline } from "../../../packages/geo/src/boundary.ts";
+import { BOUNDARY_MAX_BYTES, parseWardBoundaryFile, type WardOutline } from "../../../packages/geo/src/boundary.ts";
 import { stackTarget } from "./seed-ward.ts";
 
 export interface ImportArgs { stack: string; file: string; wardName: string | null; sourceNote: string | null }
@@ -39,7 +40,7 @@ export function readBoundaryFile(file: string): { outline: WardOutline; polygons
   let size: number;
   try { size = statSync(file).size; } catch { throw new Error(`cannot read boundary file ${file}`); }
   if (size > BOUNDARY_MAX_BYTES) throw new Error(`The file is too large: ${size} bytes (the limit is ${BOUNDARY_MAX_BYTES} bytes, 1 MB). Simplify the outline and try again.`);
-  const parsed = parseWardBoundary(readFileSync(file, "utf8").replace(/^﻿/, ""));
+  const parsed = parseWardBoundaryFile(file, readFileSync(file, "utf8").replace(/^﻿/, ""));
   if (!parsed.ok) throw new Error(parsed.message);
   return parsed;
 }

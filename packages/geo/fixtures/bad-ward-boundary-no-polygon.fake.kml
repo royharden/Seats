@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- FICTIONAL: pins and a line only, no polygon. -->
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <Placemark><name>Riverside meetinghouse (fictional)</name><Point><coordinates>-75,40,0</coordinates></Point></Placemark>
+    <Placemark>
+      <name>A road (fictional)</name>
+      <LineString><coordinates>-75.03,39.98,0 -74.97,40.02,0</coordinates></LineString>
+    </Placemark>
+  </Document>
+</kml>

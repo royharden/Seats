@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- FICTIONAL sample outline, the same square as sample-ward-boundary.fake.geojson. Not a real boundary. -->
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>Riverside Ward (fictional sample)</name>
+    <Style id="outline"><LineStyle><color>ff1e26b3</color><width>3</width></LineStyle></Style>
+    <Placemark>
+      <name>Riverside meetinghouse (fictional)</name>
+      <Point><coordinates>-75,40,0</coordinates></Point>
+    </Placemark>
+    <Placemark>
+      <name>Riverside Ward outline (fictional)</name>
+      <styleUrl>#outline</styleUrl>
+      <Polygon>
+        <outerBoundaryIs>
+          <LinearRing>
+            <coordinates>
+              -75.03,39.98,0 -74.97,39.98,0 -74.97,40.02,0 -75.03,40.02,0 -75.03,39.98,0
+            </coordinates>
+          </LinearRing>
+        </outerBoundaryIs>
+      </Polygon>
+    </Placemark>
+  </Document>
+</kml>
