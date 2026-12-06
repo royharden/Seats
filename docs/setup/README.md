@@ -90,7 +90,9 @@ By default `pnpm local:start` creates a fictional sample ward. To create your ow
 
 Git ignores this file, and the start command never prints what is in it. You or the first leader type the phone number and birth date into it on this computer; do not send them in chat. A real phone number is accepted only when real sign-in codes are switched on; otherwise use a `+1 202 555 01xx` number.
 
-The file is used once, to create the ward. Later changes to it do not alter a ward that already exists.
+The file is used once, to create the ward. Later changes to it do not alter a ward that already exists; changing the ward name creates another ward beside the first.
+
+Real sign-in codes need this file: with `OTP_PROVIDER=twilio-verify` and no `ward.local.json`, `pnpm local:start` stops and says so, because the sample leader's pretend number can never receive a real code.
 
 ## Pages in this folder
 

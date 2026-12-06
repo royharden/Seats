@@ -98,7 +98,10 @@ export function parseStartArgs(argv: readonly string[]): { stack: string; ports:
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
     if (arg === "--ports") {
-      const numbers = (argv[index += 1] ?? "").split(",").map(Number);
+      // PowerShell splits an unquoted a,b,c,d into four arguments; accept both shapes.
+      const given: string[] = [];
+      while (argv[index + 1] !== undefined && !argv[index + 1]!.startsWith("--")) given.push(argv[index += 1]!);
+      const numbers = given.join(",").split(",").map(Number);
       if (numbers.length !== 4 || numbers.some((n) => !Number.isInteger(n) || n < 1024 || n > 65535)) throw new Error("--ports needs four numbers: web,api,sink,postgres");
       ports = { web: numbers[0]!, api: numbers[1]!, sink: numbers[2]!, postgres: numbers[3]! };
     } else if (!arg.startsWith("--") && index === 0) stack = arg;
@@ -149,17 +152,28 @@ async function main(argv: readonly string[]): Promise<void> {
   const wardFile = path.join(here, "..", "ward.local.json");
   const ownWard = existsSync(wardFile);
   const wardInput = ownWard ? wardInputFrom(readFileSync(wardFile, "utf8")) : SEED_DEFAULTS;
+  // The sample leader's pretend number can never receive a real code, so real sign-in needs a real ward file.
+  if (realSignIn && !ownWard) {
+    throw new Error("real sign-in codes are on (OTP_PROVIDER) but there is no infra/local/ward.local.json; create it (docs/setup/README.md) or switch OTP_PROVIDER back to local");
+  }
 
   // Real sign-in codes need a loopback listener, so only the database runs in Compose then.
   say(realSignIn ? "Starting the database (real sign-in codes: the app will run in this window)..." : "Starting the local stack (first run builds images and can take several minutes)...");
   runNode("infra/local/src/stack.ts", realSignIn ? ["up", stack, "--services", "postgres,migrate"] : ["up", stack], env);
+  if (realSignIn) {
+    // After an earlier mock run the Compose app containers still hold the web, API and sink ports.
+    // Stop them (stop only: nothing is removed, the database keeps running) so the host processes can bind.
+    const stopped = spawnSync("docker", ["compose", "-p", stack, "--env-file", stackFile, "-f", path.join(here, "..", "compose.yaml"), "stop", "web", "api", "worker", "sink"],
+      { env: { ...env, SEATS_OWNER_ROOT: path.resolve(here, "..") }, stdio: "inherit", windowsHide: true });
+    if (stopped.error || stopped.status !== 0) throw new Error("could not stop the stack's app containers before starting the host processes");
+  }
 
   const target = stackTarget(stack);
   const ward = await ensureWard(target.ownerUrl, wardInput, settings.OTP_PROVIDER);
   say("");
   say(`Seats is ${realSignIn ? "starting" : "running"}: ${target.webOrigin}/?community=${ward.wardId}`);
   say(`Ward: ${ownWard ? "from infra/local/ward.local.json" : "the fictional sample ward"} (${ward.created ? "created now" : "already in the database, left unchanged"}).`);
-  if (!ownWard) say(`Sample leader signs in with ${SEED_DEFAULTS.leaderPhone}; the code appears in the fake inbox at ${target.sinkOrigin}/messages`);
+  if (!ownWard && !realSignIn) say(`Sample leader signs in with ${SEED_DEFAULTS.leaderPhone}; the code appears in the fake inbox at ${target.sinkOrigin}/messages`);
   say(summary.allMock ? "Providers: all mock. Nothing real is sent." : "Providers:");
   for (const line of summary.lines) say(line);
   say(`Stop with: pnpm stack down ${stack}   (keeps the database)`);
