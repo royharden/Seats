@@ -7,9 +7,10 @@
  * the provider storage gate, refresh rules, haversine ranking that cannot certify time, scoped
  * request builders with full-roster refusal, and leader-panel helper status.
  *
- * STUB / named placeholder: live Geoapify, Google and OpenCage HTTP clients (geocoder, matrix,
- * tiles) are not implemented. The only GeocoderPort here replays recorded fixtures (fictional,
- * not live provider responses). Nothing in this package makes a network call.
+ * The default GeocoderPort replays recorded fixtures (fictional, not live provider responses) and
+ * makes no network call. geoapify.ts holds the live Geoapify geocode and route-matrix clients,
+ * used only when GEO_PROVIDER=geoapify. STUB / named placeholder: Google and OpenCage clients and
+ * map tiles are not implemented.
  *
  * There is no boundary or outline logic: no outline decides placement (BL-030 G6).
  */
@@ -55,6 +56,18 @@ export {
 
 export type { GeocoderPort, RecordedGeocodeFixture, RecordedGeocoder } from "./geocode.ts";
 export { DEFAULT_PLAUSIBLE_CONFIDENCE, RECORDED_FIXTURE_LABEL, createRecordedGeocoder, classifyGeocodeResult, lookupAddress } from "./geocode.ts";
+
+export type { GeoProviderSelection, GeoapifyFetch, GeoapifyClientOptions } from "./geoapify.ts";
+export {
+  GEOAPIFY_GEOCODE_URL,
+  GEOAPIFY_MATRIX_URL,
+  GEOAPIFY_ATTRIBUTION,
+  selectGeoProvider,
+  geoapifyApiKey,
+  createConfiguredGeocoder,
+  createGeoapifyGeocoder,
+  fetchGeoapifyMatrix,
+} from "./geoapify.ts";
 
 export type {
   RequestRefusalReason,
