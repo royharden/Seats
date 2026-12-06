@@ -11,6 +11,7 @@ export async function dispatchLocalEventReminders(pool: pg.Pool, provider: SmsPr
   for (const row of claimed.rows) {
     const message = render("event_reminder", row.locale, {});
     let state = "failed";
+    let providerSid: string | null = null; // only a real provider's receipt; the sink's stays unrecorded
     if (message) {
       const submission = { clientRef: row.notice, to: row.destination, body: message.text };
       const witness = provider.prepareSubmission?.(submission);
@@ -23,11 +24,12 @@ export async function dispatchLocalEventReminders(pool: pg.Pool, provider: SmsPr
         // "created" is a real provider's receipt; one it already reports as failed is not sent.
         state = result.kind === "accepted" || (result.kind === "created" && result.status !== "failed" && result.status !== "undelivered")
           ? "sent" : result.kind === "lost_response" ? "uncertain" : "failed";
+        if (state === "sent" && result.kind === "created") providerSid = result.sid;
       } catch {
         state = "uncertain";
       }
     }
-    const saved = await pool.query<{ok: boolean}>("SELECT public.seats_finish_local_event_reminder($1,$2) AS ok", [row.notice,state]);
+    const saved = await pool.query<{ok: boolean}>("SELECT public.seats_finish_local_event_reminder($1,$2,$3) AS ok", [row.notice,state,providerSid]);
     if (!saved.rows[0]?.ok) throw new Error("Local event reminder claim no longer current");
   }
 }

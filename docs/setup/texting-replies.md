@@ -14,7 +14,7 @@ This page is for the owner. It covers how a member's reply to a Seats text gets 
 | Anything else, from a number Seats knows | Changes nothing and replies with the same help line. Answering YES or NO by text is not built yet. |
 | Anything else, from a number Seats does not know | Changes nothing and replies with one fixed line saying the number is not linked to a ride. |
 
-A status report from Twilio marks the matching text as delivered or failed. It only applies to ride assignment texts for now; event reminder texts do not yet record Twilio's message id, so their status reports are accepted and ignored.
+A status report from Twilio marks the matching text as delivered or failed. This covers ride assignment texts and event reminder texts: when a reminder goes out through Twilio, Seats keeps Twilio's message id with it, so the report for that reminder is matched and recorded. A text marked delivered or failed stays that way, and reports that a text is still on its way (queued, sent) change nothing. A reminder whose send got no answer from Twilio has no message id, so no report can be matched to it. Texts sent to the pretend inbox get no status reports.
 
 Every request must carry Twilio's signature, which only someone holding your Twilio auth token can produce. A request without a valid signature is refused and changes nothing.
 
