@@ -22,9 +22,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import pg from "pg";
+import { realPhonesAllowed, signInPhonePattern } from "../../../packages/shared/src/config.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const FICTIONAL_PHONE = /^\+1[2-9][0-9]{2}55501[0-9]{2}$/;
 
 export interface SeedWardInput {
   wardName: string;
@@ -62,7 +62,7 @@ function envValue(text: string, key: string): string {
 }
 
 /** The stack's env file values a journey needs: owner database URL and the public web origin. */
-export function stackTarget(stack: string): { ownerUrl: string; webOrigin: string; sinkOrigin: string } {
+export function stackTarget(stack: string): { ownerUrl: string; webOrigin: string; sinkOrigin: string; otpProvider: string | undefined } {
   if (!/^seats-[a-z0-9-]+$/.test(stack)) throw new Error(`refusing stack name ${stack}`);
   const text = readFileSync(path.join(here, "..", "environments", `${stack}.env`), "utf8");
   if (envValue(text, "COMPOSE_PROJECT_NAME") !== stack) throw new Error(`env file is not stack ${stack}`);
@@ -76,12 +76,17 @@ export function stackTarget(stack: string): { ownerUrl: string; webOrigin: strin
     ownerUrl,
     webOrigin: `http://127.0.0.1:${envValue(text, "WEB_PORT")}`,
     sinkOrigin: `http://127.0.0.1:${envValue(text, "SINK_PORT")}`,
+    // The stack's own sign-in provider setting decides the phone rule (docs/setup/sign-in.md).
+    otpProvider: text.split(/\r?\n/).find((entry) => entry.startsWith("OTP_PROVIDER="))?.slice("OTP_PROVIDER=".length),
   };
 }
 
-export async function seedWard(ownerUrl: string, input: SeedWardInput): Promise<SeededWard> {
+// 555-only unless the stack's real sign-in provider is explicitly configured (OTP_PROVIDER=twilio-verify).
+export async function seedWard(ownerUrl: string, input: SeedWardInput, env: { OTP_PROVIDER?: string | undefined } = {}): Promise<SeededWard> {
   if (!input.wardName.trim() || !input.leaderName.trim() || !input.venue.trim()) throw new Error("ward name, leader name and venue are required");
-  if (!FICTIONAL_PHONE.test(input.leaderPhone)) throw new Error("leader phone must be a fictional +1NXX55501XX number");
+  if (!signInPhonePattern(env).test(input.leaderPhone)) {
+    throw new Error(realPhonesAllowed(env) ? "leader phone must be a US number in +1NXXNXXXXXX form" : "leader phone must be a fictional +1NXX55501XX number");
+  }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.leaderBirthDate)) throw new Error("leader birth date must be YYYY-MM-DD");
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(input.meetingStart)) throw new Error("meeting start must be HH:MM");
   try {
@@ -182,7 +187,7 @@ if (entry && import.meta.url === pathToFileURL(path.resolve(entry)).href) {
   try {
     const { stack, input } = parseSeedArgs(process.argv.slice(2));
     const target = stackTarget(stack);
-    const seeded = await seedWard(target.ownerUrl, input);
+    const seeded = await seedWard(target.ownerUrl, input, { OTP_PROVIDER: target.otpProvider });
     process.stdout.write(`${JSON.stringify({ ...seeded, invitationUrl: `${target.webOrigin}/?community=${seeded.wardId}` })}\n`);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

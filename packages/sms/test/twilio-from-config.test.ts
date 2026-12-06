@@ -7,7 +7,7 @@ import type { TwilioHttpRequest, TwilioHttpTransport } from "../src/twilio-provi
 
 const account = `AC${"0".repeat(32)}`;
 const service = `MG${"1".repeat(32)}`;
-const token = "fake-auth-token-not-a-real-credential";
+const token = "f".repeat(32); // fake; real tokens are 32 hex characters
 const witnessKey = "5e".repeat(32);
 const twilio = { SEATS_ENV: "local", SMS_PROVIDER: "twilio", TWILIO_ACCOUNT_SID: account, TWILIO_AUTH_TOKEN: token,
   TWILIO_MESSAGING_SERVICE_SID: service, SMS_SUBMISSION_WITNESS_KEY: witnessKey };
