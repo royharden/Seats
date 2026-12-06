@@ -23,7 +23,7 @@ With no settings filled in, every line says mock: texts and sign-in codes go to 
 
 Running `pnpm local:start` again is safe. It restarts anything that stopped and leaves an existing ward exactly as it is.
 
-To stop: `pnpm stack down seats-local`. Your data is kept.
+To stop: `pnpm stack down seats-local`. Your data is kept. To back it up, see [backups.md](backups.md).
 
 ## What to sign up for
 
@@ -100,6 +100,7 @@ Real sign-in codes need this file: with `OTP_PROVIDER=twilio-verify` and no `war
 - [texting.md](texting.md): real ride texts (A2, A3).
 - [texting-replies.md](texting-replies.md): STOP, START and HELP replies, and the three ways replies can reach this computer (A5, A6).
 - [maps.md](maps.md): Geoapify, the meetinghouse location and the optional ward outline (A7, A8, A9).
+- [backups.md](backups.md): weekly backups with `pnpm local:backup`, keeping a copy elsewhere, and testing a restore (B3). Do this before real families join.
 
 Some of these pages are written by other parts of the team and arrive separately. If a link does not open yet, that page has not been added to this copy of the repository.
 

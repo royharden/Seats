@@ -32,6 +32,7 @@ type Ports = Record<keyof typeof DEFAULT_RESTORE_PORTS, number>;
 export const PROTECTED_PATHS: readonly string[] = [
   "C:\\Users\\Roy Harden\\AppData\\Local\\Seats-Recovery",
   "C:\\Worktrees\\Seats\\recovery-20261205",
+  ...(process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "Seats-Recovery")] : []),
 ];
 export const PROTECTED_VOLUMES: readonly string[] = ["seats-laptop-qualify-20261205-pg", "seats-laptop-ladder-20261205-pg", "seats-c1130-qualify-pg"];
 
@@ -95,6 +96,8 @@ function exec(args: readonly string[], io: { input?: string; output?: string; in
   return new Promise((resolve, reject) => {
     const child = spawn("docker", ["exec", ...(io.input || io.inputText !== undefined ? ["-i"] : []), ...args], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "";
+    // An early exit (bad dump, --exit-on-error) closes stdin mid-stream; the exit code reports it.
+    child.stdin.on("error", () => undefined);
     child.stderr.setEncoding("utf8").on("data", (text: string) => { stderr += text; });
     let written: Promise<void> = Promise.resolve();
     if (io.output) {
