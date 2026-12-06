@@ -29,6 +29,7 @@ import { applyErrorPolicy } from "../platform/http.ts";
 import { registerAuthRoutes } from "../routes/auth/index.ts";
 import { registerConsentRoutes } from "../routes/consent/index.ts";
 import { registerPeopleRoutes } from "../routes/people/index.ts";
+import { registerWardMapRoute } from "../routes/ward/map.ts";
 import type { SeatsAuth } from "./auth.ts";
 import { buildServer, type ServerOptions } from "./server.ts";
 
@@ -42,6 +43,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   registerPeopleRoutes(app, deps);
   registerConsentRoutes(app, deps);
   registerAuthRoutes(app, deps);
+  registerWardMapRoute(app, deps);
 }
 
 // The production app: the foundation server plus every integrated package's routes. WP-02's
