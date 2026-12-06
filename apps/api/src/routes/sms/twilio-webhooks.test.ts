@@ -89,22 +89,28 @@ test("exit 3: a signed HELP gets the help_reply text; an unknown number gets the
 });
 
 test("exit 4: a signed status callback updates the matching delivery_attempt, and only forward", async () => {
-  const [intentId, attemptId, provider] = [randomUUID(), randomUUID(), sid(7)];
-  await ownerRows(h,
-    `INSERT INTO message_intent (tenant_id, intent_id, state, source_outbox_id, plan_id, occurrence_id, recipient_person_id, logical_key,
-       purpose, delivery_class, template_id, template_version, params, revision_pins, subject_revision)
-     VALUES ($1::uuid, $2::uuid, 'provider_accepted', gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'p4-test',
-       'assignment', 'first_assignment', 'rider_assignment', 1, '{}'::jsonb, '{}'::jsonb, 1)`, [RIVERSIDE, intentId]);
-  await ownerRows(h, "INSERT INTO delivery_attempt (tenant_id, attempt_id, intent_id, client_ref, provider_sid, state) VALUES ($1::uuid, $2::uuid, $3::uuid, $2::text, $4, 'provider_accepted')",
-    [RIVERSIDE, attemptId, intentId, provider]);
-  const states = async () => (await ownerRows<{ attempt: string; intent: string }>(h,
-    "SELECT a.state AS attempt, m.state AS intent FROM delivery_attempt a JOIN message_intent m USING (tenant_id, intent_id) WHERE a.attempt_id = $1::uuid", [attemptId]))[0];
-  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: provider, MessageStatus: "delivered" }, "f".repeat(32))).statusCode, 403);
-  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: provider, MessageStatus: "sent" })).statusCode, 200);
-  assert.deepEqual(await states(), { attempt: "provider_accepted", intent: "provider_accepted" }, "a bad signature and an in-flight status change nothing");
-  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: provider, MessageStatus: "delivered" })).statusCode, 200);
-  assert.deepEqual(await states(), { attempt: "delivered", intent: "delivered" });
-  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: provider, MessageStatus: "failed" })).statusCode, 200);
-  assert.deepEqual(await states(), { attempt: "delivered", intent: "delivered" }, "a late callback never downgrades a delivered text");
+  const seed = async (provider: string) => {
+    const [intentId, attemptId] = [randomUUID(), randomUUID()];
+    await ownerRows(h,
+      `INSERT INTO message_intent (tenant_id, intent_id, state, source_outbox_id, plan_id, occurrence_id, recipient_person_id, logical_key,
+         purpose, delivery_class, template_id, template_version, params, revision_pins, subject_revision)
+       VALUES ($1::uuid, $2::uuid, 'provider_accepted', gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), $3,
+         'assignment', 'first_assignment', 'rider_assignment', 1, '{}'::jsonb, '{}'::jsonb, 1)`, [RIVERSIDE, intentId, `p4-${provider}`]);
+    await ownerRows(h, "INSERT INTO delivery_attempt (tenant_id, attempt_id, intent_id, client_ref, provider_sid, state) VALUES ($1::uuid, $2::uuid, $3::uuid, $2::text, $4, 'provider_accepted')",
+      [RIVERSIDE, attemptId, intentId, provider]);
+    return async () => (await ownerRows<{ attempt: string; intent: string }>(h,
+      "SELECT a.state AS attempt, m.state AS intent FROM delivery_attempt a JOIN message_intent m USING (tenant_id, intent_id) WHERE a.attempt_id = $1::uuid", [attemptId]))[0];
+  };
+  const [arrived, lost] = [await seed(sid(7)), await seed(sid(8))];
+  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: sid(7), MessageStatus: "delivered" }, "f".repeat(32))).statusCode, 403);
+  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: sid(7), MessageStatus: "sent" })).statusCode, 200);
+  assert.deepEqual(await arrived(), { attempt: "provider_accepted", intent: "provider_accepted" }, "a bad signature and an in-flight status change nothing");
+  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: sid(7), MessageStatus: "delivered" })).statusCode, 200);
+  assert.deepEqual(await arrived(), { attempt: "delivered", intent: "delivered" });
+  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: sid(7), MessageStatus: "failed" })).statusCode, 200);
+  assert.deepEqual(await arrived(), { attempt: "delivered", intent: "delivered" }, "a late callback never downgrades a delivered text");
+  // A failed text marks the attempt only. The intent stays as submitted, so the two states disagree and
+  // prior-publication-submission.ts reads it as an unconfirmed submission, not as a known one.
+  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: sid(8), MessageStatus: "undelivered" })).statusCode, 200);
+  assert.deepEqual(await lost(), { attempt: "definite_failure", intent: "provider_accepted" });
 });
-

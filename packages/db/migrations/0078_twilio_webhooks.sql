@@ -87,7 +87,9 @@ GRANT EXECUTE ON FUNCTION public.seats_twilio_reply_consent(text, text, text) TO
 -- final status moves the row, and only from 'provider_accepted': 'delivered', or
 -- 'definite_failure' for failed/undelivered. A final row is never changed again, so a late
 -- or repeated callback is harmless. A delivered attempt takes its intent with it, because
--- readers require the two states to agree (prior-publication-submission.ts). Returns whether
+-- readers require the two states to agree (prior-publication-submission.ts). A failed attempt
+-- deliberately leaves its intent at 'provider_accepted': the pair then disagrees and that reader
+-- reports an unconfirmed submission, never a known one, and nothing is sent again. Returns whether
 -- a row changed; an unknown SID or an in-flight status (queued, sent, ...) changes nothing.
 CREATE FUNCTION public.seats_twilio_delivery_status(p_sid text, p_status text)
 RETURNS boolean

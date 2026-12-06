@@ -10,7 +10,7 @@ This page is for the owner. It covers how a member's reply to a Seats text gets 
 |---|---|
 | STOP (also STOPALL, UNSUBSCRIBE, END, QUIT, CANCEL, REVOKE, OPTOUT, ALTO, PARAR, PARE, SAIR, CANCELAR, SALIR, BAJA, BASTA) | Turns texts off for that phone number, the same as the member pressing "stop texts" in the app. Their rides are not changed. Seats sends no reply of its own, because the phone carrier sends the confirmation. |
 | START or UNSTOP | Turns texts back on, but only if that person had agreed to texts on that number before. START never creates an agreement that did not exist, and never overrides a disputed one. |
-| HELP or INFO | Replies with the short help line, in the member's language when Seats knows it: "Seats ride coordination. Reply STOP to end texts. Sign in to see your rides." |
+| HELP or INFO, from any number | Replies with the short help line, in the member's language when Seats knows it: "Seats ride coordination. Reply STOP to end texts. Sign in to see your rides." |
 | Anything else, from a number Seats knows | Changes nothing and replies with the same help line. Answering YES or NO by text is not built yet. |
 | Anything else, from a number Seats does not know | Changes nothing and replies with one fixed line saying the number is not linked to a ride. |
 
