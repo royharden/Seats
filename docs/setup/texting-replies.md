@@ -23,15 +23,23 @@ Every request must carry Twilio's signature, which only someone holding your Twi
 | Name | What it is | Where it goes |
 |---|---|---|
 | `SMS_WEBHOOK_PUBLIC_URL` | The public `https://` address that reaches the Seats API from the internet, with no trailing path beyond what your tunnel or host adds. Example shape: `https://something.example-tunnel.net`. Not a secret. | The stack env file `infra\local\environments\<name>.env` (git-ignored). |
-| `TWILIO_AUTH_TOKEN` | Your Twilio account's auth token, from the Twilio console. **A secret.** It is the same setting `texting.md` uses for sending; set it once. | The same stack env file, or your own `.env.local`. Never in chat, never in a committed file. Agents do not read these files. |
+| `TWILIO_AUTH_TOKEN` | Your Twilio account's auth token, from the Twilio console. **A secret.** It is the same setting `texting.md` and `sign-in.md` use; set it once. 32 letters and digits. | The same stack env file. Never in chat, never in a committed file. Agents do not read these files. |
 
 Rules the app enforces at start:
 
 - `SMS_WEBHOOK_PUBLIC_URL` empty: replies are off. This is fine even when the auth token is set for sending.
 - `SMS_WEBHOOK_PUBLIC_URL` set but `TWILIO_AUTH_TOKEN` empty: the API refuses to start and names the missing setting.
 - The address must start with `https://`.
+- `TWILIO_AUTH_TOKEN` must look like a Twilio auth token (32 letters and digits).
 
-To switch on: put both values in the stack env file and restart the stack (`pnpm stack up <name>`). To switch off: empty `SMS_WEBHOOK_PUBLIC_URL` and restart.
+To switch on, put both values in the stack env file, then start the database and run the app as local processes, the same way as real sign-in codes (`sign-in.md`):
+
+```
+pnpm stack up <your stack name> --services 'postgres,migrate'
+node --import tsx infra/local/src/host-stack.ts <your stack name>
+```
+
+The replies work only this way. The all-in-one `pnpm stack up <your stack name>` passes no Twilio setting to the app on purpose, so there both reply addresses keep refusing. To switch off: empty `SMS_WEBHOOK_PUBLIC_URL` and restart.
 
 ## What to paste into Twilio
 

@@ -46,6 +46,11 @@ const policy = {
   budgets: { "phone-start": budget, "phone-verify": budget, "email-start": budget, "email-verify": budget },
 };
 const shared = { ...process.env, SEATS_ENV: environment };
+// With OTP_PROVIDER=twilio-verify in the env file, codes go through Twilio Verify to real US numbers
+// instead of the sink (docs/setup/sign-in.md). SMS_WEBHOOK_PUBLIC_URL turns on the Twilio reply and
+// status webhooks (docs/setup/texting-replies.md). These settings are passed to the API only.
+const signIn = Object.fromEntries(["OTP_PROVIDER", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_VERIFY_SERVICE_SID", "SMS_WEBHOOK_PUBLIC_URL"]
+  .flatMap((key) => (values.get(key) ? [[key, values.get(key)!]] : [])));
 const services: Record<string, { script: string; env: Record<string, string> }> = {
   sink: { script: "infra/local/src/sink.ts", env: { SINK_LABEL: stack, SINK_LISTEN_HOST: "127.0.0.1", SINK_LISTEN_PORT: sink } },
   api: {
@@ -57,6 +62,7 @@ const services: Record<string, { script: string; env: Record<string, string> }> 
       LOCAL_JOIN_LIMIT_PER_ORIGIN: "60",
       // RD-3: the local compose publication profile is opt-in, as in compose.yaml: off unless the env file says LOCAL_PUBLICATION_PROFILE=local-compose.
       LOCAL_PUBLICATION_PROFILE: values.get("LOCAL_PUBLICATION_PROFILE") ?? "", LOCAL_PUBLICATION_OWNER_DATABASE_URL: need("DATABASE_URL"),
+      ...signIn,
     },
   },
   web: { script: "infra/local/src/web-serve.ts", env: { WEB_LISTEN_HOST: "127.0.0.1", WEB_LISTEN_PORT: web, API_UPSTREAM: `http://127.0.0.1:${api}` } },
