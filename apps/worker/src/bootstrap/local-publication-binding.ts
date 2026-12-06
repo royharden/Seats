@@ -17,7 +17,8 @@ import type { LocalPublicationBinding } from "../jobs/local-publication.ts";
 import { publicationWorkerTimestampMicros } from "./publication-worker-rpc.ts";
 import { createPublicationSourceScopeResolver } from "./publication-source-scope.ts";
 import { createLocalHttpProvider } from "../../../../packages/sms/src/local-http-provider.ts";
-import { selectSmsProvider } from "../../../../packages/sms/src/twilio-from-config.ts";
+import { realDestinationsAllowed, selectSmsProvider } from "../../../../packages/sms/src/twilio-from-config.ts";
+import { REAL_US_PHONE } from "../../../../packages/shared/src/config.ts";
 import type { SmsProvider } from "../../../../packages/domain/messaging/src/support.ts";
 import { isQuiet, nextQuietOpening, quietHolds, type QuietClass } from "../../../../packages/sms/src/quiet.ts";
 
@@ -88,6 +89,9 @@ export interface LocalPublicationBindingOptions {
   readonly sinkUrl?: string;
   /** A configured real provider (SMS_PROVIDER=twilio). Absent: the local sink, as before. */
   readonly provider?: SmsProvider;
+  /** P8: true only with a real provider AND the real-phone policy (realDestinationsAllowed).
+   * Then real-format US numbers are sendable as well as fictional 555 ones. Default false. */
+  readonly realDestinations?: boolean;
   readonly log?: (event: Record<string, unknown>) => void;
 }
 
@@ -160,7 +164,8 @@ export function createLocalPublicationBinding(options: LocalPublicationBindingOp
             return null;
           }
         })();
-        const destinationOk = typeof to === "string" && SYNTHETIC_DESTINATION.test(to);
+        const destinationOk = typeof to === "string"
+          && (SYNTHETIC_DESTINATION.test(to) || (options.realDestinations === true && options.provider !== undefined && REAL_US_PHONE.test(to)));
         if (!destinationOk || !body) {
           // Never sendable as stored: end it now (0065) instead of failing the job, which would retry for ever.
           const ended = await tx.query<Row>("SELECT public.seats_end_unsendable_local_notice($1::uuid,$2::uuid) AS ended",
@@ -280,10 +285,11 @@ export async function localPublicationBindingFromEnv(env: NodeJS.ProcessEnv): Pr
     // The worker entry still posts its foundation marker to the sink; ride texts do not use it.
     if (!config.sinkUrl) throw new Error("Local publication delivery requires SINK_URL");
     const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 2 });
+    const realDestinations = realDestinationsAllowed(env);
     const binding = createLocalPublicationBinding({ pool, witnessKey: sms.witnessKey, witnessKeyId: sms.witnessKeyId,
-      publicBaseUrl: config.publicBaseUrl, provider: sms.provider, log });
+      publicBaseUrl: config.publicBaseUrl, provider: sms.provider, realDestinations, log });
     startLocalNoticeRelease(pool, binding, { environment: config.environment, sinkUrl: config.sinkUrl, log });
-    startLocalEventReminderRelease(pool, sms.provider, { log });
+    startLocalEventReminderRelease(pool, sms.provider, { log, realDestinations });
     return binding;
   }
   const key = env.LOCAL_PUBLICATION_WITNESS_KEY;

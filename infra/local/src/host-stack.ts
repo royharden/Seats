@@ -67,6 +67,16 @@ const services: Record<string, { script: string; env: Record<string, string> }> 
   },
   web: { script: "infra/local/src/web-serve.ts", env: { WEB_LISTEN_HOST: "127.0.0.1", WEB_LISTEN_PORT: web, API_UPSTREAM: `http://127.0.0.1:${api}` } },
 };
+// P8: with SMS_PROVIDER=twilio the worker runs here too, so ride texts go out in the same
+// loopback-only run as real sign-in (docs/setup/texting.md). Without it, nothing changes.
+// local-start.ts passes .env.local settings in the environment, so look there as well as in the file.
+if ((values.get("SMS_PROVIDER") || process.env.SMS_PROVIDER) === "twilio") {
+  const texting = Object.fromEntries(["SMS_PROVIDER", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_MESSAGING_SERVICE_SID",
+    "SMS_SUBMISSION_WITNESS_KEY", "SMS_WEBHOOK_PUBLIC_URL", "OTP_PROVIDER"].flatMap((key) => (values.get(key) ? [[key, values.get(key)!]] : [])));
+  services.worker = { script: "apps/worker/src/main.ts", env: {
+    WORKER_DATABASE_URL: need("WORKER_DATABASE_URL"), PUBLIC_BASE_URL: `http://127.0.0.1:${web}`, SINK_URL: `http://127.0.0.1:${sink}`, ...texting,
+  } };
+}
 
 const children: ChildProcess[] = [];
 let stopping = false;

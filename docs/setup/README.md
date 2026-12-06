@@ -110,5 +110,5 @@ Some of these pages are written by other parts of the team and arrive separately
 ## Limits to know about
 
 - Everything here runs Seats on this computer only. Hosting comes later (owner report B2).
-- When real sign-in codes are on, the part of Seats that sends ride texts and reminders (the worker) is not started by `pnpm local:start`. Real sign-in can be tried on its own; real ride texts with real sign-in need a further step the team has not built yet.
+- When real sign-in codes are on, `pnpm local:start` also starts the part of Seats that sends ride texts and reminders (the worker) only if `SMS_PROVIDER=twilio` is set too. With both on, ride texts can reach real phones ([texting.md](texting.md)); with real sign-in alone, no ride texts are sent.
 - A setting only takes effect for a service whose own setup page has been added. A value for a service that is not built into this copy is ignored.

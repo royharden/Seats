@@ -4,10 +4,11 @@ import type { SmsProvider } from "../../../../packages/domain/messaging/src/supp
 
 /** Each claim commits before provider I/O. An uncertain result remains terminal so a
  * restarted worker cannot send a second reminder for the same event revision and rider. */
-export async function dispatchLocalEventReminders(pool: pg.Pool, provider: SmsProvider): Promise<void> {
+export async function dispatchLocalEventReminders(pool: pg.Pool, provider: SmsProvider, realDestinations = false): Promise<void> {
   await pool.query("SELECT public.seats_tick_local_event_reminders()");
+  // P8: the claim allows real-format numbers only when the worker's destination policy says so (0079).
   const claimed = await pool.query<{notice: string; destination: string; locale: Locale}>(
-    "SELECT notice,destination,locale FROM public.seats_claim_local_event_reminders()");
+    "SELECT notice,destination,locale FROM public.seats_claim_local_event_reminders($1::boolean)", [realDestinations === true]);
   for (const row of claimed.rows) {
     const message = render("event_reminder", row.locale, {});
     let state = "failed";
@@ -38,14 +39,14 @@ export async function dispatchLocalEventReminders(pool: pg.Pool, provider: SmsPr
 export function startLocalEventReminderRelease(
   pool: pg.Pool,
   provider: SmsProvider,
-  options: {log?: (event: Record<string, unknown>) => void; intervalMs?: number},
+  options: {log?: (event: Record<string, unknown>) => void; intervalMs?: number; realDestinations?: boolean},
 ): {stop(): void} {
   let running = false;
   async function tick() {
     if (running) return;
     running = true;
     try {
-      await dispatchLocalEventReminders(pool, provider);
+      await dispatchLocalEventReminders(pool, provider, options.realDestinations === true);
     } catch {
       options.log?.({ event: "local-event-reminder-tick-error" });
     } finally {
