@@ -90,6 +90,7 @@ export function mountWardMap(root: HTMLElement, options: WardMapOptions) {
         }
         if (points.length > 1) map.fitBounds(bounds, { padding: 40, duration: 0, maxZoom: 16 });
         host.setAttribute("data-ward-map", facts.outline ? "outline" : "pin");
+        map.once("idle", () => { if (current()) host.setAttribute("data-ward-map-drawn", ""); });
         say(facts.meetinghouse && facts.outline ? "Showing the meetinghouse and the ward outline."
           : facts.outline ? "Showing the ward outline. No meetinghouse location has been set up yet."
           : "Showing the meetinghouse. No ward outline has been imported.");

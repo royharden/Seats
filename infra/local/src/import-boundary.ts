@@ -8,8 +8,9 @@
 // <stack> is an env-file stem under infra/local/environments, as for seed-ward.ts. The file must be
 // a GeoJSON Polygon or MultiPolygon in WGS84 (bare geometry, a Feature, or a FeatureCollection with
 // one feature), at most 1 MB and 10,000 points. --ward-name is needed only when the database holds
-// more than one ward. Prints one JSON line on success. Exit 0 imported; exit 2 refused (the reason
-// is on stderr and nothing is written).
+// more than one ward. Prints one JSON line on success. Exit 0: imported. Exit 2: not imported, for
+// any reason (bad usage, unreadable or invalid file, unknown ward, database unreachable); the reason
+// is on stderr and nothing is written.
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";

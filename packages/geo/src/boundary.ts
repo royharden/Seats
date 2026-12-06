@@ -65,7 +65,7 @@ export function parseWardBoundary(text: string): BoundaryParse {
     const rings: BoundaryRing[] = [];
     for (const [r, ring] of polygon.entries()) {
       const where = `Polygon ${p + 1}, ring ${r + 1}`;
-      if (!Array.isArray(ring)) return fail(`${where} is not a list of points.`);
+      if (!Array.isArray(ring) || (ring.length > 0 && !Array.isArray(ring[0]))) return fail(`${where} is not a list of [longitude, latitude] points. Check that the type (Polygon or MultiPolygon) matches how the coordinates are nested.`);
       if (ring.length < 4) return fail(`${where} has ${ring.length} points; a ring needs at least 4 (the first point repeated at the end).`);
       vertices += ring.length;
       if (vertices > BOUNDARY_MAX_VERTICES) return fail(`The outline has more than ${BOUNDARY_MAX_VERTICES} points. Simplify it and try again.`);
