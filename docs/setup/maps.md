@@ -69,14 +69,16 @@ Leaders have a **Ward map** screen. It shows a pin at the meetinghouse and, if y
 
 ### What file Seats accepts
 
-One GeoJSON file (usually named `something.geojson`) containing the ward outline:
+One GeoJSON file (`something.geojson`) or KML file (`something.kml`) containing the ward outline:
 
 - a `Polygon` or `MultiPolygon` (a bare shape, a single Feature, or a FeatureCollection holding exactly one feature);
 - ordinary GPS coordinates (WGS84, also called EPSG:4326), written longitude first, then latitude;
 - every ring closed (its last point repeats its first) with at least 4 points;
 - at most 1 MB and 10,000 points.
 
-KML, shapefiles and pictures are not accepted. Most mapping tools can export GeoJSON.
+From a KML file Seats takes only the shapes (polygons); pins, lines, names and colours in the same file are ignored. Shapefiles and pictures are not accepted.
+
+**Have a KML?** Export your outline as KML from Google My Maps (the three-dot menu, then "Export to KML/KMZ", ticking "Export as KML"), Google Earth ("Save place as", KML), or your county GIS site. Then run the import command below with the `.kml` file in place of the `.geojson` one. A KMZ file is a zipped KML: choose KML instead, or unzip it and use the `doc.kml` inside.
 
 ### Where to get an outline
 
@@ -85,7 +87,7 @@ KML, shapefiles and pictures are not accepted. Most mapping tools can export Geo
 - **County GIS.** If the ward follows streets or county lines, the county's public GIS site may have shapes you can export.
 - **Draw it by hand.** Open <https://geojson.io>, draw the outline with the polygon tool, and choose Save, then GeoJSON. Close enough is fine: it is only a picture.
 
-Do not trace or screenshot Google Maps.
+Do not trace or screenshot Google Maps. Drawing your own outline in Google My Maps and exporting it as KML is fine.
 
 ### How to import it
 
@@ -100,4 +102,4 @@ node --import tsx infra/local/src/import-boundary.ts <your-stack> "C:\Users\you\
 - If the file has a problem, nothing is saved and the command says what is wrong (for example "ring 1 is not closed" or "point 3 is out of range"). Check first that each point is written longitude first, then latitude. A swapped pair is not always caught: if both numbers happen to be valid either way round, the outline imports but shows up in the wrong part of the world.
 - Running the command again replaces the outline. There is no outline until you import one; the map then shows just the meetinghouse pin.
 
-To try it first with made-up data, import the sample file `packages/geo/fixtures/sample-ward-boundary.fake.geojson` (a fictional square, not a real boundary).
+To try it first with made-up data, import the sample file `packages/geo/fixtures/sample-ward-boundary.fake.geojson` or `packages/geo/fixtures/sample-ward-boundary.fake.kml` (the same fictional square, not a real boundary).
