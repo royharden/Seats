@@ -127,6 +127,9 @@ services:
       TWILIO_MESSAGING_SERVICE_SID: ${TWILIO_MESSAGING_SERVICE_SID:-}
       SMS_SUBMISSION_WITNESS_KEY: ${SMS_SUBMISSION_WITNESS_KEY:-}
       SMS_WEBHOOK_PUBLIC_URL: ${SMS_WEBHOOK_PUBLIC_URL:-}
+      # P8: real-phone policy (docs/setup/sign-in.md). Ride texts reach real-format numbers only
+      # when this is twilio-verify AND SMS_PROVIDER=twilio; otherwise 555-only.
+      OTP_PROVIDER: ${OTP_PROVIDER-}
     depends_on:
       migrate:
         condition: service_completed_successfully

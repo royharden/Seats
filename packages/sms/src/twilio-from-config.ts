@@ -4,7 +4,7 @@
  * Selection supplies no send permission: consent, STOP, quiet hours and the one-attempt claim
  * run in the worker's claim transaction before any provider is called. */
 import { createHash } from "node:crypto";
-import { ConfigError, loadSmsConfig } from "../../shared/src/config.ts";
+import { ConfigError, loadSmsConfig, realPhonesAllowed } from "../../shared/src/config.ts";
 import type { SmsProvider } from "../../domain/messaging/src/support.ts";
 import { createTwilioProvider, type TwilioHttpTransport } from "./twilio-provider.ts";
 
@@ -32,6 +32,12 @@ function statusCallbackUrl(env: Readonly<Record<string, string | undefined>>): s
     throw new ConfigError("SMS_WEBHOOK_PUBLIC_URL must be a plain https base URL");
   }
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}${TWILIO_STATUS_CALLBACK_PATH}`;
+}
+
+/** P8 destination policy for ride texts (notices and reminders): real-format numbers only when
+ * texts go through the real provider AND P3's real-phone switch is on. Otherwise 555-only. */
+export function realDestinationsAllowed(env: Readonly<Record<string, string | undefined>>): boolean {
+  return loadSmsConfig(env).provider === "twilio" && realPhonesAllowed(env);
 }
 
 export function selectSmsProvider(env: Readonly<Record<string, string | undefined>>,

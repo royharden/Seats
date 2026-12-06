@@ -8,12 +8,17 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import Fastify, { type FastifyInstance } from "fastify";
+import pg from "pg";
 import twilio from "twilio";
 import { fixedClock } from "@seats/shared";
 import { RIVERSIDE, openHarness, ownerRows, seedMember, type Harness } from "@seats/people/test-harness";
 import { NEUTRAL_REPLY, render } from "../../../../../packages/i18n/src/index.ts";
 import { openTestApp, type TestApp } from "../people/test-app.ts";
 import { TWILIO_INBOUND_PATH, TWILIO_STATUS_PATH, registerTwilioWebhookRoutes } from "./twilio-webhooks.ts";
+import { admitLocalMockDelivery } from "../../../../../packages/db/src/migrate.ts";
+import { passwords } from "../../../../../packages/db/test/support.ts";
+import type { SmsProvider } from "../../../../../packages/domain/messaging/src/support.ts";
+import { dispatchLocalEventReminders } from "../../../../worker/src/jobs/local-event-reminders.ts";
 
 const TOKEN = "0".repeat(32); // fake
 const BASE = "https://seats-webhooks.invalid/tunnel";
@@ -113,4 +118,67 @@ test("exit 4: a signed status callback updates the matching delivery_attempt, an
   // prior-publication-submission.ts reads it as an unconfirmed submission, not as a known one.
   assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: sid(8), MessageStatus: "undelivered" })).statusCode, 200);
   assert.deepEqual(await lost(), { attempt: "definite_failure", intent: "provider_accepted" });
+});
+
+test("P11: a reminder sent through a stubbed Twilio keeps its SID, and its status callbacks move it forward only", async () => {
+  await admitLocalMockDelivery(h.ownerUrl, "test");
+  const [bea, cy] = [await seedMember(h, { givenName: "Bea", birthDate: "1981-01-01", phone: "+15550126002" }),
+    await seedMember(h, { givenName: "Cy", birthDate: "1982-01-01", phone: "+15550126003" })];
+  // The smallest event a reminder row can point at: a revision, its timer, and one claimed recipient each.
+  const event = randomUUID(), series = randomUUID(), outbox = randomUUID();
+  await ownerRows(h, `INSERT INTO event_series (tenant_id, series_id, label, start_local, duration_minutes, venue, effective_from, version, kind)
+    VALUES ($1::uuid, $2::uuid, 'P11 social', '18:00', 60, 'Hall', '2027-01-03', 1, 'one_off')`, [RIVERSIDE, series]);
+  await ownerRows(h, `INSERT INTO occurrence (tenant_id, occurrence_id, series_id, local_date, start_local, venue, status, revision, input_version, progress_version, kind)
+    VALUES ($1::uuid, $2::uuid, $3::uuid, '2027-01-03', '18:00', 'Hall', 'scheduled', 1, 1, 0, 'one_off')`, [RIVERSIDE, event, series]);
+  await ownerRows(h, `INSERT INTO one_off_event (tenant_id, occurrence_id, timezone, starts_at, ends_at, destination_place_id, destination_revision, draft, preview_digest,
+      request_opens_at, confirmation_closes_at, publish_at, request_closes_at, driver_offer_opens_at, driver_offer_closes_at)
+    VALUES ($1::uuid, $2::uuid, 'America/New_York', '2027-01-03T23:00Z', '2027-01-04T00:00Z', 'hall', 1, '{}', $3,
+      '2027-01-01T12:00Z', '2027-01-02T12:00Z', '2027-01-02T12:00Z', '2027-01-03T12:00Z', '2027-01-01T12:00Z', '2027-01-02T12:00Z')`, [RIVERSIDE, event, "a".repeat(64)]);
+  await ownerRows(h, `INSERT INTO one_off_event_revision (tenant_id, occurrence_id, revision, draft, preview_digest, status, recorded_by, recorded_at)
+    VALUES ($1::uuid, $2::uuid, 1, '{}', $3, 'scheduled', $4::uuid, '2026-12-05T15:00Z')`, [RIVERSIDE, event, "a".repeat(64), bea.actorId]);
+  await ownerRows(h, `INSERT INTO domain_outbox (tenant_id, outbox_id, command_id, intent, payload, created_at)
+    VALUES ($1::uuid, $2::uuid, gen_random_uuid(), 'p11.fixture', '{}', now())`, [RIVERSIDE, outbox]);
+  await ownerRows(h, `INSERT INTO local_event_reminder (tenant_id, occurrence_id, revision, source_outbox_id, scheduled_at, due_at, expires_at, state)
+    VALUES ($1::uuid, $2::uuid, 1, $3::uuid, '2026-12-05T15:00Z', '2027-01-02T12:00Z', '2027-01-03T23:00Z', 'completed')`, [RIVERSIDE, event, outbox]);
+  const notices = await ownerRows<{ notice: string; person: string }>(h, `INSERT INTO local_event_reminder_recipient (tenant_id, occurrence_id, revision, person_id, state)
+    SELECT $1::uuid, $2::uuid, 1, p, 'claimed' FROM unnest($3::uuid[]) p RETURNING notice_id::text AS notice, person_id::text AS person`, [RIVERSIDE, event, [bea.actorId, cy.actorId]]);
+  const noticeOf = (person: string) => notices.find((n) => n.person === person)!.notice;
+  const sidOf = new Map([[noticeOf(bea.actorId), sid(9)], [noticeOf(cy.actorId), sid(10)]]);
+
+  // The real worker job and finish function, as seats_worker; only the tick and claim are replaced by the two claimed rows.
+  const { worker } = await passwords();
+  const workerUrl = new URL(h.ownerUrl);
+  workerUrl.username = "seats_worker";
+  workerUrl.password = worker;
+  const workerPool = new pg.Pool({ connectionString: workerUrl.toString(), max: 1 });
+  try {
+    const pool = {
+      query: (sql: string, params?: unknown[]) => sql.includes("seats_tick_local_event_reminders") ? Promise.resolve({ rows: [] })
+        : sql.includes("seats_claim_local_event_reminders") ? Promise.resolve({ rows: notices.map((n) => ({ notice: n.notice, destination: "+15550126002", locale: "en" })) })
+        : workerPool.query(sql, params),
+    } as unknown as pg.Pool;
+    const twilioStub: SmsProvider = {
+      prepareSubmission: () => ({ version: "v1", keyId: "local-fixture-v1", mac: "b".repeat(64) }),
+      submit: async (message) => ({ kind: "created", sid: sidOf.get(message.clientRef)!, status: "accepted", providerTime: null }),
+      lookup: async () => null,
+    };
+    await dispatchLocalEventReminders(pool, twilioStub);
+  } finally {
+    await workerPool.end();
+  }
+  const reminder = async (person: string) => (await ownerRows<{ state: string; provider_sid: string | null }>(h,
+    "SELECT state, provider_sid FROM local_event_reminder_recipient WHERE notice_id = $1::uuid", [noticeOf(person)]))[0];
+  assert.deepEqual(await reminder(bea.actorId), { state: "sent", provider_sid: sid(9) }, "the SID is recorded with the send");
+  assert.deepEqual(await reminder(cy.actorId), { state: "sent", provider_sid: sid(10) });
+
+  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: sid(9), MessageStatus: "sent" })).statusCode, 200);
+  assert.deepEqual(await reminder(bea.actorId), { state: "sent", provider_sid: sid(9) }, "an in-flight status changes nothing");
+  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: sid(9), MessageStatus: "delivered" })).statusCode, 200);
+  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: sid(10), MessageStatus: "undelivered" })).statusCode, 200);
+  assert.deepEqual(await reminder(bea.actorId), { state: "delivered", provider_sid: sid(9) });
+  assert.deepEqual(await reminder(cy.actorId), { state: "definite_failure", provider_sid: sid(10) });
+  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: sid(9), MessageStatus: "failed" })).statusCode, 200);
+  assert.equal((await post(hooks, TWILIO_STATUS_PATH, { MessageSid: sid(10), MessageStatus: "delivered" })).statusCode, 200);
+  assert.deepEqual(await reminder(bea.actorId), { state: "delivered", provider_sid: sid(9) }, "a late callback never downgrades");
+  assert.deepEqual(await reminder(cy.actorId), { state: "definite_failure", provider_sid: sid(10) }, "a final failure stays final");
 });
