@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { loadRuntimeConfig, loadTwilioVerifyConfig, realPhonesAllowed, systemClock } from "@seats/shared";
 import pg from "pg";
 import { createLocalEntryRuntime } from "./local-entry-runtime.ts";
-import { createVerifyEntryRuntime } from "./verify-entry-runtime.ts";
+import { assertLoopbackListen, createVerifyEntryRuntime } from "./verify-entry-runtime.ts";
 import { parseLocalFirstSundayFacts } from "./publication-startup-source.ts";
 import { invalidateEventRevision } from "../../../../packages/domain/calendar/src/event-revision-invalidation.ts";
 import { assertLocalPublicationProbeTarget, createLocalComposePublicationRuntime, createLocalPublicationRuntime, parseLocalPublicationSourceSelection } from "./publication-runtime.ts";
@@ -29,6 +29,7 @@ const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 4 });
 const secureCookies = config.environment === "production" || new URL(config.publicBaseUrl).protocol === "https:";
 const clock=systemClock();
 // OTP_PROVIDER=twilio-verify selects real sign-in codes (local-real mode, loopback only); the mock is the default.
+if(realPhonesAllowed(process.env))assertLoopbackListen(host);
 const {auth,sessionResolver,entry}=realPhonesAllowed(process.env)
   ? createVerifyEntryRuntime({pool,clock,config,policyJSON,verify:loadTwilioVerifyConfig(process.env),listenHost:host,fetch:globalThis.fetch})
   : createLocalEntryRuntime({pool,clock,config,policyJSON,fetch:globalThis.fetch});

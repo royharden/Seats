@@ -19,6 +19,11 @@ const CODE_LENGTH = 6;
 const VERIFY_REQUEST_TIMEOUT_MS = 10_000;
 const unavailable = (reason: string) => new Error(`Verify account entry unavailable: ${reason}.`);
 
+/** main.ts calls this before it reads any Twilio setting, so a non-loopback start names the real cause. */
+export function assertLoopbackListen(listenHost: string): void {
+  if (!isLoopbackListenHost(listenHost)) throw unavailable("API_HOST must be a loopback address (127.0.0.1)");
+}
+
 export function createVerifyEntryRuntime(input: {
   pool: Pool; clock: Clock; config: Pick<RuntimeConfig, "environment" | "authSecret" | "publicBaseUrl">;
   policyJSON: string; verify: TwilioVerifyConfig; listenHost: string; fetch: typeof fetch;
@@ -27,7 +32,7 @@ export function createVerifyEntryRuntime(input: {
   if (input.config.environment !== "local" && input.config.environment !== "test") throw unavailable("SEATS_ENV must be local");
   // In Compose the API listens on 0.0.0.0 inside its container, so this path runs as host processes
   // (infra/local/src/host-stack.ts), which bind 127.0.0.1.
-  if (!isLoopbackListenHost(input.listenHost)) throw unavailable("API_HOST must be a loopback address (127.0.0.1)");
+  assertLoopbackListen(input.listenHost);
   if (!pool || typeof pool.connect !== "function" || typeof input.fetch !== "function") throw unavailable("configuration");
   const policy = parseLocalEntryPolicy(input.policyJSON), rateSecret = deriveEntryRateSecret(secret);
   const origin = new URL(publicOrigin);
