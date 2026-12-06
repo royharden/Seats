@@ -82,6 +82,12 @@ export function seedWard(args: Record<string, string>): SeededWard {
   return JSON.parse(out.trim().split(/\r?\n/).at(-1) ?? "") as SeededWard;
 }
 
+/** The documented ward-outline import command (infra/local/src/import-boundary.ts), run as an operator would. */
+export function importBoundary(file: string, wardName: string): Record<string, unknown> {
+  const out = execFileSync(process.execPath, ["--import", "tsx", "infra/local/src/import-boundary.ts", stackName, file, "--ward-name", wardName], { cwd: root, encoding: "utf8" });
+  return JSON.parse(out.trim().split(/\r?\n/).at(-1) ?? "") as Record<string, unknown>;
+}
+
 /** Read-only owner query for checking what the UI stored. Anything but SELECT throws. */
 export async function rows<T extends Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
   if (!/^\s*SELECT\b/i.test(sql)) throw new Error("a journey only reads the database");

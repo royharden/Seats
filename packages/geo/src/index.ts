@@ -86,3 +86,6 @@ export { haversineRank, rankByHaversine } from "./haversine.ts";
 
 export type { HelperStatusInput, HelperStatus } from "./status.ts";
 export { helperStatus } from "./status.ts";
+
+// Display-only ward outline import validation (P6); never an input to placement or membership.
+export { BOUNDARY_MAX_BYTES, BOUNDARY_MAX_VERTICES, parseWardBoundary, type BoundaryParse, type WardOutline } from "./boundary.ts";
