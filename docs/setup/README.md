@@ -25,6 +25,8 @@ Running `pnpm local:start` again is safe. It restarts anything that stopped and 
 
 To stop: `pnpm stack down seats-local`. Your data is kept. To back it up, see [backups.md](backups.md).
 
+To see the whole ride story work once, from joining to a STOP reply, run `pnpm local:walkthrough` while Seats is running. [walkthrough.md](walkthrough.md) explains what it shows.
+
 ## What to sign up for
 
 | What | Owner report | Needed for | Setup page |

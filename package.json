@@ -16,6 +16,7 @@
     "fingerprint": "tsx packages/shared/src/fingerprint-cli.ts",
     "stack": "tsx infra/local/src/stack.ts",
     "local:start": "tsx infra/local/src/local-start.ts",
+    "local:walkthrough": "tsx infra/local/src/local-walkthrough.ts",
     "local:backup": "tsx infra/local/src/local-backup.ts backup",
     "local:restore": "tsx infra/local/src/local-backup.ts restore",
     "test:isolation": "tsx infra/local/src/run-tests.ts isolation",
