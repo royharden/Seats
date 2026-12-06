@@ -33,7 +33,7 @@ Running `pnpm local:start` again is safe. It restarts anything that stopped and 
 
 To stop: `pnpm stack down seats-local`. Your data is kept. With real sign-in codes on, first press Ctrl+C in the start window (see [sign-in.md](sign-in.md)), then run the same command to stop the database. To back it up, see [backups.md](backups.md).
 
-To see the whole ride story work once, from joining to a STOP reply, run `pnpm local:walkthrough` while Seats is running. [walkthrough.md](walkthrough.md) explains what it shows.
+To see the whole ride story work once, from joining to a STOP reply, run `pnpm local:walkthrough` while Seats is running. [walkthrough.md](walkthrough.md) explains what it shows. It works only on the fictional sample ward: run it before you create your ward file (`infra\local\ward.local.json`, below). Once that file exists it refuses, so it never adds pretend people to your real ward.
 
 ## What to sign up for
 
