@@ -5,7 +5,7 @@
 // The plugins still import their domain packages by relative path (PLACEHOLDER
 // seats-d02-api-wiring); the API now depends on those packages, so WP-02 can switch to package
 // imports after merging the integration branch.
-import type { Clock } from "@seats/shared";
+import type { Clock, TwilioWebhookConfig } from "@seats/shared";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { registerOrdinaryOccurrenceRoutes } from "../routes/demand/ordinary-occurrences.ts";
@@ -29,6 +29,7 @@ import { applyErrorPolicy } from "../platform/http.ts";
 import { registerAuthRoutes } from "../routes/auth/index.ts";
 import { registerConsentRoutes } from "../routes/consent/index.ts";
 import { registerPeopleRoutes } from "../routes/people/index.ts";
+import { registerTwilioWebhookRoutes } from "../routes/sms/twilio-webhooks.ts";
 import type { SeatsAuth } from "./auth.ts";
 import { buildServer, type ServerOptions } from "./server.ts";
 
@@ -48,7 +49,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 // installHttpGuards sets its own error handler on the root app (4xx passed through as given), which
 // would replace addition 012's app-level one for every route; it is re-asserted after mounting, so a
 // body the server cannot parse is the typed 422 everywhere. WP-02's extra no-store hook is harmless.
-export async function buildApp(options: ServerOptions & { entry?: LocalEntryMount; publication?: LocalPublicationMount; calendar?: { invalidate: EventStoragePorts["invalidate"] } }): Promise<FastifyInstance> {
+export async function buildApp(options: ServerOptions & { entry?: LocalEntryMount; publication?: LocalPublicationMount; calendar?: { invalidate: EventStoragePorts["invalidate"] }; twilioWebhook?: TwilioWebhookConfig | null }): Promise<FastifyInstance> {
   const pool=options.pool, clock=options.clock, auth=options.auth;
   const service=options.entry?.service, bindRateGate=options.entry?.bindRateGate;
   if (options.entry && (!service || typeof bindRateGate!=="function")) throw new Error("Account entry mount unavailable.");
@@ -61,6 +62,8 @@ export async function buildApp(options: ServerOptions & { entry?: LocalEntryMoun
   registerRequesterRoutes(app,{pool,clock,auth:app.seatsAuth});
   registerOrdinaryOccurrenceRoutes(app,{pool,clock,auth:app.seatsAuth});
   registerRoutes(app, { pool, clock, auth });
+  // P4: always mounted; without configuration both routes refuse every request (403).
+  registerTwilioWebhookRoutes(app, { pool, config: options.twilioWebhook ?? null });
   registerProgressRoutes(app, createOriginalRequestProgressActions({ pool, auth: app.seatsAuth }));
   registerDriverPlanRoutes(app, { pool, clock, auth: app.seatsAuth });
   registerDriverAckRoutes(app, createOriginalRequestDriverAckActions({ pool, auth: app.seatsAuth }));

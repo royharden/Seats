@@ -47,8 +47,9 @@ const policy = {
 };
 const shared = { ...process.env, SEATS_ENV: environment };
 // With OTP_PROVIDER=twilio-verify in the env file, codes go through Twilio Verify to real US numbers
-// instead of the sink (docs/setup/sign-in.md). These four settings are passed to the API only.
-const signIn = Object.fromEntries(["OTP_PROVIDER", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_VERIFY_SERVICE_SID"]
+// instead of the sink (docs/setup/sign-in.md). SMS_WEBHOOK_PUBLIC_URL turns on the Twilio reply and
+// status webhooks (docs/setup/texting-replies.md). These settings are passed to the API only.
+const signIn = Object.fromEntries(["OTP_PROVIDER", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_VERIFY_SERVICE_SID", "SMS_WEBHOOK_PUBLIC_URL"]
   .flatMap((key) => (values.get(key) ? [[key, values.get(key)!]] : [])));
 const services: Record<string, { script: string; env: Record<string, string> }> = {
   sink: { script: "infra/local/src/sink.ts", env: { SINK_LABEL: stack, SINK_LISTEN_HOST: "127.0.0.1", SINK_LISTEN_PORT: sink } },

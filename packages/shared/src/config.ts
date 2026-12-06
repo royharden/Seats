@@ -203,3 +203,30 @@ export function loadTwilioVerifyConfig(env: Env): TwilioVerifyConfig {
 export function isLoopbackListenHost(host: string): boolean {
   return host === "127.0.0.1" || host === "::1" || host === "localhost";
 }
+
+// P4: Twilio webhooks (inbound STOP/START/HELP replies and delivery-status callbacks).
+// SMS_WEBHOOK_PUBLIC_URL is the public https base Twilio calls (a tunnel or a host); the routes
+// verify X-Twilio-Signature against this base plus the route path, keyed with TWILIO_AUTH_TOKEN
+// (the name P2 owns). Unset means the webhooks are off and the routes refuse every request, even
+// when the token is present for outbound-only texting. Errors name a variable, never a value.
+// Like real sign-in codes (P3), it reaches the API only through the loopback host stack
+// (infra/local/src/host-stack.ts); compose.yaml passes no Twilio value.
+export interface TwilioWebhookConfig {
+  authToken: string;
+  publicUrl: string;
+}
+
+export function loadTwilioWebhookConfig(env: Readonly<Record<string, string | undefined>>): TwilioWebhookConfig | null {
+  const raw = env.SMS_WEBHOOK_PUBLIC_URL?.trim() ?? "";
+  if (raw === "") return null;
+  const url = parseUrl("SMS_WEBHOOK_PUBLIC_URL", raw, ["https:"]);
+  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") {
+    throw new ConfigError("SMS_WEBHOOK_PUBLIC_URL must be a plain https base URL without credentials, query or fragment");
+  }
+  const authToken = env.TWILIO_AUTH_TOKEN?.trim() ?? "";
+  if (authToken === "") {
+    throw new ConfigError("TWILIO_AUTH_TOKEN is required when SMS_WEBHOOK_PUBLIC_URL is set");
+  }
+  if (!/^[0-9a-fA-F]{32}$/.test(authToken)) throw new ConfigError("TWILIO_AUTH_TOKEN is not well-formed");
+  return { authToken, publicUrl: `${url.origin}${url.pathname.replace(/\/+$/, "")}` };
+}
