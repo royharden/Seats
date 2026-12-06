@@ -18,6 +18,8 @@ With Seats running (`pnpm local:start`), from the repository folder:
 pnpm local:backup
 ```
 
+This backs up `seats-local`, the copy `pnpm local:start` runs. If you started Seats under another name (`pnpm local:start <name>`), add that name: `pnpm local:backup <name>`.
+
 It prints the backup's location, its size and how many backups are in that folder. Each backup is two files with the same time in the name; keep them together, because a restore needs both:
 
 - `seats-<date and time>.dump`: the data.

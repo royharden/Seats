@@ -65,7 +65,13 @@ export function providerSummary(env: Env): { lines: string[]; allMock: boolean }
     const missing = selector.needs.filter((need) => !isSet(env[need]));
     lines.push(`  ${selector.label}: REAL (${name})${missing.length ? `; MISSING ${missing.join(", ")}` : `; ${selector.needs.join(", ")} set`}`);
   }
-  lines.push(`  Text replies webhook: ${isSet(env.SMS_WEBHOOK_PUBLIC_URL) ? "set" : "off"} (SMS_WEBHOOK_PUBLIC_URL)`);
+  // Replies are handled only when the app runs as local processes, which this command does only with
+  // real sign-in codes on (docs/setup/texting-replies.md). Say so instead of a bare "set".
+  const replies = !isSet(env.SMS_WEBHOOK_PUBLIC_URL) ? "off"
+    : !isSet(env.TWILIO_AUTH_TOKEN) ? "set; MISSING TWILIO_AUTH_TOKEN"
+    : env.OTP_PROVIDER === PROVIDER_SELECTORS.OTP_PROVIDER.real ? "set"
+    : "set, but NOT in use: replies work only with real sign-in codes on (docs/setup/texting-replies.md)";
+  lines.push(`  Text replies webhook: ${replies} (SMS_WEBHOOK_PUBLIC_URL)`);
   return { lines, allMock };
 }
 
@@ -207,7 +213,10 @@ async function main(argv: readonly string[]): Promise<void> {
   if (!ownWard && !realSignIn) say(`Sample leader signs in with ${SEED_DEFAULTS.leaderPhone}; the code appears in the fake inbox at ${target.sinkOrigin}/messages`);
   say(summary.allMock ? "Providers: all mock. Nothing real is sent." : "Providers:");
   for (const line of summary.lines) say(line);
-  say(`Stop with: pnpm stack down ${stack}   (keeps the database)`);
+  // With real sign-in the app runs in this window; stack down only stops the database container.
+  say(realSignIn
+    ? `Stop with: Ctrl+C in this window, then pnpm stack down ${stack} to stop the database (keeps its data)`
+    : `Stop with: pnpm stack down ${stack}   (keeps the database)`);
 
   if (realSignIn) {
     runNode(path.join(root, "apps", "web", "node_modules", "vite", "bin", "vite.js"), ["build"], env, path.join(root, "apps", "web"));
