@@ -213,7 +213,10 @@ async function main(argv: readonly string[]): Promise<void> {
   if (!ownWard && !realSignIn) say(`Sample leader signs in with ${SEED_DEFAULTS.leaderPhone}; the code appears in the fake inbox at ${target.sinkOrigin}/messages`);
   say(summary.allMock ? "Providers: all mock. Nothing real is sent." : "Providers:");
   for (const line of summary.lines) say(line);
-  say(`Stop with: pnpm stack down ${stack}   (keeps the database)`);
+  // With real sign-in the app runs in this window; stack down only stops the database container.
+  say(realSignIn
+    ? `Stop with: Ctrl+C in this window, then pnpm stack down ${stack} to stop the database (keeps its data)`
+    : `Stop with: pnpm stack down ${stack}   (keeps the database)`);
 
   if (realSignIn) {
     runNode(path.join(root, "apps", "web", "node_modules", "vite", "bin", "vite.js"), ["build"], env, path.join(root, "apps", "web"));

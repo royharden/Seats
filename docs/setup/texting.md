@@ -27,9 +27,9 @@ Seats still refuses to start with these settings when `SEATS_ENV=production`. Th
 | Name | What it is | Where it comes from |
 |---|---|---|
 | `SMS_PROVIDER` | `sink` or `twilio`. Leave it out for `sink`. | You choose. |
-| `TWILIO_ACCOUNT_SID` | Your Twilio account ID. Starts with `AC`, then 32 letters and digits. | Twilio Console, account dashboard. |
+| `TWILIO_ACCOUNT_SID` | Your Twilio account ID. Starts with `AC`, then 32 characters: digits and letters a to f (hex). | Twilio Console, account dashboard. |
 | `TWILIO_AUTH_TOKEN` | The password for that account. **Secret.** | Twilio Console, account dashboard. |
-| `TWILIO_MESSAGING_SERVICE_SID` | The Messaging Service that holds your approved sender. Starts with `MG`, then 32 letters and digits. | Twilio Console, Messaging, Services. |
+| `TWILIO_MESSAGING_SERVICE_SID` | The Messaging Service that holds your approved sender. Starts with `MG`, then 32 characters: digits and letters a to f (hex). | Twilio Console, Messaging, Services. |
 | `SMS_SUBMISSION_WITNESS_KEY` | A random key Seats uses to prove later which texts it really sent. 64 characters, digits and lowercase `a` to `f`. **Secret. It does not come from Twilio.** | You generate it on your machine (below). |
 
 Sign-in codes and text replies reuse `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`, so you enter those two once.
@@ -61,7 +61,7 @@ Keep the same key from then on. Seats uses it to match its own records to texts 
 
 With real phones on (`OTP_PROVIDER=twilio-verify` as well), `pnpm local:start` runs the app directly on this computer, as [sign-in.md](sign-in.md) describes, and starts the part that sends ride texts (the worker) with it. Leave its window open.
 
-If a value is missing or has the wrong shape, the worker refuses to start and names the setting to fix, for example `TWILIO_ACCOUNT_SID must be AC followed by 32 hex characters`. It never prints the value itself. With real phones on, that message is in the last lines of the `pnpm local:start` window. With ride texts on but sign-in still pretend, `pnpm local:start` still reports that Seats is running, because the rest of the app is fine, so check the worker: in Docker Desktop open **Containers**, then `seats-local`. A `worker` that shows **Exited** has refused a value; click it to read the last lines of its log. While it is stopped no texts or reminders go out at all, not even to the fake inbox.
+If a value is missing or has the wrong shape, the worker refuses to start and names the setting to fix, for example `TWILIO_ACCOUNT_SID must be AC followed by 32 hex characters`. It never prints the value itself. With real phones on, `pnpm local:start` stops: scroll up a few lines from the end to the line with `ConfigError:` in it; it names the setting. With ride texts on but sign-in still pretend, `pnpm local:start` still reports that Seats is running, because the rest of the app is fine, so check the worker: in Docker Desktop open **Containers**, then `seats-local`. A `worker` that shows **Exited** has refused a value; click it to read its log and scroll up a few lines from the end to the line with `ConfigError:` in it; it names the setting. While it is stopped no texts or reminders go out at all, not even to the fake inbox.
 
 Consent, STOP, quiet hours (21:00 to 07:30) and the one-text-per-notice rule all still apply in twilio mode. They are checked before any text is handed to Twilio.
 

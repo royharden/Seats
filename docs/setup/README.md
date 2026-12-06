@@ -31,7 +31,7 @@ With no settings filled in, every line says mock: texts and sign-in codes go to 
 
 Running `pnpm local:start` again is safe. It restarts anything that stopped and leaves an existing ward as it is, apart from the meetinghouse location (see below).
 
-To stop: `pnpm stack down seats-local`. Your data is kept. To back it up, see [backups.md](backups.md).
+To stop: `pnpm stack down seats-local`. Your data is kept. With real sign-in codes on, first press Ctrl+C in the start window (see [sign-in.md](sign-in.md)), then run the same command to stop the database. To back it up, see [backups.md](backups.md).
 
 To see the whole ride story work once, from joining to a STOP reply, run `pnpm local:walkthrough` while Seats is running. [walkthrough.md](walkthrough.md) explains what it shows.
 
@@ -56,7 +56,7 @@ Decisions that need no sign-up but do need your answer: the texting rules (**A6*
 
 Type secrets (the Twilio auth token, the Geoapify key, the witness key) into the file yourself. Do not paste them into chat or email. Agents working on Seats do not read this file.
 
-The individual setup pages talk about "your stack's settings file" (`infra\local\environments\seats-local.env`). That file works too, and `pnpm local:start` reads both. `.env.local` is the simpler place: use it, and put each setting in one file only. If the same setting appears in both files with different values, `pnpm local:start` stops and names the setting.
+Some pages also mention the stack's own settings file, `infra\local\environments\seats-local.env`. That file works too, and `pnpm local:start` reads both. `.env.local` is the simpler place: use it, and put each setting in one file only. If the same setting appears in both files with different values, `pnpm local:start` stops and names the setting.
 
 | Setting | Service | Page |
 |---|---|---|
@@ -82,8 +82,8 @@ After every start, read the printed service lines. A line that says `REAL ... MI
 
 The start command only checks that each value is filled in, not that it is typed correctly, so a line can say `set` while a value is still wrong. Seats checks the values themselves as it starts, and stops the affected part rather than guess:
 
-- **Ride texts:** in Docker Desktop, open **Containers**, then your stack (`seats-local`). If the `worker` line shows **Exited** instead of **Running**, a ride-text value was refused. Click `worker` to see its log; the last lines name the setting to fix (for example `TWILIO_ACCOUNT_SID must be AC followed by 32 hex characters`). It never shows the value. While the worker is stopped, no texts or reminders go out, not even to the fake inbox. Fix the value, then run `pnpm local:start` again.
-- **Sign-in codes and text replies:** a wrong value stops `pnpm local:start` itself, and its last lines name the setting (for example `TWILIO_VERIFY_SERVICE_SID is required`).
+- **Ride texts:** in Docker Desktop, open **Containers**, then your stack (`seats-local`). If the `worker` line shows **Exited** instead of **Running**, a ride-text value was refused. Click `worker` to see its log, and scroll up a few lines from the end to the line with `ConfigError:` in it; it names the setting to fix (for example `TWILIO_ACCOUNT_SID must be AC followed by 32 hex characters`). It never shows the value. While the worker is stopped, no texts or reminders go out, not even to the fake inbox. Fix the value, then run `pnpm local:start` again.
+- **Sign-in codes and text replies:** a wrong value stops `pnpm local:start` itself. Its very last lines are general (`Command failed`), so scroll up a few lines from the end to the line with `ConfigError:` in it; it names the setting (for example `TWILIO_VERIFY_SERVICE_SID is required`).
 
 Real sign-in codes change how Seats runs: `pnpm local:start` then keeps running in its window, and closing the window (or Ctrl+C) stops the app. Real sign-in also lifts the "pretend numbers only" rule. Read [sign-in.md](sign-in.md) before switching it on.
 

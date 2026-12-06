@@ -10,9 +10,9 @@ A Twilio account with a Verify service (owner report item A2). From the Twilio C
 
 | Setting name | What it is | Looks like | Secret? |
 |---|---|---|---|
-| `TWILIO_ACCOUNT_SID` | Your Twilio account ID | `AC` followed by 32 letters and digits | No |
-| `TWILIO_AUTH_TOKEN` | Your Twilio account's auth token | 32 letters and digits | **Yes** |
-| `TWILIO_VERIFY_SERVICE_SID` | The ID of the Verify service you created ("Seats sign-in") | `VA` followed by 32 letters and digits | No |
+| `TWILIO_ACCOUNT_SID` | Your Twilio account ID | `AC` followed by 32 characters: digits and letters a to f (hex) | No |
+| `TWILIO_AUTH_TOKEN` | Your Twilio account's auth token | 32 characters: digits and letters a to f (hex) | **Yes** |
+| `TWILIO_VERIFY_SERVICE_SID` | The ID of the Verify service you created ("Seats sign-in") | `VA` followed by 32 characters: digits and letters a to f (hex) | No |
 
 `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN` are the same two settings the ride-text setup uses (`docs/setup/texting.md`). Enter them once.
 
@@ -44,7 +44,7 @@ Git ignores that file, so it never leaves your computer. Type the auth token int
 
 Real codes run only this way. Real sign-in is only allowed when the app listens on this computer alone (address `127.0.0.1`), which the Docker containers cannot guarantee from the inside. If you start Seats with the older all-in-one command `pnpm stack up seats-local` while `OTP_PROVIDER=twilio-verify` is set, the API part stops and its log says `API_HOST must be a loopback address`.
 
-If a setting is missing or mistyped, `pnpm local:start` stops and its last lines name the setting (never its value), for example `TWILIO_VERIFY_SERVICE_SID is required`.
+If a setting is missing or mistyped, `pnpm local:start` stops. Its very last lines are general (`Command failed`), so scroll up a few lines from the end to the line with `ConfigError:` in it; it names the setting (never its value), for example `TWILIO_VERIFY_SERVICE_SID is required`.
 
 ## What changes when real codes are on
 
