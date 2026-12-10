@@ -76,7 +76,7 @@ test("a foreign claim is an error; nothing is witnessed, committed or submitted"
 
 test("a notice that cannot be sent as stored is ended in the claim transaction, not retried: never submitted", async () => {
   for (const row of [{ ...riderRow, notice_destination: "+12025551234" }, { ...riderRow, notice_params: { leg: "outbound" } },
-    { ...riderRow, notice_params: { ...riderRow.notice_params, driverFirstName: "Dana2" } },
+    { ...riderRow, notice_params: { ...riderRow.notice_params, driverFirstName: "Dana 5551234567" } }, // R2: "Dana2" is a name now; a number in a name is not
     { ...riderRow, notice_locale: "fr" }, { ...riderRow, notice_template_version: 2 }]) {
     const h = harness([row], { kind: "accepted", sid });
     await h.binding.dispatchCommitted(source, h.provider); // resolves: the job completes
