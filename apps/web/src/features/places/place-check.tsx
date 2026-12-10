@@ -11,7 +11,7 @@ const WORDS = {
 export function PlaceCheckView({ target, state, check, pick, confirm }: {
   target: PlaceTarget; state: PlaceCheckState; check(): void; pick(candidateId: string): void; confirm(): void;
 }): ReactElement | null {
-  if (state.kind === "denied") return null;
+  if (state.kind === "denied" || state.kind === "loading") return null;
   const words = WORDS[target.ownerKind];
   const busy = state.kind === "checking" || (state.kind === "candidates" && state.confirming);
   const attribution = state.kind === "candidates" ? state.attribution : state.kind === "confirmed" ? state.result.attribution : null;
@@ -41,9 +41,10 @@ export function PlaceCheck({ source, target }: { source: PlaceCheckSource; targe
   useEffect(() => {
     const controller: PlaceCheckController = createPlaceCheckController(source, target, state => setView({ controller, state }));
     setView({ controller, state: controller.current() });
+    void controller.start();
     return () => controller.dispose();
     // A changed saved address is a different place: start again unchecked.
   }, [source, target.ownerKind, target.refId, target.typedText]);
-  return h(PlaceCheckView, { target, state: view?.state ?? { kind: "idle" }, check: () => { void view?.controller.check(); },
+  return h(PlaceCheckView, { target: { ...target, typedText: view?.controller.typedText() }, state: view?.state ?? { kind: "loading" }, check: () => { void view?.controller.check(); },
     pick: id => view?.controller.pick(id), confirm: () => { void view?.controller.confirm(); } });
 }
