@@ -7,6 +7,8 @@ import { RequestEntry, type RequestEntryProps } from "./request-entry.tsx";
 import { createRequestEntrySource } from "./request-entry-source.ts";
 import { createRequestStatusSource } from "./request-status-source.ts";
 import { RequestStatus } from "./request-status.tsx";
+import { PlaceCheck } from "../places/place-check.tsx";
+import { createPlaceCheckSource } from "../places/place-check-source.ts";
 import { createRequesterRideController, type RequesterRideState } from "./ride-controller.ts";
 
 /** Foundation supplies reviewed abortable csrfToken and scoped member/event
@@ -34,6 +36,7 @@ export function mountRequesterRide(element: HTMLElement, options: {
   };
   const source = createRequestEntrySource({ currentWard: ward, currentSessionGeneration: generation,
     lifecycleSignal: abort.signal, csrf: options.csrf, fetcher });
+  const places = createPlaceCheckSource({ currentWard: ward, currentSessionGeneration: generation, lifecycleSignal: abort.signal, csrf: options.csrf, fetcher });
   const status = createRequestStatusSource({ currentWard: ward, currentSessionGeneration: generation, lifecycleSignal: abort.signal, fetcher });
   // One cancel command per intent: the same command id is resent until a server answer resolves it,
   // so an unanswered attempt can never become a second, different cancellation.
@@ -89,13 +92,17 @@ export function mountRequesterRide(element: HTMLElement, options: {
     last = state;
     const content = state.kind === "entry" ? h(Fragment, null, options.entryNote ? h("p", null, options.entryNote) : null,
       h(RequestEntry, { occurrence: options.occurrence, riderId: options.riderId, source, onCommitted: id => { void controller.open(id); } }))
-      : h(RequestStatus, { state, onRefresh: state.kind === "denied" ? options.onReauthorize : () => { void controller.refresh(); }, onLeaderHelp: options.onLeaderHelp,
+      : h(Fragment, null, h(RequestStatus, { state, onRefresh: state.kind === "denied" ? options.onReauthorize : () => { void controller.refresh(); }, onLeaderHelp: options.onLeaderHelp,
         cancel: { busy: cancelBusy, message: cancelMessage, cancel: view => { void changeRequest(view, "cancel"); } },
         onConfirm: view => { void changeRequest(view, "confirm"); },
         ...(options.allowNewRequest === false ? {} : { onRequestAgain: () => {
           if (cancelBusy || cancelIntent !== null) return;
           cancelMessage = ""; controller.startOver();
-        } }) });
+        } }) }),
+        // The requester's own saved pickup only, and only while a requested leg is still open.
+        state.kind === "ready" && state.view.legs.some(leg => leg.intent === "required" && leg.state !== "cancelled")
+          ? h(PlaceCheck, { key: state.view.requestId, source: places,
+            target: { ownerKind: "pickup", refId: state.view.requestId, typedText: state.view.pickup.addressLine } }) : null);
     // Clear old private markup synchronously on refresh/denial/logout, including
     // a BFCache page transition; no later read can restore the old generation.
     if (state.kind !== "ready" && state.kind !== "entry") flushSync(() => root.render(content));

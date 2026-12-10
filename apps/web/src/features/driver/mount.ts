@@ -18,6 +18,8 @@ import { createDriverAckController, DriverAcknowledgment } from "./ack.tsx";
 import { createWithdrawalSource } from "./withdrawal-source.ts";
 import { createWithdrawalController, type WithdrawalChoice, type WithdrawalState } from "./withdrawal-controller.ts";
 import { DriverWithdrawal } from "./withdrawal.tsx";
+import { PlaceCheck } from "../places/place-check.tsx";
+import { createPlaceCheckSource } from "../places/place-check-source.ts";
 
 /** Shared by the offer and plan consumers. Retryable reads never invalidate
  * membership; only current-generation authority responses cross this boundary. */
@@ -64,6 +66,7 @@ export function mountDriverOffer(element: HTMLElement, options: {
   const fetcher = createDriverFetchBoundary({ signal: abort.signal, active: () => !disposed, clear, onAuthorityLost: options.onAuthorityLost });
   const transport = { currentWard: ward, currentSessionGeneration: generation, lifecycleSignal: abort.signal, fetcher };
   const own = createDriverSelfSource(transport), source = createOfferSource({ ...transport, csrf: options.csrf });
+  const places = createPlaceCheckSource({ ...transport, csrf: options.csrf });
   const firstVehicle = createFirstVehicleSource({ ...transport, csrf: options.csrf });
   const withdrawalSource = createWithdrawalSource({ ...transport, csrf: options.csrf });
   const renderWithdrawal = () => {
@@ -105,7 +108,9 @@ export function mountDriverOffer(element: HTMLElement, options: {
           const description = !declared?.confirmed || people?.some(name => !name) ? "Ride-alongs need rechecking."
             : people?.length ? `Declared ride-alongs: ${people.join(", ")}.` : "You explicitly declared no ride-alongs.";
           return h("p", { key: leg }, `${leg === "outbound" ? "Outbound" : "Return"}: ${description}`);
-        }))),
+        }),
+        // The driver's own saved start point; the server reads the stored text.
+        offer.status === "confirmed" ? h(PlaceCheck, { source: places, target: { ownerKind: "driver_start", refId: offer.offerId } }) : null)),
       h("p", null, "A saved availability offer is separate from an assignment, delivery notice and driver acknowledgement."),
       h("button", { type: "button", onClick: () => { void refresh(); } }, "Refresh current offer"));
   }
