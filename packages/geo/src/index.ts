@@ -36,7 +36,10 @@ export type {
   PlaceRecord,
   GeocodeClassification,
   PlaceRouting,
+  PlaceConfirmation,
 } from "./place.ts";
+export type { ConfirmedPlace, ConfirmedPlaceOwnerKind, ConfirmedPlaceScope, ReadConfirmedPlaces } from "./confirmed-place.ts";
+export { confirmedPlaceOf } from "./confirmed-place.ts";
 export {
   LABEL_NEEDS_CHECKING,
   LABEL_NEEDS_PLACEMENT,
@@ -47,6 +50,8 @@ export {
   storeCandidate,
   createPlaceDraft,
   confirmPlace,
+  memberConfirmPlace,
+  isProviderEligible,
   correctPlace,
   placeRouting,
   placeStatusLabel,

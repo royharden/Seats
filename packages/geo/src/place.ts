@@ -16,6 +16,7 @@
  */
 
 import type { ProviderName } from "./cache.ts";
+import { parseInstant } from "./types.ts";
 import type { LatLon, PlacePrecision, PlaceRef } from "./types.ts";
 
 export type MatchKind = "address_point" | "road_segment" | "postal_code_centre" | "locality";
@@ -69,6 +70,20 @@ export interface PlaceRecord {
   candidates: readonly StoredCandidate[];
   chosen: StoredCandidate | null;
   provenance: PlaceProvenance | null;
+  /**
+   * The member's own confirmation (P15A consent). Absent or null until the member confirms; a
+   * correction clears it. Only a place carrying it may have its point sent to a provider.
+   */
+  confirmation?: PlaceConfirmation | null;
+}
+
+/** Who confirmed which shown candidate, and when. */
+export interface PlaceConfirmation {
+  candidateId: string;
+  /** The confirming member's person id: the member whose place this is. */
+  memberId: string;
+  /** ISO-8601 instant with an explicit zone. */
+  confirmedAt: string;
 }
 
 export const LABEL_NEEDS_CHECKING = "Location needs checking" as const;
@@ -190,6 +205,29 @@ export function confirmPlace(record: PlaceRecord, candidateId: string): PlaceRec
   const chosen = record.candidates.find((candidate) => candidate.candidateId === candidateId);
   if (chosen === undefined) throw new Error("the confirmed candidate must be one the member was shown");
   return { ...record, revision: record.revision + 1, status: "confirmed", chosen };
+}
+
+/**
+ * The member's own explicit confirm (P15A): confirmPlace plus the consent facts. The caller is
+ * responsible for checking that memberId is the member whose place this is.
+ */
+export function memberConfirmPlace(record: PlaceRecord, input: { candidateId: string; memberId: string; confirmedAt: string }): PlaceRecord {
+  if (typeof input.memberId !== "string" || input.memberId.trim() === "") throw new Error("a member confirm needs the confirming member");
+  parseInstant(input.confirmedAt, "confirmedAt");
+  const confirmed = confirmPlace(record, input.candidateId);
+  return { ...confirmed, confirmation: { candidateId: input.candidateId, memberId: input.memberId, confirmedAt: input.confirmedAt } };
+}
+
+/**
+ * Whether this place's point may be sent to a drive-time provider: the member confirmed it
+ * themselves and it is routable. Unconfirmed, "Location needs checking" and area-only places are
+ * never eligible, and neither is a place confirmed without a member consent.
+ */
+export function isProviderEligible(record: PlaceRecord): boolean {
+  const confirmation = record.confirmation;
+  if (confirmation === null || confirmation === undefined) return false;
+  if (record.status !== "confirmed" || record.chosen === null || record.chosen.candidateId !== confirmation.candidateId) return false;
+  return placeRouting(record).routable;
 }
 
 /** A correction: new verbatim text, a new lookup outcome, and a new revision. */
