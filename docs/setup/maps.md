@@ -42,7 +42,7 @@ Geoapify asks that its results be credited. Seats stores the line "Powered by Ge
 
 ### Members' addresses and drive times
 
-**A member's address is looked up only when that member asks.** Nothing about a member's home is sent anywhere when they save a ride request or a driving offer.
+**A member's address is looked up only when that member asks.** Saving a ride request or a driving offer sends nothing to Geoapify or any other outside service.
 
 1. A rider saves a ride request with a pickup address, or a driver saves an offer with a start point. This step sends nothing.
 2. Under their own saved request or offer, the member sees **Check this address**, with a sentence saying that pressing it sends the saved address to the address lookup. Checking is optional.
@@ -55,14 +55,16 @@ When a leader prepares a ride plan and **every** stop in it (driver start, each 
 
 ### What is sent to Geoapify
 
-Only with `GEO_PROVIDER=geoapify`, and only these two things:
+Only with `GEO_PROVIDER=geoapify`, and only these two things (each request also carries your Geoapify key, which is how Geoapify knows the account):
 
 | When | What is sent | What is never sent |
 |---|---|---|
 | A member presses **Check this address** (or `pnpm local:start` looks up your meetinghouse) | That one address as typed, up to 200 characters | Names, phone numbers, ages, who is riding, the ward's name |
-| A leader prepares a plan whose stops are all confirmed | The map points (latitude and longitude) of those stops, each under a random id, plus the travel mode and the hour of departure | Address text, names, phone numbers, which point is whose |
+| A leader prepares a plan whose stops are all confirmed | The map points (latitude and longitude) of those stops and the travel mode | Address text, names, phone numbers, which point is whose, the date or time of the ride |
 
 With `GEO_PROVIDER` blank or `fixture`, the **Check this address** button still works, against built-in fictional sample addresses, and nothing leaves this computer.
+
+A confirmation counts only for the service it was made under. If members confirmed places while Seats was on sample data and you then turn Geoapify on, those places show "Location needs checking" again, and each member must press **Check this address** once more before their address is sent to Geoapify.
 
 ### Your meetinghouse
 
