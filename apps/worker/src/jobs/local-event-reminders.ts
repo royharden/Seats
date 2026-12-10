@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { render, type Locale } from "../../../../packages/i18n/src/index.ts";
 import type { SmsProvider } from "../../../../packages/domain/messaging/src/support.ts";
+import { recordProviderOptOut } from "./optout-sync.ts";
 
 /** Each claim commits before provider I/O. An uncertain result remains terminal so a
  * restarted worker cannot send a second reminder for the same event revision and rider. */
@@ -26,6 +27,11 @@ export async function dispatchLocalEventReminders(pool: pg.Pool, provider: SmsPr
         state = result.kind === "accepted" || (result.kind === "created" && result.status !== "failed" && result.status !== "undelivered")
           ? "sent" : result.kind === "lost_response" ? "uncertain" : "failed";
         if (state === "sent" && result.kind === "created") providerSid = result.sid;
+        // R1: Twilio refused the number as opted out (21610). Record the STOP so the member shows
+        // as "texts off"; the reminder itself still ends "failed" below and is never resent.
+        if (result.kind === "rejected" && result.reason === "opted_out") {
+          await recordProviderOptOut(pool, row.destination).catch(() => false);
+        }
       } catch {
         state = "uncertain";
       }

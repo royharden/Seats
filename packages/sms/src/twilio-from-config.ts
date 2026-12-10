@@ -5,8 +5,7 @@
  * run in the worker's claim transaction before any provider is called. */
 import { createHash } from "node:crypto";
 import { ConfigError, loadSmsConfig, realPhonesAllowed } from "../../shared/src/config.ts";
-import type { SmsProvider } from "../../domain/messaging/src/support.ts";
-import { createTwilioProvider, type TwilioHttpTransport } from "./twilio-provider.ts";
+import { createTwilioProvider, type TwilioHttpTransport, type TwilioSmsProvider } from "./twilio-provider.ts";
 
 /** P4's provisional status route. Reconcile with P4 at merge if the path changes. */
 export const TWILIO_STATUS_CALLBACK_PATH = "/v1/sms/twilio/status";
@@ -14,7 +13,7 @@ const TWILIO_TIMEOUT_MS = 10_000;
 
 export type SelectedSmsProvider =
   | { kind: "sink" }
-  | { kind: "twilio"; provider: SmsProvider; witnessKeyId: string; witnessKey: Uint8Array };
+  | { kind: "twilio"; provider: TwilioSmsProvider; witnessKeyId: string; witnessKey: Uint8Array };
 
 /** A stable UUID-shaped label for a witness key, so stored witnesses name the key that made
  * them without storing it. One-way: the key cannot be recovered from the label. */

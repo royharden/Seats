@@ -10,6 +10,8 @@ import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
 import pg from "pg";
 import { startLocalEventReminderRelease } from "../jobs/local-event-reminders.ts";
+import { recordProviderOptOut, startSendersAfterOptOutSync } from "../jobs/optout-sync.ts";
+import { startDeliveryStatusRefresh } from "../jobs/delivery-status-refresh.ts";
 import { withTransaction } from "@seats/db";
 import { loadWorkerConfig } from "@seats/shared";
 import { renderPublicationMessage } from "../../../../packages/domain/messaging/src/publication-render.ts";
@@ -200,6 +202,14 @@ export function createLocalPublicationBinding(options: LocalPublicationBindingOp
       const providerSid = outcome.kind === "created" && outcome.status !== "failed" && outcome.status !== "undelivered"
         && PROVIDER_MESSAGE_SID.test(outcome.sid) ? outcome.sid : null;
       const sid = providerSid ?? (outcome.kind === "accepted" && uuid.test(outcome.sid) ? outcome.sid : null);
+      // R1: Twilio refused the number as opted out (21610). Record the STOP, with the same stored
+      // effect as an incoming STOP, so the member shows as "texts off". The notice outcome below is
+      // unchanged: nothing was sent and nothing is resubmitted.
+      if (outcome.kind === "rejected" && outcome.reason === "opted_out") {
+        const stopped = await recordProviderOptOut(pool, claimed.to).catch(() => null);
+        log({ event: "publication-notice-optout", outbox_id: source.sourceOutboxId,
+          recorded: stopped === null ? "error" : stopped ? "stopped" : "already_stopped" });
+      }
       const recorded = await withTransaction(pool, async tx => {
         await tx.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
         const rows = providerSid
@@ -288,8 +298,15 @@ export async function localPublicationBindingFromEnv(env: NodeJS.ProcessEnv): Pr
     const realDestinations = realDestinationsAllowed(env);
     const binding = createLocalPublicationBinding({ pool, witnessKey: sms.witnessKey, witnessKeyId: sms.witnessKeyId,
       publicBaseUrl: config.publicBaseUrl, provider: sms.provider, realDestinations, log });
-    startLocalNoticeRelease(pool, binding, { environment: config.environment, sinkUrl: config.sinkUrl, log });
-    startLocalEventReminderRelease(pool, sms.provider, { log, realDestinations });
+    // R1: read the STOPs Twilio received while this machine was off BEFORE anything can send.
+    // The release loops below and the messaging.dispatch subscription (startWorker, after this
+    // function returns) are the only senders, and none exists until this pass has finished.
+    const { environment, sinkUrl } = config;
+    await startSendersAfterOptOutSync(pool, sms.provider, () => {
+      startLocalNoticeRelease(pool, binding, { environment, sinkUrl, log });
+      startLocalEventReminderRelease(pool, sms.provider, { log, realDestinations });
+    }, { log });
+    startDeliveryStatusRefresh(pool, sms.provider, { log });
     return binding;
   }
   const key = env.LOCAL_PUBLICATION_WITNESS_KEY;

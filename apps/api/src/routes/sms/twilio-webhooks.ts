@@ -17,7 +17,8 @@ import { withTransaction } from "@seats/db";
 import type { TwilioWebhookConfig } from "@seats/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import { NEUTRAL_REPLY, hasStopLanguage, isHelp, isOwnOptIn, render, type Locale } from "../../../../../packages/i18n/src/index.ts";
+import { NEUTRAL_REPLY, isHelp, render, type Locale } from "../../../../../packages/i18n/src/index.ts";
+import { replyConsentAction } from "../../../../../packages/sms/src/reply-action.ts";
 import { INVALID } from "../../platform/http.ts";
 import { REFUSED } from "../../platform/session.ts";
 
@@ -78,8 +79,8 @@ export function registerTwilioWebhookRoutes(app: FastifyInstance, deps: TwilioWe
       const sid = form.get("MessageSid") ?? form.get("SmsSid") ?? "";
       const text = form.get("Body") ?? "";
       if (!E164.test(from) || !MESSAGE_SID.test(sid) || text.length > 4096) return reply.code(422).send(INVALID);
-      // STOP wins over everything else in the same text (lexicon order, as in the interpreter).
-      const action = hasStopLanguage(text) ? "stop" : isOwnOptIn(text) ? "start" : "none";
+      // STOP wins over everything else in the same text; the worker's catch-up reader uses the same rule.
+      const action = replyConsentAction(text);
       const rows = await withTransaction(deps.pool, (tx) =>
         tx.query<{ known: boolean; stopped: boolean; language: string | null }>(
           "SELECT known, stopped, language FROM seats_twilio_reply_consent($1, $2, $3)",

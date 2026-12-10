@@ -134,7 +134,34 @@ function captureWitness(value: unknown): ProviderSubmissionWitness | null {
   } catch { return null; }
 }
 
-export function createTwilioProvider(config: TwilioProviderConfig, transport?: TwilioHttpTransport): SmsProvider {
+/** One text a member sent to a Seats sender, as Twilio's message list reports it. */
+export interface TwilioInboundMessage {
+  /** Lowercase-hex message SID: the form the stored reply function accepts. */
+  readonly sid: string;
+  readonly from: string;
+  readonly body: string;
+  readonly sentAt: Date;
+}
+/** R1: the Twilio adapter also reads the account's incoming texts (no webhook needed). */
+export interface TwilioSmsProvider extends SmsProvider {
+  /** Every incoming text sent at or after `since` (inclusive), oldest first. All or nothing: null
+   * when any page could not be read in full or the page bound was reached, so a caller never
+   * advances past texts it did not see. `unusable` counts incoming texts Seats cannot record
+   * against (sender is not a phone number, or an id the stored function refuses); the caller
+   * must make that visible. */
+  listInbound(query: { since: Date }): Promise<{ readonly messages: readonly TwilioInboundMessage[]; readonly unusable: number } | null>;
+}
+
+const INBOUND_SID = /^(SM|MM)[0-9a-f]{32}$/;
+const RFC2822_UTC = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (0[1-9]|[12][0-9]|3[01]) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} ([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9] (\+0000|GMT)$/;
+/** Twilio's largest page. The list also holds every text Seats sent, so a busy Sunday must not
+ * be able to exhaust the bound: 20 pages is 20,000 messages in one pass. */
+const LIST_PAGE_SIZE = 1000;
+const LIST_MAX_PAGES = 20;
+/** Local memory guard for one list page (a full page of long texts is about 3 MB). */
+const LIST_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+export function createTwilioProvider(config: TwilioProviderConfig, transport?: TwilioHttpTransport): TwilioSmsProvider {
   const pinned = captureConfig(config);
   if (transport !== undefined && typeof transport !== "function") throw new Error("Twilio transport invalid");
   const send: TwilioHttpTransport = transport ?? globalThis.fetch.bind(globalThis);
@@ -156,7 +183,7 @@ export function createTwilioProvider(config: TwilioProviderConfig, transport?: T
       && timingSafeEqual(Buffer.from(actual.mac, "hex"), Buffer.from(expected.mac, "hex"));
   }
   interface Reply { status: number; value: Record<string, unknown> }
-  async function request(method: "POST" | "GET", url: string, body?: string): Promise<Reply | null> {
+  async function request(method: "POST" | "GET", url: string, body?: string, maxBytes = MAX_RESPONSE_BYTES): Promise<Reply | null> {
       const controller = new AbortController();
       const endsAt = now() + pinned.timeoutMs;
       let expired = false;
@@ -178,7 +205,7 @@ export function createTwilioProvider(config: TwilioProviderConfig, transport?: T
         const mime = response.headers.get("content-type");
         const length = response.headers.get("content-length");
         if (!Number.isInteger(status) || !mime || !/^application\/json(?:\s*;|$)/i.test(mime)
-          || (length !== null && (!/^[0-9]+$/.test(length) || Number(length) > MAX_RESPONSE_BYTES)) || !response.body) {
+          || (length !== null && (!/^[0-9]+$/.test(length) || Number(length) > maxBytes)) || !response.body) {
           void response.body?.cancel().catch(() => {}); return null;
         }
         const reader = response.body.getReader();
@@ -191,7 +218,7 @@ export function createTwilioProvider(config: TwilioProviderConfig, transport?: T
             if (!timely()) return null;
             if (chunk.done) break;
             bytes += chunk.value.byteLength;
-            if (bytes > MAX_RESPONSE_BYTES) { cancelReader(); return null; }
+            if (bytes > maxBytes) { cancelReader(); return null; }
             text += decoder.decode(chunk.value, { stream: true });
           }
           text += decoder.decode();
@@ -277,6 +304,50 @@ export function createTwilioProvider(config: TwilioProviderConfig, transport?: T
       catch { return null; }
       if (!matches(witness(input), stored)) return null;
       return bindResource(reply.value, input, expectedSid);
+    },
+    async listInbound(query: { since: Date }) {
+      const since = query?.since instanceof Date ? query.since.getTime() : NaN;
+      if (!Number.isFinite(since)) throw new Error("Twilio list input invalid");
+      // Twilio's DateSent filter is a whole UTC day; the exact bound is applied here. Twilio
+      // returns the list newest first, so reading stops at the first page wholly older than
+      // `since`. https://www.twilio.com/docs/messaging/api/message-resource#read-multiple-message-resources
+      const listPath = pinned.url.slice("https://api.twilio.com".length);
+      const first = new URLSearchParams({ "DateSent>": new Date(since).toISOString().slice(0, 10), PageSize: String(LIST_PAGE_SIZE) });
+      // "DateSent>=YYYY-MM-DD": the ">" belongs to the parameter name (sent as DateSent%3E=...).
+      let next: string | null = `${listPath}?${first.toString()}`;
+      const found = new Map<string, TwilioInboundMessage>();
+      const unusable = new Set<string>();
+      for (let page = 0; next !== null; page++) {
+        if (page >= LIST_MAX_PAGES) return null;
+        const reply = await request("GET", `https://api.twilio.com${next}`, undefined, LIST_MAX_RESPONSE_BYTES);
+        if (reply?.status !== 200 || !Array.isArray(reply.value.messages)) return null;
+        let anyCurrent = false;
+        for (const item of reply.value.messages as unknown[]) {
+          if (!record(item) || !isText(item.sid) || !MESSAGE.test(item.sid) || item.account_sid !== pinned.accountSid
+            || !isText(item.direction)) return null;
+          // An unsent row (queued, failed before sending) has no sent time; it is never incoming.
+          const sent = isText(item.date_sent) && RFC2822_UTC.test(item.date_sent) ? Date.parse(item.date_sent) : NaN;
+          if (item.direction !== "inbound") {
+            if (!Number.isFinite(sent) || sent >= since) anyCurrent = true;
+            continue;
+          }
+          if (!Number.isFinite(sent) || !isText(item.from) || !isText(item.body)) return null;
+          if (sent < since) continue;
+          anyCurrent = true;
+          // Not a member's phone (short code, alphanumeric) or an id the stored function would
+          // refuse (Twilio issues lowercase ids): nothing Seats can record against. Counted, so
+          // the caller reports it; never silently dropped.
+          if (!PHONE.test(item.from) || !INBOUND_SID.test(item.sid) || item.body.length > 4096) { unusable.add(item.sid); continue; }
+          found.set(item.sid, Object.freeze({ sid: item.sid, from: item.from, body: item.body, sentAt: new Date(sent) }));
+        }
+        const uri: unknown = reply.value.next_page_uri;
+        if (uri === null || uri === undefined || !anyCurrent) next = null;
+        // Only a further page of this same account's list is followed, never another host or path.
+        else if (isText(uri) && uri.length <= 2048 && uri.startsWith(`${listPath}?`) && !/[\s#\\]/.test(uri)) next = uri;
+        else return null;
+      }
+      const messages = Object.freeze([...found.values()].sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime() || (a.sid < b.sid ? -1 : 1)));
+      return Object.freeze({ messages, unusable: unusable.size });
     },
   });
 }
