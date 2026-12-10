@@ -11,6 +11,7 @@ import { LeaderPublicationBoard } from "../features/leader/publication-board.tsx
 import { createLeaderPublicationClient } from "../features/leader/publication-client.ts";
 import { mountJoinRequests } from "../features/leader/join-requests-mount.ts";
 import { mountWardMap } from "../features/leader/ward-map-mount.ts";
+import { mountPlaceStatus } from "../features/leader/place-status-mount.ts";
 import { mountTextChoice } from "../features/account/texts-mount.ts";
 import { csrfToken, endSession } from "../shell/api.ts";
 import { currentSession, onSessionChange, sessionGeneration, signIn, signOut } from "../shell/session.ts";
@@ -80,7 +81,9 @@ export function mountSeats(element: HTMLElement, url = new URL(element.ownerDocu
           // The join screen tells a non-leader so; its 403 is a leader-seat answer, not lost membership.
           || (activity === "joins" && (input === "/v1/join-requests" || input === "/v1/join-code" || input.startsWith("/v1/join-requests/")))
           // The ward map tells a non-leader so, the same way.
-          || (activity === "map" && input === "/v1/ward/map");
+          || (activity === "map" && input === "/v1/ward/map")
+          // Confirmed-place status is for super-leaders; another leader's 403 only hides that panel.
+          || (activity === "leader" && !mutates && input.split("?")[0] === "/v1/places/status");
         if (current() && profile && (response.status === 401 || (response.status === 403 && !audiencePermission))) accessLost();
         if (!current()) throw new DOMException("Expired screen", "AbortError");
         return response;
@@ -271,9 +274,13 @@ export function mountSeats(element: HTMLElement, url = new URL(element.ownerDocu
       if (activity === "driver") return scope.wrap(mountDriverOffer(feature, { occurrence: event, csrf: csrfToken, onReauthorize: accessLost, onAuthorityLost: lost,
         allowNewOffer: picked.status === "scheduled" }));
       if (activity === "leader") {
-        const guarded = guardPublicationActivity(createLeaderPublicationClient(wardId, picked.occurrenceId, scope.fetcher, picked.kind === "one_off" ? "leader_event" : "weekly_automatic")), root = createRoot(feature);
+        const guarded = guardPublicationActivity(createLeaderPublicationClient(wardId, picked.occurrenceId, scope.fetcher, picked.kind === "one_off" ? "leader_event" : "weekly_automatic"));
+        const board = node("div"), placesHost = node("div"); feature.append(board, placesHost);
+        const root = createRoot(board);
         root.render(createElement(LeaderPublicationBoard, { client: guarded.client, accessKey: `${sessionGeneration()}:${wardId}:${picked.occurrenceId}` }));
-        return scope.wrap({ hasUncertainIntent: guarded.hasUncertainIntent, clear: guarded.clear, dispose() { guarded.clear(); root.unmount(); } });
+        const places = mountPlaceStatus(placesHost, { wardId: wardId!, occurrenceId: picked.occurrenceId, fetcher: scope.fetcher, signal: scope.abort.signal });
+        return scope.wrap({ hasUncertainIntent: guarded.hasUncertainIntent, clear() { guarded.clear(); places.clear(); },
+          dispose() { guarded.clear(); places.dispose(); root.unmount(); } });
       }
       let mounted: MountedFeature | null = null;
       const host = node("div"); feature.append(host); host.append(node("p", "Checking your current request…"));

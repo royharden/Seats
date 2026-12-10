@@ -17,7 +17,7 @@ Geoapify is the service Seats uses to turn a typed address into a map point and 
 | `GEO_PROVIDER` | Chooses where addresses and drive times come from. | `fixture` (the default: made-up sample data, no network) or `geoapify` |
 | `GEOAPIFY_API_KEY` | Your Geoapify key. Only read when `GEO_PROVIDER=geoapify`. | The key from your Geoapify account |
 
-Today `pnpm local:start` uses these two settings only to look up your meetinghouse (see "Your meetinghouse" below). Nothing else in the running app reads them yet (see "What works today"). Seats never prints the key: the start output only says whether it is set.
+Geoapify is **off by default**. With `GEO_PROVIDER` blank or `fixture`, Seats contacts no map service and ride planning uses made-up estimates, exactly as before. The settings are used for your meetinghouse (see "Your meetinghouse" below) and for members' pickup and start addresses (see "Members' addresses and drive times"). Seats never prints the key: the start output only says whether it is set.
 
 ### Where the key goes
 
@@ -36,9 +36,33 @@ GEOAPIFY_API_KEY=<your key>
 ### What works today
 
 - **Your meetinghouse:** with Geoapify switched on, `pnpm local:start` looks up the meetinghouse address from your ward file once and stores its map point (below).
-- **Pickups and drive times:** not yet. The local ride-planning screens still use a fixed sample point for every pickup, so the key changes nothing there. Connecting them to Geoapify is a listed follow-up.
+- **Pickups and drive times:** only for addresses their own member has confirmed (next section). Everything else keeps the made-up estimates.
 
-Geoapify asks that its results be credited. Seats stores the line "Powered by Geoapify. Data © OpenStreetMap contributors." with every result.
+Geoapify asks that its results be credited. Seats stores the line "Powered by Geoapify. Data © OpenStreetMap contributors." with every result and shows it wherever a Geoapify result appears on screen.
+
+### Members' addresses and drive times
+
+**A member's address is looked up only when that member asks.** Nothing about a member's home is sent anywhere when they save a ride request or a driving offer.
+
+1. A rider saves a ride request with a pickup address, or a driver saves an offer with a start point. This step sends nothing.
+2. Under their own saved request or offer, the member sees **Check this address**, with a sentence saying that pressing it sends the saved address to the address lookup. Checking is optional.
+3. The member picks the right match and presses **Confirm this place**. Seats records who confirmed, when, and which match. Only a confirmed street-level match is used for planning.
+4. A member who never checks, an address with no clear match ("Location needs checking"), and an area-only match ("Needs placement by a leader") are never routed with Geoapify.
+
+Leaders cannot check or confirm an address on a member's behalf. Leaders see only whether each stop is confirmed, never the map position.
+
+When a leader prepares a ride plan and **every** stop in it (driver start, each pickup and the meetinghouse) has a confirmed place, Seats asks Geoapify for drive times between those points and plans with them. The driver's plan then shows drive minutes with the Geoapify credit line. If any stop is unconfirmed, the whole plan uses the made-up estimates and nothing is sent.
+
+### What is sent to Geoapify
+
+Only with `GEO_PROVIDER=geoapify`, and only these two things:
+
+| When | What is sent | What is never sent |
+|---|---|---|
+| A member presses **Check this address** (or `pnpm local:start` looks up your meetinghouse) | That one address as typed, up to 200 characters | Names, phone numbers, ages, who is riding, the ward's name |
+| A leader prepares a plan whose stops are all confirmed | The map points (latitude and longitude) of those stops, each under a random id, plus the travel mode and the hour of departure | Address text, names, phone numbers, which point is whose |
+
+With `GEO_PROVIDER` blank or `fixture`, the **Check this address** button still works, against built-in fictional sample addresses, and nothing leaves this computer.
 
 ### Your meetinghouse
 

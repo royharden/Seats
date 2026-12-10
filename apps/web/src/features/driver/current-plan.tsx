@@ -15,9 +15,13 @@ export function DriverCurrentPlan({ state, reload }: { state: DriverPlanState; r
         return h("section", { key: direction, "aria-label": direction === "outbound" ? "Outbound assignments" : "Return assignments" },
           h("h3", null, direction === "outbound" ? "Outbound" : "Return"),
           legs.length ? h("ul", null, ...legs.map((leg, index) => h("li", { key: leg.assignmentId },
-            `Assignment ${index + 1}: Assigned; ${leg.ackStatus === "acknowledged" ? "acknowledgement recorded" : "not acknowledged"}.`)))
+            `Assignment ${index + 1}: Assigned; ${leg.ackStatus === "acknowledged" ? "acknowledgement recorded" : "not acknowledged"}.`,
+            leg.travel ? ` About ${leg.travel.minutes} minutes of driving.` : "")))
             : h("p", null, "No assignment for you on this leg. This says nothing about another driver's assignment."));
-      }), h("p", null, "Viewing this plan records no acknowledgement or travel. Contact details, current driving eligibility and text delivery are not shown here.")) : null,
+      }),
+      ...[...new Set(plan.legs.map(leg => leg.travel?.attribution).filter((line): line is string => !!line))]
+        .map(line => h("p", { key: line }, h("small", null, `Drive times: ${line}`))),
+      h("p", null, "Viewing this plan records no acknowledgement or travel. Contact details, current driving eligibility and text delivery are not shown here.")) : null,
     state.kind !== "denied" ? h("button", { type: "button", disabled: state.kind === "loading", onClick: reload }, "Reload my published plan") : null);
 }
 

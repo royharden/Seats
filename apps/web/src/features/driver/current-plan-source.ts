@@ -2,7 +2,10 @@
 export interface DriverPlanLeg {
   assignmentId: string; direction: "outbound" | "return"; planRevision: string;
   ackStatus: "acknowledged" | "not_acknowledged";
+  /** Drive time from a provider record. Absent for a plan built on estimates. */
+  travel?: DriverPlanTravel;
 }
+export interface DriverPlanTravel { minutes: number; provenance: "provider_record"; attribution: string }
 export type DriverPlan = { occurrenceId: string; plan:
   | { kind: "no_plan"; planRevision: "0"; inputVersion: string }
   | { kind: "published"; planId: string; planRevision: string; inputVersion: string; legs: DriverPlanLeg[] } };
@@ -15,6 +18,13 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 const exact = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).length === keys.length && keys.every(key => key in value);
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 const revision = (value: unknown): value is string => typeof value === "string" && /^(0|[1-9]\d*)$/.test(value) && Number.isSafeInteger(Number(value));
+/** Present only for a leg planned from provider drive times; a malformed one fails the whole read. */
+function decodeTravel(value: unknown): DriverPlanTravel | null {
+  if (!object(value) || !exact(value, ["minutes", "provenance", "attribution"]) || value.provenance !== "provider_record"
+    || typeof value.minutes !== "number" || !Number.isSafeInteger(value.minutes) || value.minutes < 0 || value.minutes > 1440
+    || typeof value.attribution !== "string" || !value.attribution.trim()) return null;
+  return { minutes: value.minutes, provenance: "provider_record", attribution: value.attribution };
+}
 function decode(value: unknown, occurrenceId: string): DriverPlan | null {
   if (!object(value) || !exact(value, ["occurrenceId", "plan"]) || value.occurrenceId !== occurrenceId || !object(value.plan)) return null;
   const plan = value.plan;
@@ -25,10 +35,11 @@ function decode(value: unknown, occurrenceId: string): DriverPlan | null {
     || !uuid(plan.planId) || plan.planRevision === "0" || !Array.isArray(plan.legs)) return null;
   const legs: DriverPlanLeg[] = [];
   for (const leg of plan.legs) {
-    if (!object(leg) || !exact(leg, ["assignmentId", "direction", "planRevision", "ackStatus"]) || !uuid(leg.assignmentId)
+    const travel = "travel" in (object(leg) ? leg : {}) ? decodeTravel((leg as Record<string, unknown>).travel) : undefined;
+    if (!object(leg) || travel === null || !exact(leg, ["assignmentId", "direction", "planRevision", "ackStatus", ...(travel ? ["travel"] : [])]) || !uuid(leg.assignmentId)
       || (leg.direction !== "outbound" && leg.direction !== "return") || leg.planRevision !== plan.planRevision
       || (leg.ackStatus !== "acknowledged" && leg.ackStatus !== "not_acknowledged") || legs.some(prior => prior.assignmentId === leg.assignmentId)) return null;
-    legs.push({ assignmentId: leg.assignmentId, direction: leg.direction, planRevision: plan.planRevision, ackStatus: leg.ackStatus });
+    legs.push({ assignmentId: leg.assignmentId, direction: leg.direction, planRevision: plan.planRevision, ackStatus: leg.ackStatus, ...(travel ? { travel } : {}) });
   }
   return { occurrenceId, plan: { kind: "published", planId: plan.planId, planRevision: plan.planRevision, inputVersion: plan.inputVersion, legs } };
 }
