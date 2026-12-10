@@ -69,6 +69,12 @@ Consent, STOP, quiet hours (21:00 to 07:30) and the one-text-per-notice rule all
 
 Change the line to `SMS_PROVIDER=sink`, or blank it, and run `pnpm local:start` again. The Twilio values can stay in the file; they are ignored while the sink is selected.
 
-## Delivery reports (optional)
+## STOP replies and delivery reports
 
-If `SMS_WEBHOOK_PUBLIC_URL` is set (see `texting-replies.md`), Seats also asks Twilio to report whether each text was delivered. Without it, texts are still sent; Seats just records "accepted by Twilio" and nothing later.
+In twilio mode the worker keeps Seats in step with Twilio without any public address. Leave `SMS_WEBHOOK_PUBLIC_URL` empty; this is the supported route for the pilot (`texting-replies.md` has the Twilio steps and a ten-minute check to do with your own phone).
+
+- Before its first text after every start, and about once a minute after that, the worker reads the texts members have sent to your Twilio number and records each STOP and START.
+- If Twilio refuses a text because the number has opted out, the worker records a STOP for that number.
+- About once a minute it asks Twilio whether each text still at "accepted by Twilio" was delivered or failed, and records the answer.
+
+If `SMS_WEBHOOK_PUBLIC_URL` is set (a tunnel or hosting, see `texting-replies.md`), Twilio also reports each delivery to Seats as it happens.

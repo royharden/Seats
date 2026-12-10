@@ -41,7 +41,7 @@ To see the whole ride story work once, from joining to a STOP reply, run `pnpm l
 |---|---|---|---|
 | Twilio account, with a Messaging Service and a Verify service | **A2** | real ride texts and real sign-in codes | [texting.md](texting.md), [sign-in.md](sign-in.md) |
 | Sender registration (10DLC or toll-free) | **A3**, after **A4** (public privacy and terms pages) | real ride texts reaching real phones; approval takes 1 to 4 weeks | [texting.md](texting.md) |
-| A way for replies to reach this computer | **A5** | STOP, START and HELP replies | [texting-replies.md](texting-replies.md) |
+| Advanced Opt-Out turned on in the Twilio Messaging Service (no tunnel, no extra account) | **A5** | STOP, START and HELP replies. Seats reads opt-outs from Twilio itself; leave `SMS_WEBHOOK_PUBLIC_URL` empty | [texting-replies.md](texting-replies.md) |
 | Geoapify account and key | **A9** | real addresses and drive times | [maps.md](maps.md) |
 
 Nothing else needs an account. Sign-in needs no email service.
@@ -63,7 +63,7 @@ Some pages also mention the stack's own settings file, `infra\local\environments
 | `SMS_PROVIDER`, `TWILIO_MESSAGING_SERVICE_SID`, `SMS_SUBMISSION_WITNESS_KEY` | ride texts | [texting.md](texting.md) |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | shared by ride texts, sign-in codes and text replies; enter once | [texting.md](texting.md) |
 | `OTP_PROVIDER`, `TWILIO_VERIFY_SERVICE_SID` | sign-in codes | [sign-in.md](sign-in.md) |
-| `SMS_WEBHOOK_PUBLIC_URL` | text replies | [texting-replies.md](texting-replies.md) |
+| `SMS_WEBHOOK_PUBLIC_URL` | text replies through a tunnel or hosting only; leave empty for the pilot | [texting-replies.md](texting-replies.md) |
 | `GEO_PROVIDER`, `GEOAPIFY_API_KEY` | addresses and drive times | [maps.md](maps.md) |
 
 ## Switching a service from mock to real, and back
@@ -118,7 +118,7 @@ Real sign-in codes need this file: with `OTP_PROVIDER=twilio-verify` and no `war
 
 - [sign-in.md](sign-in.md): real sign-in codes (A2, A10).
 - [texting.md](texting.md): real ride texts (A2, A3).
-- [texting-replies.md](texting-replies.md): STOP, START and HELP replies, and the three ways replies can reach this computer (A5, A6).
+- [texting-replies.md](texting-replies.md): STOP, START and HELP replies. The supported pilot route is Twilio Advanced Opt-Out plus opt-out sync, with no tunnel; the page also covers a tunnel and hosting (A5, A6).
 - [maps.md](maps.md): Geoapify, the meetinghouse location and the optional ward outline (A7, A8, A9).
 - [backups.md](backups.md): weekly backups with `pnpm local:backup`, keeping a copy elsewhere, and testing a restore (B3). Do this before real families join.
 
