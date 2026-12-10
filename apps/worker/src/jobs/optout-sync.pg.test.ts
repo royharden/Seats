@@ -15,7 +15,7 @@ import { selectSmsProvider } from "../../../../packages/sms/src/twilio-from-conf
 import type { TwilioInboundMessage, TwilioHttpTransport } from "../../../../packages/sms/src/twilio-provider.ts";
 import { refreshDeliveryStatus } from "./delivery-status-refresh.ts";
 import { dispatchLocalEventReminders } from "./local-event-reminders.ts";
-import { INBOUND_OVERLAP_MS, recordProviderOptOut, syncInboundReplies } from "./optout-sync.ts";
+import { INBOUND_FIRST_WINDOW_MS, INBOUND_OVERLAP_MS, recordProviderOptOut, syncInboundReplies } from "./optout-sync.ts";
 
 // The notice path's claim transaction is scripted (as in real-destination-policy.test.ts); only the
 // R1 call under test reaches the database.
@@ -62,7 +62,6 @@ async function stored(m: Member) {
 }
 const AFTER_STOP = { consent: [{ state: "stopped", route: "stop", by_self: true }], stops: [{ kind: "stop", by_self: true }] };
 const inboundStop = (m: Member, n: number) => worker.query("SELECT known FROM public.seats_twilio_reply_consent($1, 'stop', $2)", [m.phone, sid(n)]);
-const listOf = (...messages: TwilioInboundMessage[]) => ({ listInbound: async () => ({ messages, unusable: 0 }) });
 const text = (m: Member, n: number, body: string, iso: string): TwilioInboundMessage => ({ sid: sid(n), from: m.phone, body, sentAt: new Date(iso) });
 
 before(async () => {
@@ -137,32 +136,84 @@ test("exit 2: the catch-up reader stores a repeated message id once, in the orde
   assert.equal(await seen(), null, "no pass has completed yet");
 
   const sinces: Date[] = [];
-  const first = new Date("2026-12-06T15:00:00Z");
-  const provider = { listInbound: async (query: { since: Date }) => { sinces.push(query.since); return { unusable: 0, messages: [
+  // This machine's clock is three hours fast. Only Twilio's times may decide what has been read.
+  const fastClock = () => new Date("2026-12-06T18:00:00Z");
+  const twilioNewest = new Date("2026-12-06T14:59:00Z"); // a text Seats sent, the newest row listed
+  const listing = (newestSentAt: Date | null, ...messages: TwilioInboundMessage[]) =>
+    ({ listInbound: async (query: { since: Date }) => { sinces.push(query.since); return { unusable: 0, messages, newestSentAt }; } });
+  const provider = listing(twilioNewest,
     text(dee, 20, "Stop", "2026-12-06T14:55:00Z"),
     text(eli, 21, "STOP", "2026-12-06T14:56:00Z"), text(eli, 22, "START", "2026-12-06T14:57:00Z"),
-    text(dee, 23, "thanks!", "2026-12-06T14:58:00Z"),
-  ] }; } };
-  assert.deepEqual(await syncInboundReplies(worker, provider, () => first), { read: 4, stops: 2, starts: 1, unusable: 0 });
-  assert.deepEqual(sinces, [new Date(first.getTime() - INBOUND_OVERLAP_MS)], "the first pass ever does not look further back than the overlap");
+    text(dee, 23, "thanks!", "2026-12-06T14:58:00Z"));
+
+  // Nothing listed yet: nothing is recorded as seen, and the next pass still reads a day back.
+  assert.deepEqual(await syncInboundReplies(worker, listing(null), fastClock), { read: 0, stops: 0, starts: 0, unusable: 0 });
+  assert.equal(await seen(), null);
+
+  assert.deepEqual(await syncInboundReplies(worker, provider, fastClock), { read: 4, stops: 2, starts: 1, unusable: 0 });
+  assert.deepEqual(sinces, Array(2).fill(new Date(fastClock().getTime() - INBOUND_FIRST_WINDOW_MS)), "before Twilio has listed anything the reader looks one day back");
   assert.deepEqual(await stored(dee), AFTER_STOP);
   assert.deepEqual((await stored(eli)).consent, [{ state: "given", route: "reply-yes", by_self: true }], "STOP then START ends as on");
-  assert.deepEqual(await seen(), first);
+  assert.deepEqual(await seen(), twilioNewest, "the place kept is Twilio's newest sent time, not the fast local clock");
 
-  // The next pass re-reads the overlap and so sees the same message ids again.
-  const second = new Date("2026-12-06T15:01:00Z");
-  assert.deepEqual(await syncInboundReplies(worker, provider, () => second), { read: 4, stops: 2, starts: 1, unusable: 0 });
-  assert.deepEqual(sinces[1], new Date(first.getTime() - INBOUND_OVERLAP_MS));
+  // The next pass re-reads the overlap before Twilio's time and so sees the same message ids again.
+  assert.deepEqual(await syncInboundReplies(worker, provider, fastClock), { read: 4, stops: 2, starts: 1, unusable: 0 });
+  assert.deepEqual(sinces[2], new Date(twilioNewest.getTime() - INBOUND_OVERLAP_MS), "a fast local clock cannot skip a STOP");
   assert.equal((await stored(dee)).stops.length, 1, "the same message id is recorded once");
   assert.equal((await stored(eli)).stops.length, 1);
   assert.deepEqual((await stored(eli)).consent, [{ state: "given", route: "reply-yes", by_self: true }], "a replayed STOP does not undo the later START");
-  assert.deepEqual(await seen(), second);
 
-  // An unreadable list records nothing as seen; an older time never moves the cursor back.
-  assert.equal(await syncInboundReplies(worker, { listInbound: async () => null }, () => new Date("2026-12-06T15:02:00Z")), null);
-  assert.deepEqual(await seen(), second);
-  await syncInboundReplies(worker, listOf(), () => first);
-  assert.deepEqual(await seen(), second);
+  // An unreadable list records nothing as seen; an empty one or an older time never moves the place back.
+  assert.equal(await syncInboundReplies(worker, { listInbound: async () => null }, fastClock), null);
+  await syncInboundReplies(worker, listing(null), fastClock);
+  await syncInboundReplies(worker, listing(new Date("2026-12-06T14:00:00Z")), fastClock);
+  assert.deepEqual(await seen(), twilioNewest);
+  const later = new Date("2026-12-06T15:30:00Z");
+  await syncInboundReplies(worker, listing(later), fastClock);
+  assert.deepEqual(await seen(), later);
+});
+
+test("exit 4 (reminder): a sent reminder with a Twilio id takes its final status too, until three days after its event", async () => {
+  const [fay, gus] = [await member("Fay"), await member("Gus")];
+  const witness = { version: "v1", keyId: "00000000-0000-4000-8000-000000000001", mac: "c".repeat(64) };
+  // The smallest event a reminder row can point at (as in the P11 webhook test), starting at `startsAt`.
+  const reminder = async (who: Member, provider: string, startsAt: string) => {
+    const event = randomUUID(), series = randomUUID(), outbox = randomUUID();
+    const day = startsAt.slice(0, 10), before = (hours: number) => new Date(Date.parse(startsAt) - hours * 3_600_000).toISOString();
+    await ownerRows(h, `INSERT INTO event_series (tenant_id, series_id, label, start_local, duration_minutes, venue, effective_from, version, kind)
+      VALUES ($1::uuid, $2::uuid, 'R1 social', '18:00', 60, 'Hall', $3, 1, 'one_off')`, [RIVERSIDE, series, day]);
+    await ownerRows(h, `INSERT INTO occurrence (tenant_id, occurrence_id, series_id, local_date, start_local, venue, status, revision, input_version, progress_version, kind)
+      VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '18:00', 'Hall', 'scheduled', 1, 1, 0, 'one_off')`, [RIVERSIDE, event, series, day]);
+    await ownerRows(h, `INSERT INTO one_off_event (tenant_id, occurrence_id, timezone, starts_at, ends_at, destination_place_id, destination_revision, draft, preview_digest,
+        request_opens_at, confirmation_closes_at, publish_at, request_closes_at, driver_offer_opens_at, driver_offer_closes_at)
+      VALUES ($1::uuid, $2::uuid, 'America/New_York', $4, $5, 'hall', 1, '{}', $3, $6, $7, $7, $8, $6, $7)`,
+      [RIVERSIDE, event, "a".repeat(64), startsAt, before(-1), before(59), before(35), before(11)]);
+    await ownerRows(h, `INSERT INTO one_off_event_revision (tenant_id, occurrence_id, revision, draft, preview_digest, status, recorded_by, recorded_at)
+      VALUES ($1::uuid, $2::uuid, 1, '{}', $3, 'scheduled', $4::uuid, $5)`, [RIVERSIDE, event, "a".repeat(64), who.personId, before(60)]);
+    await ownerRows(h, `INSERT INTO domain_outbox (tenant_id, outbox_id, command_id, intent, payload, created_at)
+      VALUES ($1::uuid, $2::uuid, gen_random_uuid(), 'r1.fixture', '{}', now())`, [RIVERSIDE, outbox]);
+    await ownerRows(h, `INSERT INTO local_event_reminder (tenant_id, occurrence_id, revision, source_outbox_id, scheduled_at, due_at, expires_at, state)
+      VALUES ($1::uuid, $2::uuid, 1, $3::uuid, $4, $5, $6, 'completed')`, [RIVERSIDE, event, outbox, before(60), before(35), startsAt]);
+    const rows = await ownerRows<{ notice: string }>(h, `INSERT INTO local_event_reminder_recipient
+        (tenant_id, occurrence_id, revision, person_id, state, provider_sid, witness_key_id, witness_mac)
+      VALUES ($1::uuid, $2::uuid, 1, $3::uuid, 'sent', $4, $5, $6) RETURNING notice_id::text AS notice`,
+      [RIVERSIDE, event, who.personId, provider, witness.keyId, witness.mac]);
+    const notice = rows[0]!.notice;
+    return { notice, state: async () => (await ownerRows<{ state: string }>(h, "SELECT state FROM local_event_reminder_recipient WHERE notice_id = $1::uuid", [notice]))[0]!.state };
+  };
+  const recent = await reminder(fay, sid(40), new Date(Date.now() + 86_400_000).toISOString());
+  const longPast = await reminder(gus, sid(41), new Date(Date.now() - 10 * 86_400_000).toISOString());
+  const asked: unknown[] = [];
+  const provider: Pick<SmsProvider, "fetchKnown"> = { fetchKnown: async (submission) => {
+    asked.push(submission);
+    return { sid: submission.sid, status: "delivered", providerTime: null };
+  } };
+  const reminderSids = [sid(40), sid(41)];
+  const result = await refreshDeliveryStatus(worker, provider);
+  assert.deepEqual((asked as { sid: string }[]).filter(a => reminderSids.includes(a.sid)), [{ sid: sid(40), clientRef: recent.notice, witness }],
+    "the reminder is asked about with its notice id and stored witness; one long past its event is not asked about");
+  assert.ok(result.updated >= 1);
+  assert.deepEqual([await recent.state(), await longPast.state()], ["delivered", "sent"]);
 });
 
 test("exit 4: a text still at accepted takes its final status from the provider's fetchKnown, forward only", async () => {

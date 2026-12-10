@@ -149,7 +149,12 @@ export interface TwilioSmsProvider extends SmsProvider {
    * advances past texts it did not see. `unusable` counts incoming texts Seats cannot record
    * against (sender is not a phone number, or an id the stored function refuses); the caller
    * must make that visible. */
-  listInbound(query: { since: Date }): Promise<{ readonly messages: readonly TwilioInboundMessage[]; readonly unusable: number } | null>;
+  listInbound(query: { since: Date }): Promise<{
+    readonly messages: readonly TwilioInboundMessage[]; readonly unusable: number;
+    /** The newest sent time on any listed text, incoming or sent, by Twilio's own clock; null when
+     * the list was empty. A caller keeps its place with this, never with the local clock. */
+    readonly newestSentAt: Date | null;
+  } | null>;
 }
 
 const INBOUND_SID = /^(SM|MM)[0-9a-f]{32}$/;
@@ -317,6 +322,7 @@ export function createTwilioProvider(config: TwilioProviderConfig, transport?: T
       let next: string | null = `${listPath}?${first.toString()}`;
       const found = new Map<string, TwilioInboundMessage>();
       const unusable = new Set<string>();
+      let newest = -Infinity;
       for (let page = 0; next !== null; page++) {
         if (page >= LIST_MAX_PAGES) return null;
         const reply = await request("GET", `https://api.twilio.com${next}`, undefined, LIST_MAX_RESPONSE_BYTES);
@@ -327,6 +333,7 @@ export function createTwilioProvider(config: TwilioProviderConfig, transport?: T
             || !isText(item.direction)) return null;
           // An unsent row (queued, failed before sending) has no sent time; it is never incoming.
           const sent = isText(item.date_sent) && RFC2822_UTC.test(item.date_sent) ? Date.parse(item.date_sent) : NaN;
+          if (Number.isFinite(sent) && sent > newest) newest = sent;
           if (item.direction !== "inbound") {
             if (!Number.isFinite(sent) || sent >= since) anyCurrent = true;
             continue;
@@ -347,7 +354,7 @@ export function createTwilioProvider(config: TwilioProviderConfig, transport?: T
         else return null;
       }
       const messages = Object.freeze([...found.values()].sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime() || (a.sid < b.sid ? -1 : 1)));
-      return Object.freeze({ messages, unusable: unusable.size });
+      return Object.freeze({ messages, unusable: unusable.size, newestSentAt: Number.isFinite(newest) ? new Date(newest) : null });
     },
   });
 }

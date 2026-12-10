@@ -38,7 +38,7 @@ test("listInbound asks for the UTC day with one bounded GET and keeps incoming t
     outbound(5, null), // queued, never sent
   ] } }));
   const listed = await f.provider.listInbound({ since });
-  assert.deepEqual(listed, { unusable: 0, messages: [
+  assert.deepEqual(listed, { unusable: 0, newestSentAt: new Date("2026-12-13T16:00:00Z"), messages: [
     { sid: sid(3), from: member, body: "Stop", sentAt: new Date("2026-12-13T15:00:00Z") },
     { sid: sid(2), from: member, body: "START", sentAt: new Date("2026-12-13T15:30:00Z") }] });
   assert.equal(f.calls.length, 1);
@@ -64,7 +64,9 @@ test("what_bug_this_catches: a busy day of sent texts hides the STOP behind the 
 test("paging stops at the first page wholly older than `since`", async () => {
   const f = fake(() => ({ value: { next_page_uri: `${listPath}?Page=1&PageToken=PAolder`,
     messages: [outbound(1, "2026-12-13T09:00:00Z"), inbound(2, "2026-12-13T08:00:00Z", "STOP")] } }));
-  assert.deepEqual(await f.provider.listInbound({ since }), { messages: [], unusable: 0 });
+  assert.deepEqual(await f.provider.listInbound({ since }), { messages: [], unusable: 0, newestSentAt: new Date("2026-12-13T09:00:00Z") });
+  const empty = fake(() => ({ value: { next_page_uri: null, messages: [] } }));
+  assert.deepEqual(await empty.provider.listInbound({ since }), { messages: [], unusable: 0, newestSentAt: null }, "an empty list has no Twilio time");
   assert.equal(f.calls.length, 1);
 });
 

@@ -59,7 +59,8 @@ GRANT EXECUTE ON FUNCTION public.seats_twilio_refusal_stop(text) TO seats_worker
 GRANT EXECUTE ON FUNCTION public.seats_twilio_reply_consent(text, text, text) TO seats_worker;
 GRANT EXECUTE ON FUNCTION public.seats_twilio_delivery_status(text, text) TO seats_worker;
 
--- How far the reader has read: the start time of its last complete pass. One row for the whole
+-- How far the reader has read: the newest sent time Twilio listed in a complete pass (Twilio's
+-- clock, never this machine's). One row for the whole
 -- installation (Twilio's list is per account, not per ward). No role has any privilege on the
 -- table; the two functions below are the only way in.
 CREATE TABLE public.twilio_inbound_cursor (
@@ -102,7 +103,10 @@ GRANT EXECUTE ON FUNCTION public.seats_twilio_inbound_advance(timestamptz) TO se
 -- fetchKnown needs to re-read one: the provider SID, the local reference and the stored witness.
 -- Notices are delivery_attempt rows at 'provider_accepted'; reminders are recipient rows at 'sent'
 -- with a SID. Returns no phone number and no message text. The order is random so a text that
--- never reaches a final status cannot keep newer ones out of the bounded batch.
+-- never reaches a final status cannot keep newer ones out of the bounded batch. A reminder stops
+-- being asked about three days after its event. Known limit: delivery_attempt stores no time, so
+-- a notice Twilio never gives a final status for (deleted or redacted there, or sent under an
+-- earlier witness key) stays in the pool and is asked about again from time to time.
 CREATE FUNCTION public.seats_twilio_accepted_texts(p_limit integer)
 RETURNS TABLE (sid text, client_ref text, witness jsonb)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $accepted$
@@ -115,8 +119,10 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $a
     SELECT r.provider_sid, r.notice_id::text,
            pg_catalog.jsonb_build_object('version', 'v1', 'keyId', r.witness_key_id, 'mac', r.witness_mac)
       FROM public.local_event_reminder_recipient r
+      JOIN public.local_event_reminder t USING (tenant_id, occurrence_id, revision)
       WHERE r.state = 'sent' AND r.provider_sid IS NOT NULL
         AND r.witness_key_id IS NOT NULL AND r.witness_mac IS NOT NULL
+        AND t.expires_at > pg_catalog.clock_timestamp() - interval '3 days'
   ) t
   ORDER BY pg_catalog.random()
   LIMIT least(greatest(coalesce(p_limit, 0), 0), 200);

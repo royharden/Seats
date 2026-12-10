@@ -12,11 +12,15 @@ import { replyConsentAction } from "../../../../packages/sms/src/reply-action.ts
 import type { TwilioSmsProvider } from "../../../../packages/sms/src/twilio-provider.ts";
 
 type Log = (event: Record<string, unknown>) => void;
-/** Texts sent this long before the last pass started are read again. Twilio's clock, this
- * machine's clock and the moment a text becomes listable need not agree; a repeat is harmless. */
+/** The place kept between passes is the newest sent time Twilio itself has listed, so this
+ * machine's clock (a home PC can be minutes or hours wrong) never decides what counts as already
+ * read. Each pass re-reads this much before that time, because a text can become listable a
+ * little after its sent time; a repeat is harmless (the stored function ignores a known id). */
 export const INBOUND_OVERLAP_MS = 10 * 60_000;
-// The first pass ever reads from its own start time less the same overlap. It does not look
-// further back: replaying an old STOP or START could undo a choice the member made since.
+/** Until Twilio has listed anything at all there is no such time, and the local clock is all
+ * there is: read a day back, which outlasts any plausible clock error. It is bounded because
+ * replaying an old STOP or START from before Seats was set up could undo a later choice. */
+export const INBOUND_FIRST_WINDOW_MS = 24 * 60 * 60_000;
 
 /** Twilio said this number has opted out. Same stored effect as an incoming STOP (0082). Returns
  * whether anything was written; false also when the number was already stopped. */
@@ -35,12 +39,11 @@ export interface InboundSyncResult {
  * seen, so the next pass reads the same span again). */
 export async function syncInboundReplies(pool: pg.Pool, provider: Pick<TwilioSmsProvider, "listInbound">,
   now: () => Date = () => new Date()): Promise<InboundSyncResult | null> {
-  const startedAt = now();
   const seen = (await pool.query<{ seen: Date | null }>("SELECT public.seats_twilio_inbound_seen() AS seen")).rows[0]?.seen ?? null;
-  const since = new Date((seen ?? startedAt).getTime() - INBOUND_OVERLAP_MS);
+  const since = new Date(seen ? seen.getTime() - INBOUND_OVERLAP_MS : now().getTime() - INBOUND_FIRST_WINDOW_MS);
   const listed = await provider.listInbound({ since });
   if (listed === null) return null;
-  const { messages, unusable } = listed;
+  const { messages, unusable, newestSentAt } = listed;
   let stops = 0, starts = 0;
   for (const message of messages) {
     const action = replyConsentAction(message.body);
@@ -49,7 +52,8 @@ export async function syncInboundReplies(pool: pg.Pool, provider: Pick<TwilioSms
     if (action === "stop") stops++; else if (action === "start") starts++;
   }
   // Only after every text is stored: a crash before this line repeats the pass, it never skips one.
-  await pool.query("SELECT public.seats_twilio_inbound_advance($1::timestamptz)", [startedAt.toISOString()]);
+  // Twilio's time, not ours; with nothing listed there is nothing to move to.
+  if (newestSentAt) await pool.query("SELECT public.seats_twilio_inbound_advance($1::timestamptz)", [newestSentAt.toISOString()]);
   return { read: messages.length, stops, starts, unusable };
 }
 
