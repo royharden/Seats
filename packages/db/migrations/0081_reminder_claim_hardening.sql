@@ -108,9 +108,11 @@ GRANT EXECUTE ON FUNCTION public.seats_witness_local_event_reminder(uuid,text,te
 --   past the lease, no witness, claimed at most once: back to 'pending', so the ordinary claim
 --     re-runs every check (expiry, quiet hours, consent, membership). This happens once.
 --   past the lease, no witness, claimed twice: 'failed'. No loop.
--- A slow worker that is still alive cannot cause a second send: its witness call returns
--- 'stale' once the row has left 'claimed', and if another worker claimed the row again only
--- one of the two witness calls can win.
+-- A slow worker that is still alive cannot cause a second send, because the witness is
+-- single-winner. While its row is back in 'pending' its witness call returns 'stale'. If another
+-- worker has claimed the row again, whichever of the two calls the witness first stores it and
+-- sends (that may be the old holder); the other gets 'stale'. One send either way, and consent
+-- is re-read by the winner.
 -- Returns one row of counts so the worker can log them. No identifiers leave this function.
 CREATE FUNCTION public.seats_recover_stale_local_event_reminders()
 RETURNS TABLE (requeued integer, uncertain integer, abandoned integer)

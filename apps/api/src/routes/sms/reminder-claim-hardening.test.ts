@@ -98,7 +98,9 @@ test("B1: STOP recorded after the claim and before the send blocks that reminder
   const notice = await recipient(bea, "pending");
   const { submitted, logs } = await runJob(async () => {
     assert.deepEqual(await row(notice), { state: "claimed", witness_mac: null, claim_count: 1, claimed: true }, "the claim is stamped");
-    await ownerRows(h, "UPDATE text_consent SET state='stopped',route='stop' WHERE tenant_id=$1::uuid AND person_id=$2::uuid", [RIVERSIDE, bea]);
+    // The same stored effect as a texted STOP: the reply handler's own function, as seats_app.
+    const stop = await h.appPool.query("SELECT stopped FROM seats_twilio_reply_consent($1, 'stop', $2)", ["+15550127001", `SM${"7".repeat(32)}`]);
+    assert.equal(stop.rows[0]?.stopped, true);
   });
   assert.deepEqual(submitted, [], "nothing reaches the provider");
   assert.deepEqual(await row(notice), { state: "suppressed", witness_mac: null, claim_count: 1, claimed: true });
@@ -136,15 +138,22 @@ test("B2: a stale claim is recovered once after the lease, and a witnessed one i
   assert.equal((await row(fresh)).state, "claimed");
   assert.equal((await row(legacy)).state, "claimed");
 
-  // The worker that held the requeued claim is still alive and slow: its witness is refused, so it cannot send.
-  const late = await workerPool.query("SELECT public.seats_witness_local_event_reminder($1::uuid,'local-fixture-v1',$2,'+15550127010') AS outcome", [lost, MAC]);
-  assert.equal(late.rows[0].outcome, "stale");
+  // The worker that held the requeued claim is still alive and slow. While the row is pending its witness is refused.
+  const witness = async () => (await workerPool.query(
+    "SELECT public.seats_witness_local_event_reminder($1::uuid,'local-fixture-v1',$2,'+15550127010') AS outcome", [lost, MAC])).rows[0].outcome as string;
+  assert.equal(await witness(), "stale");
   assert.equal((await row(lost)).witness_mac, null);
+  // Once another worker has claimed the row again, the two holders race for one witness: the first
+  // stores it and may send, the second is refused. Exactly one send either way.
+  await ownerRows(h, "UPDATE local_event_reminder_recipient SET state='claimed',claimed_at=$2::timestamptz,claim_count=2 WHERE notice_id=$1::uuid", [lost, "2027-01-02T15:10:00Z"]);
+  assert.deepEqual([await witness(), await witness()], ["stored", "stale"]);
 
   // One lease later the pre-migration claim (count 0) is requeued too, not stranded.
   await clock("2027-01-02T15:20:00Z");
   const later = await workerPool.query("SELECT requeued,uncertain,abandoned FROM public.seats_recover_stale_local_event_reminders()");
-  assert.deepEqual(later.rows, [{ requeued: 2, uncertain: 0, abandoned: 0 }]);
+  // (`fresh` and `legacy` are requeued; `lost`, witnessed above and never finished, becomes uncertain.)
+  assert.deepEqual(later.rows, [{ requeued: 2, uncertain: 1, abandoned: 0 }]);
+  assert.equal((await row(lost)).state, "uncertain");
   assert.deepEqual(await row(legacy), { state: "pending", witness_mac: null, claim_count: 1, claimed: false });
 });
 
