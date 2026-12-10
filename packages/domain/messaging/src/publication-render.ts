@@ -1,7 +1,8 @@
 /** Strict wire decoding only; wording stays in the canonical i18n renderers. */
 import { PUBLICATION_CANCELLATION_VERSION, renderPublicationCancellation, render, renderDriverAssignment, renderRiderAssignment, segmentCount, type Locale } from "@seats/i18n";
 
-const name = (v: unknown): v is string => typeof v === "string" && /^[\p{L}][\p{L}'’ -]{0,59}$/u.test(v);
+import { sendableFirstName as name } from "../../../shared/src/first-name.ts";
+
 const time = (v: unknown): boolean => typeof v === "string" && /^(?:[01]?\d|2[0-3]):[0-5]\d(?: ?[AP]M)?$/i.test(v);
 const displayTime = (v: unknown): v is string => typeof v === "string" && (time(v) || (v.split(/\s*[–-]\s*/).length === 2 && v.split(/\s*[–-]\s*/).every(time)));
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);

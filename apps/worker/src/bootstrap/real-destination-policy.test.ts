@@ -103,7 +103,8 @@ test("reminders: the worker passes its policy to the claim, and a real-format cl
         assert.match(sql, /seats_claim_local_event_reminders\(\$1::boolean\)/);
         claimArgs.push(...args); return { rows };
       }
-      if (sql.includes("seats_witness_local_event_reminder")) return { rows: [{ ok: true }] };
+      if (sql.includes("seats_recover_stale_local_event_reminders")) return { rows: [{ requeued: 0, uncertain: 0, abandoned: 0 }] };
+      if (sql.includes("seats_witness_local_event_reminder")) { assert.equal(args[3], real); return { rows: [{ outcome: "stored" }] }; }
       if (sql.includes("seats_finish_local_event_reminder")) { finished.push(args[1]); return { rows: [{ ok: true }] }; }
       assert.fail("unexpected SQL: " + sql);
     }} as unknown as Pool;
@@ -119,4 +120,25 @@ test("reminders: the worker passes its policy to the claim, and a real-format cl
   assert.equal(on.sent.length, 1);
   assert.equal(on.sent[0]!.get("To"), real);
   assert.deepEqual(on.finished, ["sent"]);
+});
+
+test("R2: a blocked or no-longer-current reminder is skipped without a send, and the rest of the batch still goes", async () => {
+  const notice = (n: number) => `20000000-0000-4000-8000-00000000000${n}`;
+  const outcomes: Record<string, string> = { [notice(1)]: "stopped", [notice(2)]: "stale", [notice(3)]: "stored", [notice(4)]: "stored" };
+  const finished: unknown[] = [], logs: Record<string, unknown>[] = [];
+  const pool = { async query(sql: string, args: unknown[] = []) {
+    if (sql.includes("seats_recover_stale_local_event_reminders")) return { rows: [{ requeued: 1, uncertain: 2, abandoned: 0 }] };
+    if (sql.includes("seats_tick_local_event_reminders")) return { rows: [] };
+    if (sql.includes("seats_claim_local_event_reminders")) return { rows: [1, 2, 3, 4].map(n => ({ notice: notice(n), destination: real, locale: "en" })) };
+    if (sql.includes("seats_witness_local_event_reminder")) return { rows: [{ outcome: outcomes[args[0] as string] }] };
+    // Recovery closed notice 3 while its send was in flight: finish reports it is no longer current.
+    if (sql.includes("seats_finish_local_event_reminder")) { finished.push(args[0]); return { rows: [{ ok: args[0] !== notice(3) }] }; }
+    assert.fail("unexpected SQL: " + sql);
+  }} as unknown as Pool;
+  const { sent, selected } = stubTwilio();
+  await dispatchLocalEventReminders(pool, selected.provider, true, e => logs.push(e));
+  assert.equal(sent.length, 2, "only the two stored witnesses reach the provider");
+  assert.deepEqual(finished, [notice(3), notice(4)]);
+  assert.deepEqual(logs, [{ event: "local-event-reminder-stale-claims", requeued: 1, uncertain: 2, abandoned: 0 },
+    { event: "local-event-reminder-stopped-after-claim", count: 1 }, { event: "local-event-reminder-claim-not-current", count: 2 }]);
 });

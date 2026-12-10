@@ -3,6 +3,7 @@
  * window, expiry, contact authority or provider text enters this producer. */
 import { planNotices } from "../../consent/src/text-consent.ts";
 import type { IsoDate } from "../../people/src/dates.ts";
+import { sendableFirstName } from "../../../shared/src/first-name.ts";
 import type { DisclosureGrant, PersistedAssignment, PublicationSqlDependencies, PublicationTx, RecipientEffects } from "./publication-sql.ts";
 import type { PlanWrite, PublicationNotice } from "./sunday-publication.ts";
 import { PublicationUnavailable } from "./sunday-publication.ts";
@@ -30,11 +31,13 @@ function safeParams(params: Readonly<Record<string, string>>, audience: "driver"
   if (audience === "driver") {
     try {
       const names: unknown = JSON.parse(params.firstNames!), stops: unknown = JSON.parse(params.stops!);
-      if (!Array.isArray(names) || names.length === 0 || names.some(n => typeof n !== "string" || !n.trim() || /[\d\r\n]/.test(n))
+      if (!Array.isArray(names) || names.length === 0 || names.some(n => !sendableFirstName(n))
         || !Array.isArray(stops) || stops.length === 0 || stops.some(s => !s || typeof s !== "object"
           || Object.keys(s).length !== 2 || !names.includes(s.label) || typeof s.time !== "string" || !/^\d{2}:\d{2}(–\d{2}:\d{2})?$/.test(s.time))) return false;
     } catch { return false; }
   }
+  // Same rule the render applies later (publication-render.ts), so publish and send agree.
+  if (audience === "requester" && !sendableFirstName(params.driverFirstName)) return false;
   if (params.signInUrl) {
     try { const url = new URL(params.signInUrl); if (url.origin !== trustedOrigin || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== "/app") return false; }
     catch { return false; }

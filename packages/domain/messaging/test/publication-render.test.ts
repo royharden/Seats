@@ -29,6 +29,19 @@ for (const locale of ["en", "es", "pt-BR"] as Locale[]) {
   });
 }
 
+test("R2: a first name with a digit renders for rider, stop label and driver; a number in a name does not", () => {
+  // what_bug_this_catches: a member named "Ann 2" silently blocked that Sunday's publish.
+  const withDigit = { ...driver, firstNames: JSON.stringify(["Ann 2", "Lee"]), stops: JSON.stringify([
+    { label: "Ann 2", time: "09:10" }, { label: "Lee", time: "09:20" }]) };
+  assert.match(renderPublicationMessage("driver-assignment.v1", "en", withDigit, publicBaseUrl)!.text, /Ann 2 09:10/);
+  assert.match(renderPublicationMessage("rider-assignment.v1", "en", { ...rider, driverFirstName: "Ann 2" })!.text, /Ann 2, Blue Ford/);
+  for (const bad of ["Ann 5551234567", "Ann 555 123 4567", "Ann\n2", "2 Ann", "Ann example.com"]) {
+    assert.equal(renderPublicationMessage("rider-assignment.v1", "en", { ...rider, driverFirstName: bad }), null, bad);
+    assert.equal(renderPublicationMessage("driver-assignment.v1", "en", { ...driver, firstNames: JSON.stringify([bad]),
+      stops: JSON.stringify([{ label: bad, time: "09:10" }]) }, publicBaseUrl), null, bad);
+  }
+});
+
 test("unsafe or incomplete assignment params fail closed, without generic wording", () => {
   assert.equal(renderPublicationMessage("driver-assignment.v1", "en", driver), null);
   for (const base of ["https://elsewhere.invalid", `${publicBaseUrl}/private`, `${publicBaseUrl}?person=private`, "file:///private"])

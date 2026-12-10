@@ -143,6 +143,12 @@ test("P11: a reminder sent through a stubbed Twilio keeps its SID, and its statu
   const notices = await ownerRows<{ notice: string; person: string }>(h, `INSERT INTO local_event_reminder_recipient (tenant_id, occurrence_id, revision, person_id, state)
     SELECT $1::uuid, $2::uuid, 1, p, 'claimed' FROM unnest($3::uuid[]) p RETURNING notice_id::text AS notice, person_id::text AS person`, [RIVERSIDE, event, [bea.actorId, cy.actorId]]);
   const noticeOf = (person: string) => notices.find((n) => n.person === person)!.notice;
+  // 0081: the witness step re-reads consent for the claimed phone, so each rider needs their own.
+  const phoneOf = new Map([[bea.actorId, "+15550126002"], [cy.actorId, "+15550126003"]]);
+  for (const [person, phone] of phoneOf) {
+    await ownerRows(h, `INSERT INTO text_consent(tenant_id,person_id,phone,state,route,recorded_by,recorded_at)
+      VALUES($1::uuid,$2::uuid,$3,'given','web',$2::uuid,now())`, [RIVERSIDE, person, phone]);
+  }
   const sidOf = new Map([[noticeOf(bea.actorId), sid(9)], [noticeOf(cy.actorId), sid(10)]]);
 
   // The real worker job and finish function, as seats_worker; only the tick and claim are replaced by the two claimed rows.
@@ -154,7 +160,7 @@ test("P11: a reminder sent through a stubbed Twilio keeps its SID, and its statu
   try {
     const pool = {
       query: (sql: string, params?: unknown[]) => sql.includes("seats_tick_local_event_reminders") ? Promise.resolve({ rows: [] })
-        : sql.includes("seats_claim_local_event_reminders") ? Promise.resolve({ rows: notices.map((n) => ({ notice: n.notice, destination: "+15550126002", locale: "en" })) })
+        : sql.includes("seats_claim_local_event_reminders") ? Promise.resolve({ rows: notices.map((n) => ({ notice: n.notice, destination: phoneOf.get(n.person)!, locale: "en" })) })
         : workerPool.query(sql, params),
     } as unknown as pg.Pool;
     const twilioStub: SmsProvider = {

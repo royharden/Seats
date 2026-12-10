@@ -46,6 +46,22 @@ test("missing epochs, unproved disclosure, sensitive display fields and tokenize
     await assert.rejects(f.run);
   }
 });
+test("R2: a rider or driver first name with a digit publishes; a number carried in a name holds publication", async () => {
+  // what_bug_this_catches: a member named "Ann 2" silently blocked that Sunday's publish.
+  // Puts `name` into the display params of the chosen audiences, as the profile's given_name would be.
+  const withName = (name: string, audiences: readonly string[]) => {
+    const f = setup(); const read = f.display.read;
+    f.display.read = async (tx, input) => { const r = (await read(tx, input))!;
+      if (!audiences.includes(input.audience)) return r;
+      return { ...r, params: { ...r.params, ...(input.audience === "driver"
+        ? { firstNames: JSON.stringify([name]), stops: JSON.stringify([{ label: name, time: "09:00–09:10" }]) } : { driverFirstName: name }) } }; };
+    return f;
+  };
+  const effects = await withName("Ann 2", ["driver", "requester"]).run(); assert.ok(effects); assert.equal(effects.notices.length, 2);
+  assert.match(JSON.stringify(effects.notices.map(n => n.params)), /Ann 2.*Ann 2/);
+  for (const bad of ["Ann 5551234567", "Ann 555 123 4567"]) for (const audience of ["driver", "requester"])
+    await assert.rejects(withName(bad, [audience]).run, `${audience} ${bad}`);
+});
 test("initial producer cannot masquerade as changed pickup or cancellation diff producer", async () => {
   const f = setup(); f.plan.revisions.plan = "1"; await assert.rejects(f.run); assert.equal(f.state.queries.length, 0);
 });
